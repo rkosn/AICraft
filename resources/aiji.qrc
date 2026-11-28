@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="aiji.ico">aiji.ico</file>
+    </qresource>
+</RCC>
