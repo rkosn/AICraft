@@ -50,6 +50,7 @@
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QProgressBar>
+#include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QButtonGroup>
 #include <QFormLayout>
@@ -438,7 +439,10 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  tl->insertWidget(1,taWidget); pages_->addWidget(taskPage); updateTaskSelectionActions();
  auto *pluginPage=new QWidget; pluginPage->setObjectName("comfyPluginPage"); auto *cpl=new QVBoxLayout(pluginPage); cpl->setContentsMargins(0,0,0,0); cpl->setSpacing(12);
  comfyPluginTabs_=new QTabBar(pluginPage); comfyPluginTabs_->setObjectName("comfyPluginTabs"); comfyPluginTabs_->setExpanding(false); comfyPluginTabs_->addTab("插件"); comfyPluginTabs_->addTab("已安装插件"); cpl->addWidget(comfyPluginTabs_);
- pluginInstallProgress_=new QProgressBar(pluginPage); pluginInstallProgress_->setObjectName("comfyPluginInstallProgress"); pluginInstallProgress_->setRange(0,100); pluginInstallProgress_->setValue(0); pluginInstallProgress_->setFormat("%p%  正在安装插件"); pluginInstallProgress_->setTextVisible(true); pluginInstallProgress_->hide(); cpl->addWidget(pluginInstallProgress_);
+ auto *pluginProgressRow=new QWidget(pluginPage); auto *pluginProgressLayout=new QHBoxLayout(pluginProgressRow); pluginProgressLayout->setContentsMargins(0,0,0,0); pluginProgressLayout->setSpacing(8);
+ pluginInstallProgress_=new QProgressBar(pluginProgressRow); pluginInstallProgress_->setObjectName("comfyPluginInstallProgress"); pluginInstallProgress_->setRange(0,100); pluginInstallProgress_->setValue(0); pluginInstallProgress_->setFormat("%p%  正在安装插件"); pluginInstallProgress_->setTextVisible(true); pluginInstallProgress_->hide(); pluginProgressLayout->addWidget(pluginInstallProgress_,1);
+ cancelPluginDependenciesButton_=new QPushButton("取消依赖安装",pluginProgressRow); cancelPluginDependenciesButton_->setObjectName("cancelComfyDependencyInstall"); cancelPluginDependenciesButton_->hide(); pluginProgressLayout->addWidget(cancelPluginDependenciesButton_); connect(cancelPluginDependenciesButton_,&QPushButton::clicked,this,&MainWindow::cancelComfyPluginDependencies); cpl->addWidget(pluginProgressRow);
+ pluginDependencyOutput_=new QPlainTextEdit(pluginPage); pluginDependencyOutput_->setObjectName("comfyDependencyOutput"); pluginDependencyOutput_->setReadOnly(true); pluginDependencyOutput_->setPlaceholderText("pip 安装输出会显示在这里"); pluginDependencyOutput_->setMaximumBlockCount(120); pluginDependencyOutput_->setMaximumHeight(140); pluginDependencyOutput_->hide(); cpl->addWidget(pluginDependencyOutput_);
  comfyPluginViews_=new QStackedWidget(pluginPage); comfyPluginViews_->setObjectName("comfyPluginViews"); cpl->addWidget(comfyPluginViews_,1);
  auto *searchView=new QWidget; auto *searchLayout=new QVBoxLayout(searchView); searchLayout->setContentsMargins(0,0,0,0); searchLayout->setSpacing(10);
  auto *searchRow=new QHBoxLayout; pluginSearch_=new QLineEdit; pluginSearch_->setObjectName("comfyPluginSearch"); pluginSearch_->setPlaceholderText("搜索关键词，或粘贴 GitHub / GitLab 仓库地址或 git clone 命令"); auto *searchPlugins=new QPushButton("搜索 / 安装"); searchPlugins->setObjectName("searchComfyPlugins"); searchRow->addWidget(pluginSearch_,1); searchRow->addWidget(searchPlugins); searchLayout->addLayout(searchRow);
@@ -736,21 +740,111 @@ void MainWindow::installComfyPluginDependencies(const QString &name) {
     installingComfyDependencies_.insert(name);
     status_->setText("正在为插件安装 Python 依赖："+name+"…");
     pluginInstallProgress_->setRange(0,0); pluginInstallProgress_->setFormat("正在安装依赖："+name); pluginInstallProgress_->show();
+    pluginDependencyOutput_->clear(); pluginDependencyOutput_->show();
+    cancelPluginDependenciesButton_->setText("取消依赖安装"); cancelPluginDependenciesButton_->setEnabled(true); cancelPluginDependenciesButton_->show();
     refreshComfyPlugins();
-    QStringList pipArguments{"-m","pip","install"}; for(const QString &file:requirementFiles){pipArguments<<"-r"<<QDir(pluginPath).filePath(file);}
-    auto *process=new QProcess(this); process->setProgram(python); process->setArguments(pipArguments); process->setWorkingDirectory(pluginPath);
-    connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this,process,name,pluginPath](int code,QProcess::ExitStatus exitStatus){
+    QStringList pipArguments{"-m","pip","--disable-pip-version-check","--no-input","install"};
+    for(const QString &file:requirementFiles)pipArguments<<"-r"<<QDir(pluginPath).filePath(file);
+    auto *process=new QProcess(this);
+    process->setProgram(python);
+    process->setArguments(pipArguments);
+    process->setWorkingDirectory(pluginPath);
+    process->setProcessChannelMode(QProcess::SeparateChannels);
+    comfyDependencyProcesses_.insert(name,process);
+
+    const auto capturedOutput=QSharedPointer<QString>::create();
+    auto displayOutput=[this,process,name,capturedOutput](bool standardError) {
+        const QByteArray bytes=standardError?process->readAllStandardError():process->readAllStandardOutput();
+        if(bytes.isEmpty())return;
+        QString text=QString::fromLocal8Bit(bytes);
+        text.remove(QRegularExpression("\\x1b\\[[0-?]*[ -/]*[@-~]"));
+        *capturedOutput+=text;
+        if(capturedOutput->size()>16384)capturedOutput->remove(0,capturedOutput->size()-16384);
+        text.replace('\r','\n');
+        const QStringList lines=text.split(QRegularExpression("[\\r\\n]+"),Qt::SkipEmptyParts);
+        for(const QString &line:lines)pluginDependencyOutput_->appendPlainText(line.left(512));
+        if(!lines.isEmpty())status_->setText(QString("依赖安装（%1）：%2").arg(name,lines.last().trimmed().left(140)));
+    };
+    connect(process,&QProcess::readyReadStandardOutput,this,[displayOutput]{displayOutput(false);});
+    connect(process,&QProcess::readyReadStandardError,this,[displayOutput]{displayOutput(true);});
+
+    const auto finishProcess=[this,process,name,pluginPath,capturedOutput,displayOutput](int code,QProcess::ExitStatus exitStatus,bool failedToStart=false) {
+        if(process->property("completionHandled").toBool())return;
+        process->setProperty("completionHandled",true);
+        displayOutput(false);
+        displayOutput(true);
+        const bool canceled=process->property("cancelRequested").toBool();
+        const bool success=!failedToStart&&!canceled&&exitStatus==QProcess::NormalExit&&code==0;
         installingComfyDependencies_.remove(name);
-        const QString output=QString::fromLocal8Bit(process->readAllStandardOutput()+process->readAllStandardError()).trimmed();
-        const bool success=exitStatus==QProcess::NormalExit&&code==0;
-        status_->setText(success?"插件依赖安装完成："+name:"插件依赖安装失败："+name+(output.isEmpty()?QString("。请检查 Python 路径和 pip。 "):"。"+output));
-        if(installingComfyDependencies_.isEmpty()){pluginInstallProgress_->setRange(0,100);pluginInstallProgress_->setValue(success?100:0);pluginInstallProgress_->setFormat(success?"依赖安装完成":"依赖安装失败");}
+        if(comfyDependencyProcesses_.value(name)==process)comfyDependencyProcesses_.remove(name);
+        const QString output=capturedOutput->trimmed();
+        if(failedToStart)
+            status_->setText("无法启动指定的 ComfyUI Python，请确认路径有效且该环境可以运行。 ");
+        else if(canceled)
+            status_->setText("已取消插件依赖安装："+name);
+        else if(success)
+            status_->setText("插件依赖安装完成："+name);
+        else
+            status_->setText("插件依赖安装失败："+name+"。"+classifyComfyDependencyFailure(output));
+
+        if(comfyDependencyProcesses_.isEmpty()) {
+            pluginInstallProgress_->setRange(0,100);
+            pluginInstallProgress_->setValue(success?100:0);
+            pluginInstallProgress_->setFormat(canceled?"依赖安装已取消":success?"依赖安装完成":"依赖安装失败");
+            cancelPluginDependenciesButton_->hide();
+            cancelPluginDependenciesButton_->setEnabled(true);
+        } else {
+            pluginInstallProgress_->setRange(0,0);
+            pluginInstallProgress_->setFormat(QString("仍有 %1 项依赖安装运行中").arg(comfyDependencyProcesses_.size()));
+            cancelPluginDependenciesButton_->setText("取消全部依赖安装");
+            cancelPluginDependenciesButton_->setEnabled(true);
+        }
         const bool openAfter=openInstallDialogAfterDependencies_.remove(name);
-        process->deleteLater(); refreshComfyPlugins();
-        if(openAfter)showInstalledPluginDialog(name,pluginPath);
+        process->deleteLater();
+        refreshComfyPlugins();
+        if(openAfter&&success)showInstalledPluginDialog(name,pluginPath);
+    };
+    connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,
+            [finishProcess](int code,QProcess::ExitStatus status){finishProcess(code,status);});
+    connect(process,&QProcess::errorOccurred,this,[finishProcess](QProcess::ProcessError error){
+        if(error==QProcess::FailedToStart)finishProcess(-1,QProcess::CrashExit,true);
     });
-    connect(process,&QProcess::errorOccurred,this,[this,process,name,pluginPath](QProcess::ProcessError error){if(error!=QProcess::FailedToStart)return;installingComfyDependencies_.remove(name);status_->setText("无法启动指定的 ComfyUI Python，请检查设置中的路径。");pluginInstallProgress_->setRange(0,100);pluginInstallProgress_->setValue(0);pluginInstallProgress_->setFormat("依赖安装失败");const bool openAfter=openInstallDialogAfterDependencies_.remove(name);process->deleteLater();refreshComfyPlugins();if(openAfter)showInstalledPluginDialog(name,pluginPath);});
     process->start();
+}
+
+void MainWindow::cancelComfyPluginDependencies() {
+    QStringList stopping;
+    for(auto it=comfyDependencyProcesses_.cbegin();it!=comfyDependencyProcesses_.cend();++it) {
+        QProcess *process=it.value();
+        if(!process||process->state()==QProcess::NotRunning)continue;
+        process->setProperty("cancelRequested",true);
+        process->terminate();
+        stopping.append(it.key());
+        QTimer::singleShot(1500,process,[process]{
+            if(process->state()!=QProcess::NotRunning)process->kill();
+        });
+    }
+    if(stopping.isEmpty())return;
+    cancelPluginDependenciesButton_->setEnabled(false);
+    pluginInstallProgress_->setFormat("正在取消依赖安装…");
+    status_->setText("正在取消插件依赖安装："+stopping.join("、"));
+}
+
+QString MainWindow::classifyComfyDependencyFailure(const QString &output) {
+    const QString lower=output.toLower();
+    if(lower.contains("no module named pip")||lower.contains("no module named 'pip'")||lower.contains("no module named \"pip\""))
+        return "此 Python 环境未安装 pip，请先修复 pip 后重试。";
+    if(lower.contains("no matching distribution found")||lower.contains("could not find a version that satisfies")||lower.contains("requires-python"))
+        return "依赖版本与当前 Python 不兼容，或包源没有可用版本；请查看上方 pip 输出。";
+    if(lower.contains("proxyerror")||lower.contains("name resolution")||lower.contains("temporary failure in name resolution")||
+       lower.contains("readtimeout")||lower.contains("connecttimeout")||lower.contains("connectionerror")||
+       lower.contains("sslerror")||lower.contains("connection reset")||lower.contains("network is unreachable"))
+        return "无法连接 Python 包源，请检查网络、代理或包源地址。";
+    if(lower.contains("winerror 5")||lower.contains("permissionerror")||lower.contains("access is denied")||lower.contains("permission denied"))
+        return "当前权限不足，无法写入 ComfyUI Python 环境。";
+    if(lower.contains("failed building wheel")||lower.contains("subprocess-exited-with-error")||lower.contains("microsoft visual c++"))
+        return "依赖需要本地构建但构建失败，请查看上方 pip 输出中的缺失组件。";
+    return "请查看上方 pip 输出和指定 Python 环境。";
 }
 
 void MainWindow::showInstalledPluginDialog(const QString &name,const QString &path) {
@@ -890,9 +984,9 @@ void MainWindow::installComfyPlugin(const QString &repositoryUrl) {
 
 void MainWindow::applyTheme() {
     if (darkTheme_) {
-        setStyleSheet("QMainWindow{background:#17232c;color:#e7eef0} #sidebar{background:#101b22} #brand{font-size:26px;font-weight:700;color:#f2f7f6} #muted{color:#a6bbc3;font-size:12px} #heading{font-size:25px;font-weight:650;color:#e7eef0} #status{color:#a6b8bf;padding-bottom:6px} QLabel{color:#d0dcdf} QLineEdit,QTableWidget,QSpinBox,QComboBox{background:#22323d;color:#e7eef0;border:1px solid #3a4d58;border-radius:4px;padding:8px} QTableWidget{alternate-background-color:#1e2c35;gridline-color:#33444e} QHeaderView::section{background:#2a3b45;color:#d4e0e2;border:0;padding:9px;font-weight:600} QTableWidget#taskTable QHeaderView::section{background:#22323d;color:#e7eef0;border-right:1px solid #33444e;border-bottom:1px solid #33444e;padding:6px 8px;font-weight:600} QTableWidget#taskTable QHeaderView::section:hover{background:#344b56;color:#ffffff} QTableWidget#taskTable::item:hover{background:#2b414d;color:#e7eef0} QTableWidget#taskTable::item:selected{background:#087e83;color:#ffffff} QPushButton{background:#263943;color:#e7eef0;border:1px solid #40545f;border-radius:4px;padding:9px 14px} QPushButton:hover{background:#344c58} QPushButton#primary{background:#087e83;color:white;border:0;font-weight:600} QPushButton#nav{background:transparent;color:#c2d1d6;border:0;text-align:left;padding:12px} QPushButton#nav:hover{background:#203d4a;color:white} QPushButton#nav:checked{background:transparent;color:#ffffff;border-left:3px solid #51c5b0;padding-left:9px;font-weight:600} QLineEdit:focus,QSpinBox:focus,QComboBox:focus{border:1px solid #51c5b0}");
+        setStyleSheet("QMainWindow{background:#17232c;color:#e7eef0} #sidebar{background:#101b22} #brand{font-size:26px;font-weight:700;color:#f2f7f6} #muted{color:#a6bbc3;font-size:12px} #heading{font-size:25px;font-weight:650;color:#e7eef0} #status{color:#a6b8bf;padding-bottom:6px} QLabel{color:#d0dcdf} QLineEdit,QTableWidget,QSpinBox,QComboBox,QPlainTextEdit{background:#22323d;color:#e7eef0;border:1px solid #3a4d58;border-radius:4px;padding:8px} QTableWidget{alternate-background-color:#1e2c35;gridline-color:#33444e} QHeaderView::section{background:#2a3b45;color:#d4e0e2;border:0;padding:9px;font-weight:600} QTableWidget#taskTable QHeaderView::section{background:#22323d;color:#e7eef0;border-right:1px solid #33444e;border-bottom:1px solid #33444e;padding:6px 8px;font-weight:600} QTableWidget#taskTable QHeaderView::section:hover{background:#344b56;color:#ffffff} QTableWidget#taskTable::item:hover{background:#2b414d;color:#e7eef0} QTableWidget#taskTable::item:selected{background:#087e83;color:#ffffff} QPushButton{background:#263943;color:#e7eef0;border:1px solid #40545f;border-radius:4px;padding:9px 14px} QPushButton:hover{background:#344c58} QPushButton#primary{background:#087e83;color:white;border:0;font-weight:600} QPushButton#nav{background:transparent;color:#c2d1d6;border:0;text-align:left;padding:12px} QPushButton#nav:hover{background:#203d4a;color:white} QPushButton#nav:checked{background:transparent;color:#ffffff;border-left:3px solid #51c5b0;padding-left:9px;font-weight:600} QLineEdit:focus,QSpinBox:focus,QComboBox:focus{border:1px solid #51c5b0}");
     } else {
-        setStyleSheet("QMainWindow{background:#f1f4f5;color:#20323d} #sidebar{background:#172b37} #brand{font-size:26px;font-weight:700;color:#f2f7f6} #muted{color:#a6bbc3;font-size:12px} #heading{font-size:25px;font-weight:650;color:#20343f} #status{color:#647984;padding-bottom:6px} QLabel{color:#354b56} QLineEdit,QTableWidget,QSpinBox,QComboBox{background:white;color:#20323d;border:1px solid #cbd5d9;border-radius:4px;padding:8px} QTableWidget{alternate-background-color:#f7f9f9;gridline-color:#e5eaec} QHeaderView::section{background:#e8eef0;color:#435863;border:0;padding:9px;font-weight:600} QTableWidget#taskTable QHeaderView::section{background:#ffffff;color:#435863;border-right:1px solid #e5eaec;border-bottom:1px solid #d7e0e3;padding:6px 8px;font-weight:600} QTableWidget#taskTable QHeaderView::section:hover{background:#e3edef;color:#20323d} QTableWidget#taskTable::item:hover{background:#edf4f5;color:#20323d} QTableWidget#taskTable::item:selected{background:#087e83;color:#ffffff} QPushButton{background:white;color:#293f4b;border:1px solid #c8d3d7;border-radius:4px;padding:9px 14px} QPushButton:hover{background:#edf3f4} QPushButton#primary{background:#087e83;color:white;border:0;font-weight:600} QPushButton#primary:hover{background:#066d72} QPushButton#nav{background:transparent;color:#c2d1d6;border:0;text-align:left;padding:12px} QPushButton#nav:hover{background:#203d4a;color:white} QPushButton#nav:checked{background:transparent;color:#ffffff;border-left:3px solid #51c5b0;padding-left:9px;font-weight:600} QLineEdit:focus,QSpinBox:focus,QComboBox:focus{border:1px solid #087e83}");
+        setStyleSheet("QMainWindow{background:#f1f4f5;color:#20323d} #sidebar{background:#172b37} #brand{font-size:26px;font-weight:700;color:#f2f7f6} #muted{color:#a6bbc3;font-size:12px} #heading{font-size:25px;font-weight:650;color:#20343f} #status{color:#647984;padding-bottom:6px} QLabel{color:#354b56} QLineEdit,QTableWidget,QSpinBox,QComboBox,QPlainTextEdit{background:white;color:#20323d;border:1px solid #cbd5d9;border-radius:4px;padding:8px} QTableWidget{alternate-background-color:#f7f9f9;gridline-color:#e5eaec} QHeaderView::section{background:#e8eef0;color:#435863;border:0;padding:9px;font-weight:600} QTableWidget#taskTable QHeaderView::section{background:#ffffff;color:#435863;border-right:1px solid #e5eaec;border-bottom:1px solid #d7e0e3;padding:6px 8px;font-weight:600} QTableWidget#taskTable QHeaderView::section:hover{background:#e3edef;color:#20323d} QTableWidget#taskTable::item:hover{background:#edf4f5;color:#20323d} QTableWidget#taskTable::item:selected{background:#087e83;color:#ffffff} QPushButton{background:white;color:#293f4b;border:1px solid #c8d3d7;border-radius:4px;padding:9px 14px} QPushButton:hover{background:#edf3f4} QPushButton#primary{background:#087e83;color:white;border:0;font-weight:600} QPushButton#primary:hover{background:#066d72} QPushButton#nav{background:transparent;color:#c2d1d6;border:0;text-align:left;padding:12px} QPushButton#nav:hover{background:#203d4a;color:white} QPushButton#nav:checked{background:transparent;color:#ffffff;border-left:3px solid #51c5b0;padding-left:9px;font-weight:600} QLineEdit:focus,QSpinBox:focus,QComboBox:focus{border:1px solid #087e83}");
     }
     const QString settingsStyle = darkTheme_
         ? "#settingsPanel{background:#1d2b34;border-radius:12px} #settingsFieldLabel{font-size:13px;font-weight:600;color:#e7eef0} #settingsHint{font-size:13px;color:#d0dce1} #settingsDivider{color:#354650;background:#354650;border:0}"

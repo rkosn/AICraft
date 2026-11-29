@@ -19,6 +19,8 @@ class QSpinBox; class QStackedWidget; class QPushButton; class QComboBox;
 class QTimer;
 class QTabBar;
 class QProgressBar;
+class QPlainTextEdit;
+class QProcess;
 #include "hf_tree.h"
 #include "range_downloader.h"
 struct DownloadJob { QString path, destination; QUrl url; qint64 size = -1; int row = -1; bool overwrite = false; QString source; QString repository; QString revision; QString sha256; int redirectCount = 0; };
@@ -91,6 +93,8 @@ private slots:
     void uninstallComfyPlugin(const QString &name);
     void updateComfyPlugin(const QString &name);
     void installComfyPluginDependencies(const QString &name);
+    void cancelComfyPluginDependencies();
+    static QString classifyComfyDependencyFailure(const QString &output);
     void showInstalledPluginDialog(const QString &name, const QString &path);
     void promptForComfyPythonPath();
     QStringList gitArguments(const QStringList &arguments) const;
@@ -142,6 +146,8 @@ private:
     QStackedWidget *comfyPluginViews_ = nullptr;
     QTabBar *comfyPluginTabs_ = nullptr;
     QProgressBar *pluginInstallProgress_ = nullptr;
+    QPushButton *cancelPluginDependenciesButton_ = nullptr;
+    QPlainTextEdit *pluginDependencyOutput_ = nullptr;
     QNetworkAccessManager *network_;
     QStackedWidget *pages_;
     QVector<QPushButton*> navButtons_;
@@ -153,6 +159,7 @@ private:
     QHash<int, TaskProgressUpdate> pendingTaskProgress_;
     QSet<QString> updatingComfyPlugins_;
     QSet<QString> installingComfyDependencies_;
+    QHash<QString, QProcess*> comfyDependencyProcesses_;
     QSet<QString> openInstallDialogAfterDependencies_;
     int comfyPluginSortColumn_ = 0;
     Qt::SortOrder comfyPluginSortOrder_ = Qt::AscendingOrder;

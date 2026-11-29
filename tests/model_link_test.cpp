@@ -32,6 +32,9 @@
 #include <QHeaderView>
 #include <QTabBar>
 #include <QProgressBar>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QStyledItemDelegate>
 #include <QNetworkAccessManager>
 #include <QNetworkCookie>
@@ -4440,7 +4443,12 @@ private slots:
         auto *views = window.findChild<QStackedWidget*>("comfyPluginViews");
         QVERIFY(tabs && views);
         auto *progress = window.findChild<QProgressBar*>("comfyPluginInstallProgress");
+        auto *cancelDependencies=window.findChild<QPushButton*>("cancelComfyDependencyInstall");
+        auto *dependencyOutput=window.findChild<QPlainTextEdit*>("comfyDependencyOutput");
         QVERIFY(progress);
+        QVERIFY(cancelDependencies&&dependencyOutput);
+        QVERIFY(cancelDependencies->isHidden());
+        QVERIFY(dependencyOutput->isReadOnly());
         QCOMPARE(progress->minimum(), 0);
         QCOMPARE(progress->maximum(), 100);
         QVERIFY(!progress->isVisible());
@@ -4471,6 +4479,37 @@ private slots:
         QCOMPARE(installed->horizontalHeaderItem(2)->text(), QString("操作"));
         window.findChild<QPushButton*>("searchComfyPlugins")->click();
         QVERIFY(window.status_->text().contains("请输入插件名称或关键词"));
+    }
+    void comfyDependencyFailureMessagesIdentifyCommonCauses() {
+        QVERIFY(MainWindow::classifyComfyDependencyFailure("ModuleNotFoundError: No module named pip").contains("未安装 pip"));
+        QVERIFY(MainWindow::classifyComfyDependencyFailure("ERROR: No matching distribution found for sample").contains("Python 不兼容"));
+        QVERIFY(MainWindow::classifyComfyDependencyFailure("HTTPSConnectionPool: ReadTimeout").contains("检查网络、代理"));
+        QVERIFY(MainWindow::classifyComfyDependencyFailure("PermissionError: [WinError 5]").contains("权限不足"));
+        QVERIFY(MainWindow::classifyComfyDependencyFailure("Failed building wheel for sample").contains("本地构建"));
+    }
+    void comfyDependencyInstallCanBeCanceled() {
+#ifdef Q_OS_WIN
+        MainWindow window;
+        const QString ping=QStandardPaths::findExecutable("ping.exe");
+        QVERIFY(!ping.isEmpty());
+        auto *process=new QProcess(&window);
+        process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *arguments){arguments->flags|=CREATE_NO_WINDOW;});
+        process->start(ping,{"-n","30","127.0.0.1"});
+        QTRY_VERIFY_WITH_TIMEOUT(process->state()!=QProcess::NotRunning,3000);
+        window.comfyDependencyProcesses_.insert("test-plugin",process);
+        window.installingComfyDependencies_.insert("test-plugin");
+        auto *cancel=window.findChild<QPushButton*>("cancelComfyDependencyInstall");
+        QVERIFY(cancel);
+        cancel->show();
+        cancel->setEnabled(true);
+        cancel->click();
+        QVERIFY(process->property("cancelRequested").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(process->state(),QProcess::NotRunning,5000);
+        window.comfyDependencyProcesses_.remove("test-plugin");
+        window.installingComfyDependencies_.remove("test-plugin");
+#else
+        QSKIP("依赖安装取消的外部进程测试仅在 Windows 上运行。");
+#endif
     }
     void installedComfyPluginsLoadWhenTabOpensAndUseReadableRows() {
         QTemporaryDir temporary;
