@@ -197,6 +197,12 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  setWindowIcon(QIcon(QStringLiteral(":/icons/aiji.ico")));
  network_->setObjectName("networkManager");
  network_->setCookieJar(new ModelScopeCookieJar);
+ repositoryResolver_ = new RepositoryResolver(network_, this);
+ connect(repositoryResolver_, &RepositoryResolver::progress, this, [this](const QString &message) {
+     status_->setText(message);
+ });
+ connect(repositoryResolver_, &RepositoryResolver::completed,
+         this, &MainWindow::handleRepositoryResolution);
  static const bool systemProxyEnabled = [] {
   QNetworkProxyFactory::setUseSystemConfiguration(true);
   return true;
@@ -976,176 +982,88 @@ void MainWindow::flushTaskProgress() {
     tasks_->setUpdatesEnabled(wasEnabled);
 }
 
-void MainWindow::resolve(){
- setModelScopeSelectAllEnabled(true);
- ++resolveGeneration_;visitedHfPages_.clear();huggingFaceListingComplete_=false;modelScopeFiles_.clear();pendingModelScopeRoots_.clear();visitedModelScopeRoots_.clear();modelScopeTreeRequests_=0;modelScopeListingIncomplete_=false;modelScopeListingComplete_=false;selectedRemoteFileIndexes_.clear();currentRepositoryDirectory_.clear();repositoryDirectoryCache_.clear();repositoryDirectoryCacheFileCount_=-1;civitaiVersion_->blockSignals(true);civitaiVersion_->setCurrentIndex(0);civitaiVersion_->blockSignals(false);civitaiVersion_->hide();const QString rawInput=input_->text();auto r=parseModelLink(rawInput);if(!rawInput.contains(QStringLiteral("://"))){const QString selectedPlatform=repositoryPlatform_->currentData().toString();r=withRepositoryPlatform(r,selectedPlatform=="auto"?QString("ModelScope"):selectedPlatform);}if(!r.valid()){status_->setText(r.error);return;}source_=r.source;repository_=r.identifier;explicitRepositoryRevision_=!r.revision.isEmpty();revisionValue_=r.revision;if(revisionValue_.isEmpty())revisionValue_=source_=="ModelScope"?"master":"main";files_->setRowCount(0);remoteFiles_.clear();loadedPages_=0;updateSelectionSummary();
-  if(r.kind=="direct"){
-   if(r.fileName.isEmpty()&&source_!="Civitai"){status_->setText("无法从直链识别文件名，请使用包含文件名的下载 URL。");return;}
-   repository_.clear();const QString fallbackName=r.fileName.isEmpty()?QString("civitai-model-%1").arg(r.identifier):r.fileName;RemoteFile file;file.path=fallbackName;file.downloadUrl=r.url;remoteFiles_.append(file);showRepositoryFiles(QByteArray());status_->setText("已识别单个直链文件；正在获取文件信息，勾选后确认下载。");
-   const quint64 generation=resolveGeneration_;QNetworkRequest head(r.url);configureNetworkRequest(head);if(source_=="Civitai"){head.setHeader(QNetworkRequest::UserAgentHeader,"AICraft/0.1");if(isCivitaiHost(r.url.host())&&!civitaiKey_->text().isEmpty()){head.setRawHeader("Authorization",("Bearer "+civitaiKey_->text()).toUtf8());head.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::SameOriginRedirectPolicy);}}else if(source_=="ModelScope")applyModelScopeToken();auto *reply=network_->head(head);connect(reply,&QNetworkReply::finished,this,[this,reply,generation,fallbackName]{if(generation!=resolveGeneration_){reply->deleteLater();return;}const int httpStatus=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();if(source_=="Civitai"&&!remoteFiles_.isEmpty()&&files_->rowCount()>0){const QString fileName=civitaiDownloadFileName(reply->rawHeader("Content-Disposition"),fallbackName);remoteFiles_[0].path=fileName;files_->item(0,1)->setText(fileName);files_->item(0,3)->setText(fileTypeForPath(fileName));}bool ok=false;qint64 size=reply->header(QNetworkRequest::ContentLengthHeader).toLongLong(&ok);if(ok&&size>=0&&!remoteFiles_.isEmpty()){remoteFiles_[0].size=size;files_->item(0,2)->setText(formatFileSize(size));status_->setText("直链文件信息已解析，可勾选并确认下载。");}else if(source_=="Civitai"&&isCivitaiAuthenticationFailure(reply->error(),httpStatus)){status_->setText("Civitai 要求认证：请填写有效 API Key，并确认账号有权访问此文件。");}else status_->setText("已识别直链文件；服务器未提供文件大小（未知），仍可确认下载。");reply->deleteLater();});return;
- }
- if(r.source!="Hugging Face"&&r.source!="ModelScope"&&r.source!="Civitai"){status_->setText("该链接不是可识别的直接文件 URL；目前支持 Hugging Face、ModelScope 和 Civitai。");return;}
- if(source_=="Civitai") {const QStringList ids=r.identifier.split('/');const bool version=r.kind=="civitai version"&&ids.size()==2;const QString civitaiHost=r.url.host().toLower();const QUrl api(version?"https://"+civitaiHost+"/api/v1/model-versions/"+ids.value(1):"https://"+civitaiHost+"/api/v1/models/"+ids.value(0));QNetworkRequest request(api);configureNetworkRequest(request);request.setHeader(QNetworkRequest::UserAgentHeader,"AICraft/0.1");request.setRawHeader("Accept","application/json");if(!civitaiKey_->text().isEmpty()){request.setRawHeader("Authorization",("Bearer "+civitaiKey_->text()).toUtf8());request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::SameOriginRedirectPolicy);}status_->setText("正在加载 Civitai 模型版本和文件…");auto *reply=network_->get(request);connect(reply,&QNetworkReply::finished,this,[this,reply,civitaiHost]{if(reply->error()!=QNetworkReply::NoError){const int httpStatus=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();status_->setText(isCivitaiAuthenticationFailure(reply->error(),httpStatus)?"Civitai 要求认证：请在顶部填写有效 API Key，并确认账号有权访问此模型。":"Civitai 解析失败："+reply->errorString());reply->deleteLater();return;}const QByteArray payload=reply->readAll();const QString modelName=civitaiModelDisplayName(payload);QStringList versionNames;if(!parseCivitaiFiles(payload,remoteFiles_,&versionNames)){status_->setText("Civitai 返回的版本或文件格式无法识别。");reply->deleteLater();return;}civitaiVersion_->blockSignals(true);civitaiVersion_->clear();civitaiVersion_->addItem("全部版本");for(const QString &versionName:versionNames)civitaiVersion_->addItem(versionName);civitaiVersion_->setCurrentIndex(0);civitaiVersion_->blockSignals(false);civitaiVersion_->setVisible(versionNames.size()>1);for(auto &file:remoteFiles_){const QString host=file.downloadUrl.host().toLower();if(isCivitaiHost(host))file.downloadUrl.setHost(civitaiHost);}files_->setRowCount(0);showRepositoryFiles(QByteArray());status_->setText(modelName.isEmpty()?QString("已加载 %1 个 Civitai 版本文件，请勾选后确认下载。").arg(remoteFiles_.size()):QString("已加载 Civitai 模型“%1”：共 %2 个版本文件，请勾选后确认下载。").arg(modelName).arg(remoteFiles_.size()));reply->deleteLater();});return;}
- if(r.kind=="file"){
-  revisionValue_=r.revision;
-  if(source_=="ModelScope"){
-   const quint64 generation=resolveGeneration_;
-   const QString filePath=r.relativePath;
-   QUrl fileUrl=modelScopeResolveUrl(repository_,revisionValue_,r.relativePath);
-   RemoteFile entry;entry.path=r.relativePath;entry.downloadUrl=fileUrl;remoteFiles_.append(entry);
-   showRepositoryFiles(QByteArray());status_->setText("已识别 ModelScope 单个文件，正在获取文件大小；勾选后确认下载。");
-   const int parentSeparator = filePath.lastIndexOf('/');
-   const QString fileDirectory = parentSeparator < 0 ? QString() : filePath.left(parentSeparator);
-   const QUrl metadataUrl = modelScopeTreeUrl(repository_, revisionValue_, fileDirectory, false);
-   QNetworkRequest metadataRequest(metadataUrl);configureNetworkRequest(metadataRequest);metadataRequest.setRawHeader("Accept","application/json");applyModelScopeToken();
-   auto *sizeReply=network_->get(metadataRequest);
-   connect(sizeReply,&QNetworkReply::finished,this,[this,sizeReply,generation,filePath]{
-    if(generation!=resolveGeneration_){sizeReply->deleteLater();return;}
-    RemoteFile metadata;const bool found=sizeReply->error()==QNetworkReply::NoError&&findModelScopeFileMetadata(sizeReply->readAll(),filePath,metadata);
-    if(found&&!remoteFiles_.isEmpty()&&files_->rowCount()>0){remoteFiles_[0].size=metadata.size;remoteFiles_[0].sha256=metadata.sha256;files_->item(0,2)->setText(formatFileSize(metadata.size));status_->setText(metadata.size>=0?"ModelScope 单文件信息已获取，可勾选并确认下载。":(!metadata.sha256.isEmpty()?"文件大小未知，已获取 SHA-256 校验值；可勾选并确认下载。":"已识别 ModelScope 单文件；大小未知，仍可确认下载。"));}
-    else status_->setText("已识别 ModelScope 单个文件；未能从仓库元数据获取大小，仍可确认下载。");
-    sizeReply->deleteLater();
-   });
-   return;
-  }
-  RemoteFile entry;entry.path=r.relativePath;entry.downloadUrl=huggingFaceResolveUrl(endpoint_->currentData().toString(),repository_,revisionValue_,r.relativePath);remoteFiles_.append(entry);showRepositoryFiles(QByteArray());status_->setText("已识别单个文件，正在获取文件大小；勾选后确认下载。");
-  const quint64 generation=resolveGeneration_;QNetworkRequest head(entry.downloadUrl);configureNetworkRequest(head);if(sameRequestHost(entry.downloadUrl,QUrl(endpoint_->currentData().toString()).host())&&!token_->text().isEmpty()){head.setRawHeader("Authorization",("Bearer "+token_->text()).toUtf8());head.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::SameOriginRedirectPolicy);}auto *sizeReply=network_->head(head);
-  connect(sizeReply,&QNetworkReply::finished,this,[this,sizeReply,generation]{if(generation!=resolveGeneration_){sizeReply->deleteLater();return;}if(sizeReply->error()!=QNetworkReply::NoError){status_->setText(networkFailureMessage("Hugging Face 文件信息请求失败，文件大小未知",sizeReply->url(),sizeReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),sizeReply->errorString())+"；仍可尝试下载。");sizeReply->deleteLater();return;}bool ok=false;qint64 size=sizeReply->rawHeader("x-linked-size").toLongLong(&ok);if(!ok)size=sizeReply->header(QNetworkRequest::ContentLengthHeader).toLongLong(&ok);if(!remoteFiles_.isEmpty())remoteFiles_[0].sha256=sha256FromHuggingFaceEtag(sizeReply->rawHeader("x-linked-etag"));if(ok&&size>=0&&!remoteFiles_.isEmpty()){remoteFiles_[0].size=size;files_->item(0,2)->setText(formatFileSize(size));status_->setText("单文件信息已解析，可确认下载。");}else status_->setText("已识别单个文件；服务器未提供文件大小（未知），仍可确认下载。");sizeReply->deleteLater();});return;
- }
- if(r.kind!="repository"){status_->setText("暂不支持该平台输入类型。");return;}
- if(source_=="ModelScope"){
+void MainWindow::resolve() {
+    setModelScopeSelectAllEnabled(true);
+    ++resolveGeneration_;
+    repositoryResolver_->cancel();
+    modelScopeListingComplete_ = false;
+    selectedRemoteFileIndexes_.clear();
+    currentRepositoryDirectory_.clear();
+    repositoryDirectoryCache_.clear();
+    repositoryDirectoryCacheFileCount_ = -1;
+    civitaiVersion_->blockSignals(true);
+    civitaiVersion_->setCurrentIndex(0);
+    civitaiVersion_->blockSignals(false);
+    civitaiVersion_->hide();
 
-  setModelScopeSelectAllEnabled(false);
-  status_->setText("正在加载 ModelScope 文件清单…");
-  fetchModelScopeTree({}, true);
-  return;
- }
- status_->setText(QString("正在加载 Hugging Face 文件清单（%1）…").arg(revisionValue_));QUrl root(endpoint_->currentData().toString());if(!root.isValid()||root.scheme()!="https"||root.host().isEmpty()){status_->setText("HF 源必须是有效的 HTTPS 地址。");return;}huggingFaceListingComplete_=false;setModelScopeSelectAllEnabled(false);QSettings("AICraft","Downloader").setValue("hfEndpoint",root.toString(QUrl::RemovePath|QUrl::RemoveQuery|QUrl::RemoveFragment));fetchTreePage(QUrl(root.toString(QUrl::RemovePath|QUrl::RemoveQuery|QUrl::RemoveFragment)+"/api/models/"+repository_+"/tree/"+QString::fromLatin1(QUrl::toPercentEncoding(revisionValue_))+"?recursive=true"));
-}
-
-void MainWindow::fetchModelScopeTree(const QString &root, bool recursive, int retryCount) {
-    if (modelScopeTreeRequests_ >= kModelScopeTreeRequestLimit) {
-        modelScopeListingIncomplete_ = true;
-        finishModelScopeTree("已达到目录读取安全上限");
+    const QString rawInput = input_->text();
+    ModelLink link = parseModelLink(rawInput);
+    if (!rawInput.contains(QStringLiteral("://"))) {
+        const QString selectedPlatform = repositoryPlatform_->currentData().toString();
+        link = withRepositoryPlatform(link, selectedPlatform == "auto" ? QString("ModelScope") : selectedPlatform);
+    }
+    if (!link.valid()) {
+        status_->setText(link.error);
         return;
     }
-    ++modelScopeTreeRequests_;
-    const QUrl api = modelScopeTreeUrl(repository_, revisionValue_, root, recursive);
-
-    const quint64 generation = resolveGeneration_;
-    QNetworkRequest request(api);
-    configureNetworkRequest(request);
-    request.setRawHeader("Accept", "application/json");
-    applyModelScopeToken();
-    auto *reply = network_->get(request);
-    connect(reply, &QNetworkReply::finished, this,
-            [this, reply, generation, root, recursive, retryCount] {
-        if (generation != resolveGeneration_) { reply->deleteLater(); return; }
-        if (reply->error() != QNetworkReply::NoError) {
-            const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            const QString failure = modelScopeListingFailureMessage(
-                reply->url(), httpStatus,
-                reply->errorString());
-            const auto networkError = reply->error();
-            reply->deleteLater();
-            if (httpStatus == 404 && root.isEmpty()) {
-                source_ = "Hugging Face";
-                revisionValue_ = repositoryFallbackRevision(revisionValue_, explicitRepositoryRevision_);
-                modelScopeFiles_.clear();
-                remoteFiles_.clear();
-                loadedPages_ = 0;
-                const QUrl hfRoot(endpoint_->currentData().toString());
-                status_->setText("ModelScope 未找到该仓库，正在尝试 Hugging Face…");
-                fetchTreePage(QUrl(hfRoot.toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment) +
-                    "/api/models/" + repository_ + "/tree/" +
-                    QString::fromLatin1(QUrl::toPercentEncoding(revisionValue_)) + "?recursive=true"));
-                return;
-            }
-            if (shouldRetryModelScopeTreeRequest(networkError, httpStatus, retryCount)) {
-                status_->setText(QString("ModelScope 目录请求暂时失败，%1/3 次重试中…")
-                                     .arg(retryCount + 1));
-                QTimer::singleShot(500 * (retryCount + 1), this,
-                    [this, generation, root, recursive, retryCount] {
-                    if (generation == resolveGeneration_)
-                        fetchModelScopeTree(root, recursive, retryCount + 1);
-                });
-                return;
-            }
-            modelScopeListingIncomplete_ = true;
-            finishModelScopeTree(failure);
-            return;
-        }
-
-        QVector<RemoteFile> pageFiles;
-        QStringList directories;
-        int entryCount = 0;
-        const QByteArray payload = reply->readAll();
-        reply->deleteLater();
-        if (!parseModelScopeTree(payload, pageFiles, &directories, &entryCount)) {
-            modelScopeListingIncomplete_ = true;
-            finishModelScopeTree("服务器返回的目录清单格式无法识别");
-            return;
-        }
-        for (RemoteFile &file : pageFiles) {
-            if (!modelScopeFiles_.contains(file.path))
-                modelScopeFiles_.insert(file.path, std::move(file));
-        }
-        status_->setText(modelScopeTreeProgressMessage(modelScopeTreeRequests_,
-                                                       modelScopeFiles_.size()));
-
-        if (recursive && modelScopeTreeNeedsSplit(entryCount)) {
-            fetchModelScopeTree(root, false);
-            return;
-        }
-        if (modelScopeTreePageIsIncomplete(entryCount, recursive)) {
-            modelScopeListingIncomplete_ = true;
-            if (directories.isEmpty())
-                qWarning("ModelScope directory exceeded the entry limit without child directories");
-        }
-        for (const QString &directory : directories) {
-            if (visitedModelScopeRoots_.contains(directory)) continue;
-            visitedModelScopeRoots_.insert(directory);
-            pendingModelScopeRoots_.enqueue(directory);
-        }
-        if (!pendingModelScopeRoots_.isEmpty()) {
-            const QString nextRoot = pendingModelScopeRoots_.dequeue();
-            fetchModelScopeTree(nextRoot, true);
-            return;
-        }
-        finishModelScopeTree();
-    });
-}
-
-void MainWindow::finishModelScopeTree(const QString &failure) {
-    remoteFiles_.clear();
-    remoteFiles_.reserve(modelScopeFiles_.size());
-    for (auto it = modelScopeFiles_.cbegin(); it != modelScopeFiles_.cend(); ++it)
-        remoteFiles_.append(it.value());
-    std::sort(remoteFiles_.begin(), remoteFiles_.end(), [](const RemoteFile &left, const RemoteFile &right) {
-        return left.path.compare(right.path, Qt::CaseInsensitive) < 0;
-    });
-    loadedPages_ = modelScopeTreeRequests_;
-    files_->setRowCount(0);
-    showRepositoryFiles(QByteArray());
-    modelScopeListingComplete_ = !modelScopeListingIncomplete_ && failure.isEmpty();
-    setModelScopeSelectAllEnabled(modelScopeListingComplete_);
-    if (modelScopeListingComplete_) {
-        status_->setText(remoteFiles_.isEmpty()
-            ? "ModelScope 仓库清单为空或没有可下载文件。"
-            : QString("已加载完整 ModelScope 文件清单：%1 个文件（版本 %2）。")
-                  .arg(remoteFiles_.size()).arg(revisionValue_));
-    } else {
-        QString message = QString("ModelScope 清单不完整：目前读取到 %1 个文件。")
-                              .arg(remoteFiles_.size());
-        if (!failure.isEmpty()) message += failure + "；";
-        message += "可能是单目录超过接口上限或请求未完成；可手动选择已显示的文件，全选已禁用。";
-        status_->setText(message);
+    if (link.kind == "web page") {
+        status_->setText("该链接不是可识别的直接文件 URL；目前支持 Hugging Face、ModelScope 和 Civitai。");
+        return;
     }
+
+    source_ = link.source;
+    repository_ = link.identifier;
+    revisionValue_ = link.revision;
+    if (revisionValue_.isEmpty()) revisionValue_ = source_ == "ModelScope" ? "master" : "main";
+    files_->setRowCount(0);
+    remoteFiles_.clear();
+    updateSelectionSummary();
+
+    if (link.kind == "repository") {
+        setModelScopeSelectAllEnabled(false);
+        if (source_ == "Hugging Face") {
+            const QUrl endpoint(endpoint_->currentData().toString());
+            QSettings("AICraft", "Downloader").setValue(
+                "hfEndpoint", endpoint.toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment));
+        }
+    } else {
+        setModelScopeSelectAllEnabled(true);
+    }
+
+    const RepositoryResolutionRequest request{link, endpoint_->currentData().toString(), token_->text(),
+                                               modelScopeToken_->text(), civitaiKey_->text()};
+    repositoryResolver_->resolve(request);
 }
 
 void MainWindow::setModelScopeSelectAllEnabled(bool enabled) {
     for (auto *button : findChildren<QPushButton*>())
         if (button->text() == "全选") button->setEnabled(enabled);
+}
+
+void MainWindow::handleRepositoryResolution(const RepositoryResolution &result) {
+    source_ = result.source;
+    repository_ = result.repository;
+    revisionValue_ = result.revision;
+    remoteFiles_ = result.files;
+    modelScopeListingComplete_ = result.complete;
+    currentRepositoryDirectory_.clear();
+    selectedRemoteFileIndexes_.clear();
+
+    if (result.source == "Civitai") {
+        civitaiVersion_->blockSignals(true);
+        civitaiVersion_->clear();
+        civitaiVersion_->addItem("全部版本");
+        for (const QString &version : result.versions) civitaiVersion_->addItem(version);
+        civitaiVersion_->setCurrentIndex(0);
+        civitaiVersion_->blockSignals(false);
+        civitaiVersion_->setVisible(result.versions.size() > 1);
+    }
+
+    files_->setRowCount(0);
+    showRepositoryFiles(result.source == "Hugging Face" ? QByteArray("[]") : QByteArray());
+    setModelScopeSelectAllEnabled(result.complete);
+    status_->setText(result.status);
+    updateSelectionSummary();
 }
 
 void MainWindow::applyModelScopeToken() {
@@ -1157,74 +1075,6 @@ void MainWindow::applyModelScopeToken() {
     jar->setModelScopeToken(modelScopeToken_->text());
 }
 
-void MainWindow::fetchTreePage(const QUrl &url, int retryAttempt) {
-    const QUrl trustedEndpoint(endpoint_->currentData().toString());
-    if (!isSameHttpsOrigin(url, trustedEndpoint)) {
-        finishHuggingFaceTree(false, "分页链接指向了非当前 HTTPS 源地址，已拒绝请求");
-        return;
-    }
-    const QString pageKey = url.toString(QUrl::FullyEncoded);
-    if (retryAttempt == 0 && visitedHfPages_.contains(pageKey)) {
-        finishHuggingFaceTree(false, "分页链接重复，已停止解析以避免循环请求");
-        return;
-    }
-    if (loadedPages_ >= 1000) {
-        finishHuggingFaceTree(false, "文件清单页数超过安全上限，已停止解析");
-        return;
-    }
-    visitedHfPages_.insert(pageKey);
-    const quint64 generation = resolveGeneration_;
-    QNetworkRequest request(url);configureNetworkRequest(request);
-    const QByteArray authorization = providerAuthorizationHeader(
-        "Hugging Face", url, trustedEndpoint.host(), token_->text(), QString());
-    if (!authorization.isEmpty()) {
-        request.setRawHeader("Authorization", authorization);
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
-    }
-    auto *reply = network_->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, generation, url, retryAttempt] {
-        if (generation != resolveGeneration_) { reply->deleteLater(); return; }
-        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (reply->error() != QNetworkReply::NoError) {
-            if (retryAttempt < 2 && shouldRetryDownload(reply->error(), httpStatus, retryAttempt, 2)) {
-                reply->deleteLater();
-                status_->setText(QString("Hugging Face 清单连接中断，正在重试（%1/2）…").arg(retryAttempt + 1));
-                QTimer::singleShot(350 * (retryAttempt + 1), this, [this, generation, url, retryAttempt] {
-                    if (generation == resolveGeneration_) fetchTreePage(url, retryAttempt + 1);
-                });
-                return;
-            }
-            finishHuggingFaceTree(false, networkFailureMessage("仓库清单加载失败", reply->url(), httpStatus, reply->errorString()));
-            reply->deleteLater();
-            return;
-        }
-        const QByteArray body = reply->readAll();
-        const QUrl nextLink = nextHfTreePage(reply->rawHeader("Link"));
-        const QUrl next = nextLink.isEmpty() ? QUrl() : reply->url().resolved(nextLink);
-        reply->deleteLater();
-        if (!parseHfTreePage(body, remoteFiles_)) {
-            finishHuggingFaceTree(false, "Hugging Face 文件清单响应格式无效");
-            return;
-        }
-        ++loadedPages_;
-        if (!next.isEmpty()) {
-            status_->setText(QString("正在加载文件清单…已读取 %1 页、%2 个文件").arg(loadedPages_).arg(remoteFiles_.size()));
-            fetchTreePage(next);
-            return;
-        }
-        finishHuggingFaceTree(true);
-    });
-}
-void MainWindow::finishHuggingFaceTree(bool complete, const QString &failure) {
-    huggingFaceListingComplete_ = complete;
-    if (!remoteFiles_.isEmpty()) showRepositoryFiles(QByteArray("[]"));
-    setModelScopeSelectAllEnabled(complete);
-    QString message = huggingFaceListingStatus(remoteFiles_.size(), complete, failure);
-    if (complete && !remoteFiles_.isEmpty())
-        message = QString("已加载 Hugging Face 完整清单：%1 个文件，共 %2 页。")
-                      .arg(remoteFiles_.size()).arg(loadedPages_);
-    status_->setText(message);
-}
 void MainWindow::showRepositoryFiles(const QByteArray &) {
     static constexpr int fileIndexRole = Qt::UserRole + 1;
     static constexpr int directoryRole = Qt::UserRole + 2;

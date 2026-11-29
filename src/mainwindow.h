@@ -3,7 +3,6 @@
 #include <QString>
 #include <QVector>
 #include <QUrl>
-#include <QQueue>
 #include <QHash>
 #include <QSet>
 #include <QFile>
@@ -16,6 +15,7 @@
 #include "download_job.h"
 #include "download_task_controller.h"
 #include "download_transfer_session.h"
+#include "repository_resolver.h"
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QSpinBox; class QStackedWidget; class QPushButton; class QComboBox;
@@ -92,6 +92,7 @@ private slots:
     void startQueuedDownloads();
     void setModelScopeSelectAllEnabled(bool enabled);
     void applyModelScopeToken();
+    void handleRepositoryResolution(const RepositoryResolution &result);
     void searchComfyPlugins();
     void refreshComfyPlugins();
     void installComfyPlugin(const QString &repositoryUrl);
@@ -111,10 +112,6 @@ private:
         double diskBytesPerSecond = 0.0;
     };
     void showRepositoryFiles(const QByteArray &data);
-    void fetchTreePage(const QUrl &url, int retryAttempt = 0);
-    void finishHuggingFaceTree(bool complete, const QString &failure = {});
-    void fetchModelScopeTree(const QString &root, bool recursive, int retryCount = 0);
-    void finishModelScopeTree(const QString &failure = {});
     void applyTheme();
     void showComfyDependencyOutput(const QString &name, const QString &text);
     void finishComfyDependencyUi(const QString &name, bool success, bool canceled,
@@ -159,6 +156,7 @@ private:
     QPlainTextEdit *pluginDependencyOutput_ = nullptr;
     ComfyDependencyInstaller *dependencyInstaller_ = nullptr;
     QNetworkAccessManager *network_;
+    RepositoryResolver *repositoryResolver_ = nullptr;
     QStackedWidget *pages_;
     QVector<QPushButton*> navButtons_;
     QSpinBox *concurrency_;
@@ -187,17 +185,8 @@ private:
     int lastSortedTaskColumn_ = -1;
     Qt::SortOrder lastTaskSortOrder_ = Qt::DescendingOrder;
     QVector<RemoteFile> remoteFiles_;
-    QHash<QString, RemoteFile> modelScopeFiles_;
-    QQueue<QString> pendingModelScopeRoots_;
-    QSet<QString> visitedModelScopeRoots_;
-    int modelScopeTreeRequests_ = 0;
-    bool modelScopeListingIncomplete_ = false;
     bool modelScopeListingComplete_ = false;
-    bool huggingFaceListingComplete_ = false;
-    bool explicitRepositoryRevision_ = false;
-    int loadedPages_ = 0;
     quint64 resolveGeneration_ = 0;
-    QSet<QString> visitedHfPages_;
     QString repository_, source_, revisionValue_ = "main";
     QString currentRepositoryDirectory_;
     QHash<QString, QPair<QStringList, QVector<int>>> repositoryDirectoryCache_;

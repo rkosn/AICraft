@@ -21,6 +21,7 @@
 #include "../src/download_task_controller.h"
 #include "../src/download_response.h"
 #include "../src/download_file_writer.h"
+#include "../src/repository_resolver.h"
 #include "../src/download_transfer_session.h"
 #include <QLabel>
 #include <QApplication>
@@ -69,8 +70,77 @@
 #include <windows.h>
 #endif
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <string>
+
+struct FakeHttpResponse {
+    int status = 200;
+    QByteArray body;
+    QList<QPair<QByteArray, QByteArray>> headers;
+    QNetworkReply::NetworkError error = QNetworkReply::NoError;
+    QString errorString;
+};
+
+class FakeHttpReply final : public QNetworkReply {
+public:
+    FakeHttpReply(const QNetworkRequest &request, QNetworkAccessManager::Operation operation,
+                  FakeHttpResponse response, QObject *parent)
+        : QNetworkReply(parent), body_(std::move(response.body)) {
+        setRequest(request);
+        setUrl(request.url());
+        setOperation(operation);
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, response.status);
+        for (const auto &header : response.headers) setRawHeader(header.first, header.second);
+        if (response.error != QNetworkReply::NoError) setError(response.error, response.errorString);
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+        QTimer::singleShot(0, this, [this] {
+            setFinished(true);
+            emit metaDataChanged();
+            if (!body_.isEmpty()) emit readyRead();
+            emit finished();
+        });
+    }
+
+    void abort() override {
+        if (isFinished()) return;
+        setError(QNetworkReply::OperationCanceledError, QStringLiteral("Canceled"));
+        setFinished(true);
+        emit finished();
+    }
+    qint64 bytesAvailable() const override {
+        return body_.size() - offset_ + QNetworkReply::bytesAvailable();
+    }
+
+protected:
+    qint64 readData(char *data, qint64 maximumSize) override {
+        if (offset_ >= body_.size()) return -1;
+        const qint64 count = qMin(maximumSize, qint64(body_.size()) - offset_);
+        std::memcpy(data, body_.constData() + offset_, size_t(count));
+        offset_ += count;
+        return count;
+    }
+
+private:
+    QByteArray body_;
+    qint64 offset_ = 0;
+};
+
+class FakeNetworkAccessManager final : public QNetworkAccessManager {
+public:
+    QVector<FakeHttpResponse> responses;
+    QVector<QNetworkRequest> requests;
+
+protected:
+    QNetworkReply *createRequest(Operation operation, const QNetworkRequest &request,
+                                 QIODevice *outgoingData = nullptr) override {
+        Q_UNUSED(outgoingData);
+        requests.append(request);
+        const FakeHttpResponse response = responses.isEmpty() ? FakeHttpResponse{} : responses.takeFirst();
+        return new FakeHttpReply(request, operation, response, this);
+    }
+};
+
 class ModelLinkTest : public QObject {
     Q_OBJECT
     QTemporaryDir settingsDirectory_;
@@ -1864,7 +1934,8 @@ private slots:
         input->setText(QString("http://127.0.0.1:%1/large.bin").arg(server.serverPort()));
         QVERIFY(QMetaObject::invokeMethod(&window, "resolve", Qt::DirectConnection));
         QTRY_COMPARE_WITH_TIMEOUT(files->rowCount(), 1, 3000);
-        QTRY_COMPARE_WITH_TIMEOUT(files->item(0, 2)->text(), QString("1.00 MB"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(files->rowCount() > 0 && files->item(0, 2) &&
+                                 files->item(0, 2)->text() == QString("1.00 MB"), 3000);
         qobject_cast<QCheckBox*>(files->cellWidget(0, 0))->setChecked(true);
         QVERIFY(QMetaObject::invokeMethod(&window, "download", Qt::DirectConnection));
         QTRY_COMPARE_WITH_TIMEOUT(tasks->rowCount(), 1, 3000);
@@ -1927,14 +1998,15 @@ private slots:
         for (int i = 0; i < 3; ++i) {
             input->setText(QString("http://127.0.0.1:%1/model%2.bin").arg(server.serverPort()).arg(i));
             QVERIFY(QMetaObject::invokeMethod(&window, "resolve", Qt::DirectConnection));
-            QTRY_COMPARE_WITH_TIMEOUT(files->item(0, 2)->text(), QString("1.00 MB"), 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(files->rowCount() > 0 && files->item(0, 2) &&
+                                     files->item(0, 2)->text() == QString("1.00 MB"), 3000);
             qobject_cast<QCheckBox*>(files->cellWidget(0, 0))->setChecked(true);
             QVERIFY(QMetaObject::invokeMethod(&window, "download", Qt::DirectConnection));
             QTRY_COMPARE_WITH_TIMEOUT(tasks->rowCount(), i + 1, 3000);
         }
         QTRY_COMPARE_WITH_TIMEOUT(tasks->rowCount(), 3, 3000);
         for (int row = 0; row < tasks->rowCount(); ++row)
-            QTRY_COMPARE_WITH_TIMEOUT(tasks->item(row, 3)->text(), QString("完成"), 10000);
+            QTRY_VERIFY_WITH_TIMEOUT(tasks->item(row, 3) && tasks->item(row, 3)->text() == QString("完成"), 10000);
         QVERIFY(maximumActiveRequests <= window.effectiveRequestLimit(QThread::idealThreadCount()));
     }
     void failedChunkedTaskDoesNotBlockNextQueuedDownload() {
@@ -1992,20 +2064,22 @@ private slots:
         threads->setValue(2);
         input->setText(QString("http://127.0.0.1:%1/first.bin").arg(server.serverPort()));
         QVERIFY(QMetaObject::invokeMethod(&window, "resolve", Qt::DirectConnection));
-        QTRY_COMPARE_WITH_TIMEOUT(files->item(0, 2)->text(), QString("1.00 MB"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(files->rowCount() > 0 && files->item(0, 2) &&
+                                 files->item(0, 2)->text() == QString("1.00 MB"), 3000);
         qobject_cast<QCheckBox*>(files->cellWidget(0, 0))->setChecked(true);
         QVERIFY(QMetaObject::invokeMethod(&window, "download", Qt::DirectConnection));
         QTRY_COMPARE_WITH_TIMEOUT(tasks->rowCount(), 1, 3000);
 
         input->setText(QString("http://127.0.0.1:%1/second.bin").arg(server.serverPort()));
         QVERIFY(QMetaObject::invokeMethod(&window, "resolve", Qt::DirectConnection));
-        QTRY_COMPARE_WITH_TIMEOUT(files->item(0, 2)->text(), QString("0.00 MB"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(files->rowCount() > 0 && files->item(0, 2) &&
+                                 files->item(0, 2)->text() == QString("0.00 MB"), 3000);
         qobject_cast<QCheckBox*>(files->cellWidget(0, 0))->setChecked(true);
         QVERIFY(QMetaObject::invokeMethod(&window, "download", Qt::DirectConnection));
 
         QTRY_COMPARE_WITH_TIMEOUT(tasks->rowCount(), 2, 3000);
-        QTRY_VERIFY_WITH_TIMEOUT(tasks->item(0, 3)->text().contains("失败"), 5000);
-        QTRY_COMPARE_WITH_TIMEOUT(tasks->item(1, 3)->text(), QString("完成"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(tasks->item(0, 3) && tasks->item(0, 3)->text().contains("失败"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(tasks->item(1, 3) && tasks->item(1, 3)->text() == QString("完成"), 5000);
         QVERIFY(secondFileServed);
         QFile completed(tasks->item(1, 4)->text());
         QVERIFY(completed.open(QIODevice::ReadOnly));
@@ -3182,6 +3256,82 @@ private slots:
         for (const QString &key : settings.allKeys())
             QVERIFY(!settings.value(key).toString().contains("secret"));
     }
+    void repositoryResolverLoadsHuggingFacePagesThroughItsInterface() {
+        FakeNetworkAccessManager network;
+        FakeHttpResponse first;
+        first.body = R"([{"type":"file","path":"config.json","size":12}])";
+        first.headers.append(qMakePair(QByteArray("Link"), QByteArray("<https://huggingface.co/api/models/acme/model/tree/main?cursor=next>; rel=\"next\"")));
+        FakeHttpResponse second;
+        second.body = R"([{"type":"file","path":"weights/model.safetensors","size":64}])";
+        network.responses = {first, second};
+        RepositoryResolver resolver(&network);
+        QSignalSpy completed(&resolver, &RepositoryResolver::completed);
+        RepositoryResolutionRequest request;
+        request.link = {"Hugging Face", "repository", "acme/model", {}, {}, {},
+                        QUrl("https://huggingface.co/acme/model"), {}};
+        request.huggingFaceEndpoint = "https://huggingface.co";
+        resolver.resolve(request);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
+        const auto result = qvariant_cast<RepositoryResolution>(completed.takeFirst().at(0));
+        QVERIFY(result.complete);
+        QCOMPARE(result.pageCount, 2);
+        QCOMPARE(result.files.size(), 2);
+        QCOMPARE(result.files[1].path, QString("weights/model.safetensors"));
+        QCOMPARE(network.requests.size(), 2);
+        QCOMPARE(network.requests[0].url().host(), QString("huggingface.co"));
+        QCOMPARE(network.requests[1].url().query(), QString("cursor=next"));
+    }
+
+    void repositoryResolverLoadsCivitaiModelAndVersions() {
+        FakeNetworkAccessManager network;
+        FakeHttpResponse response;
+        response.body = R"({"name":"Example","modelVersions":[{"id":2,"name":"v2","files":[{"name":"weights.safetensors","sizeKB":4,"downloadUrl":"https://civitai.com/api/download/models/2"}]}]})";
+        network.responses.append(response);
+        RepositoryResolver resolver(&network);
+        QSignalSpy completed(&resolver, &RepositoryResolver::completed);
+        RepositoryResolutionRequest request;
+        request.link = {"Civitai", "civitai model", "42", {}, {}, {},
+                        QUrl("https://civitai.red/models/42/example"), {}};
+        request.civitaiKey = "test-key";
+        resolver.resolve(request);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
+        const auto result = qvariant_cast<RepositoryResolution>(completed.takeFirst().at(0));
+        QVERIFY(result.complete);
+        QCOMPARE(result.modelName, QString("Example"));
+        QCOMPARE(result.versions, QStringList({"v2"}));
+        QCOMPARE(result.files.size(), 1);
+        QCOMPARE(result.files.first().downloadUrl.host(), QString("civitai.red"));
+        QCOMPARE(network.requests.size(), 1);
+        QCOMPARE(network.requests.first().url().path(), QString("/api/v1/models/42"));
+        QCOMPARE(network.requests.first().rawHeader("Authorization"), QByteArray("Bearer test-key"));
+    }
+
+    void repositoryResolverFallsBackFromModelScopeNotFoundToHuggingFace() {
+        FakeNetworkAccessManager network;
+        FakeHttpResponse missing;
+        missing.status = 404;
+        missing.error = QNetworkReply::ContentNotFoundError;
+        missing.errorString = "Not Found";
+        FakeHttpResponse found;
+        found.body = R"([{"type":"file","path":"config.json","size":12}])";
+        network.responses = {missing, found};
+        RepositoryResolver resolver(&network);
+        QSignalSpy completed(&resolver, &RepositoryResolver::completed);
+        RepositoryResolutionRequest request;
+        request.link = {"ModelScope", "repository", "acme/model", {}, {}, {},
+                        QUrl("https://www.modelscope.cn/models/acme/model"), {}};
+        request.huggingFaceEndpoint = "https://huggingface.co";
+        resolver.resolve(request);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
+        const auto result = qvariant_cast<RepositoryResolution>(completed.takeFirst().at(0));
+        QCOMPARE(result.source, QString("Hugging Face"));
+        QVERIFY(result.complete);
+        QCOMPARE(result.files.size(), 1);
+        QCOMPARE(network.requests.size(), 2);
+        QCOMPARE(network.requests[0].url().host(), QString("www.modelscope.cn"));
+        QCOMPARE(network.requests[1].url().host(), QString("huggingface.co"));
+    }
+
     void downloadTransferSessionWritesAndReportsCompletion() {
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost));
@@ -4756,7 +4906,8 @@ private slots:
         threads->setValue(2);
         input->setText(QString("http://127.0.0.1:%1/chunk-exit.bin").arg(server.serverPort()));
         QVERIFY(QMetaObject::invokeMethod(window, "resolve", Qt::DirectConnection));
-        QTRY_COMPARE_WITH_TIMEOUT(files->item(0, 2)->text(), QString("1.00 MB"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(files->rowCount() > 0 && files->item(0, 2) &&
+                                 files->item(0, 2)->text() == QString("1.00 MB"), 3000);
         qobject_cast<QCheckBox*>(files->cellWidget(0, 0))->setChecked(true);
         QVERIFY(QMetaObject::invokeMethod(window, "download", Qt::DirectConnection));
         QTRY_VERIFY_WITH_TIMEOUT(chunkRequests >= 2, 3000);
