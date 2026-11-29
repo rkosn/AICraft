@@ -3255,6 +3255,84 @@ private slots:
         QCOMPARE(result.readAll(), QByteArray("hello") + tail);
     }
 
+    void downloadTransferSessionPausePreservesPartialFile() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nETag: \"pause-v1\"\r\nConnection: keep-alive\r\n\r\npartial");
+                socket->flush();
+            });
+        });
+        QTemporaryDir temporary;
+        QNetworkAccessManager network;
+        DownloadJob job{"pause.bin", temporary.filePath("pause.bin"),
+                         QUrl(QString("http://127.0.0.1:%1/file").arg(server.serverPort())),
+                         100000, 0, false, "直接链接"};
+        const QString partialPath = job.destination + ".part";
+        DownloadTransferSession session(&network, job, partialPath, job.destination + ".etag");
+        QSignalSpy completed(&session, &DownloadTransferSession::completed);
+        QVERIFY(session.start({}));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(job.destination + ".etag").exists(), 3000);
+        session.pauseForResume();
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
+        const auto result = qvariant_cast<DownloadTransferResult>(completed.takeFirst().at(0));
+        QVERIFY(result.paused);
+        QVERIFY(result.canceled);
+        QVERIFY(QFileInfo::exists(partialPath));
+        QFile etag(job.destination + ".etag");
+        QVERIFY(etag.open(QIODevice::ReadOnly));
+        QCOMPARE(etag.readAll(), QByteArray("\"pause-v1\""));
+    }
+
+    void downloadTransferSessionRetriesAfterConnectionDrop() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        int requests = 0;
+        bool sawRange = false;
+        connect(&server, &QTcpServer::newConnection, &server, [&server, &requests, &sawRange] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &requests, &sawRange] {
+                const QByteArray request = socket->readAll();
+                if (++requests == 1) {
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"drop-v1\"\r\nConnection: close\r\n\r\nfirst");
+                    socket->disconnectFromHost();
+                    return;
+                }
+                sawRange = request.contains("Range: bytes=5-") && request.contains("If-Range: \"drop-v1\"");
+                socket->write("HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nETag: \"drop-v1\"\r\nConnection: close\r\n\r\n-rest");
+                socket->disconnectFromHost();
+            });
+        });
+        QTemporaryDir temporary;
+        QNetworkAccessManager network;
+        DownloadJob job{"drop.bin", temporary.filePath("drop.bin"),
+                         QUrl(QString("http://127.0.0.1:%1/file").arg(server.serverPort())),
+                         10, 0, false, "直接链接"};
+        const QString partialPath = job.destination + ".part";
+        const QString etagPath = job.destination + ".etag";
+        DownloadTransferSession first(&network, job, partialPath, etagPath);
+        QSignalSpy firstCompleted(&first, &DownloadTransferSession::completed);
+        QVERIFY(first.start({}));
+        QTRY_COMPARE_WITH_TIMEOUT(firstCompleted.size(), 1, 3000);
+        const auto failed = qvariant_cast<DownloadTransferResult>(firstCompleted.takeFirst().at(0));
+        QVERIFY(failed.networkError != QNetworkReply::NoError);
+        QCOMPARE(QFileInfo(partialPath).size(), qint64(5));
+
+        DownloadTransferSession retry(&network, job, partialPath, etagPath);
+        QSignalSpy retryCompleted(&retry, &DownloadTransferSession::completed);
+        QVERIFY(retry.start({}));
+        QTRY_COMPARE_WITH_TIMEOUT(retryCompleted.size(), 1, 3000);
+        const auto resumed = qvariant_cast<DownloadTransferResult>(retryCompleted.takeFirst().at(0));
+        QCOMPARE(resumed.networkError, QNetworkReply::NoError);
+        QVERIFY(sawRange);
+        QFile result(partialPath);
+        QVERIFY(result.open(QIODevice::ReadOnly));
+        QCOMPARE(result.readAll(), QByteArray("first-rest"));
+    }
+
     void downloadTransferSessionReportsRedirectForCaller() {
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost));
