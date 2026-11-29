@@ -1,0 +1,38 @@
+#pragma once
+
+#include <QWidget>
+
+class QLabel;
+class QComboBox;
+class QPushButton;
+class TaskTableWidget;
+
+class DownloadTaskPage final : public QWidget {
+public:
+    explicit DownloadTaskPage(QWidget *parent = nullptr);
+
+    TaskTableWidget *table() const { return table_; }
+    QComboBox *statusFilter() const { return statusFilter_; }
+    QLabel *selectionSummary() const { return selectionSummary_; }
+    QPushButton *pauseSelectedButton() const { return pauseSelectedButton_; }
+    QPushButton *resumeSelectedButton() const { return resumeSelectedButton_; }
+    QPushButton *removeSelectedButton() const { return removeSelectedButton_; }
+    QPushButton *startAllButton() const { return startAllButton_; }
+    QPushButton *deleteAllButton() const { return deleteAllButton_; }
+    QPushButton *clearFinishedButton() const { return clearFinishedButton_; }
+    QPushButton *pauseAllButton() const { return pauseAllButton_; }
+    QPushButton *cancelAllButton() const { return cancelAllButton_; }
+
+private:
+    TaskTableWidget *table_ = nullptr;
+    QComboBox *statusFilter_ = nullptr;
+    QLabel *selectionSummary_ = nullptr;
+    QPushButton *pauseSelectedButton_ = nullptr;
+    QPushButton *resumeSelectedButton_ = nullptr;
+    QPushButton *removeSelectedButton_ = nullptr;
+    QPushButton *startAllButton_ = nullptr;
+    QPushButton *deleteAllButton_ = nullptr;
+    QPushButton *clearFinishedButton_ = nullptr;
+    QPushButton *pauseAllButton_ = nullptr;
+    QPushButton *cancelAllButton_ = nullptr;
+};

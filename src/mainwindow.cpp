@@ -2,6 +2,7 @@
 #include "comfy_dependency_installer.h"
 #include "comfy_plugin_utils.h"
 #include "comfy_plugin_page.h"
+#include "download_task_page.h"
 #include "download_task_widgets.h"
 #include "model_link.h"
 #include "modelscope_tree.h"
@@ -207,11 +208,21 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  search_=new QLineEdit; search_->setObjectName("fileSearch"); search_->setPlaceholderText("搜索当前文件夹"); auto *all=new QPushButton("全选"); all->setObjectName("selectAllFiles"); auto *none=new QPushButton("清除选择"); none->setObjectName("clearFileSelection"); auto *start=new QPushButton("下载所选文件"); start->setObjectName("downloadSelectedFiles"); auto *fileToolbar=new QWidget(parsePage); fileToolbar->setObjectName("fileSelectionToolbar"); auto *filterRow=new QHBoxLayout(fileToolbar); filterRow->setContentsMargins(0,0,0,0); filterRow->addWidget(search_,1); filterRow->addWidget(all); filterRow->addWidget(none); filterRow->addWidget(start); pl->addWidget(fileToolbar); civitaiVersion_=new QComboBox; civitaiVersion_->setObjectName("civitaiVersion"); civitaiVersion_->addItem("全部版本"); civitaiVersion_->hide(); pl->addWidget(civitaiVersion_); auto *folderBar=new QWidget(parsePage); folderBar->setObjectName("repositoryFolderBar"); auto *folderBarLayout=new QHBoxLayout(folderBar); folderBarLayout->setContentsMargins(0,0,0,0); repositoryFolderPath_=new QLabel("仓库根目录"); repositoryFolderPath_->setObjectName("repositoryFolderPath"); auto *parentFolder=new QPushButton("上一级"); parentFolder->setObjectName("parentRepositoryFolder"); folderBarLayout->addWidget(repositoryFolderPath_,1); folderBarLayout->addWidget(parentFolder); pl->addWidget(folderBar); connect(parentFolder,&QPushButton::clicked,this,[this]{const int separator=currentRepositoryDirectory_.lastIndexOf('/');currentRepositoryDirectory_=separator<0?QString():currentRepositoryDirectory_.left(separator);showRepositoryFiles({});}); connect(civitaiVersion_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{selectedRemoteFileIndexes_.clear();currentRepositoryDirectory_=civitaiVersion_->currentText()=="全部版本"?QString():civitaiVersion_->currentText();showRepositoryFiles({});});
  files_=new FileListTable(0,4); files_->setObjectName("fileTable"); files_->setHorizontalHeader(new FileSelectionHeader(files_)); files_->setHorizontalHeaderLabels({"","名称","大小","类型"}); files_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Fixed); files_->horizontalHeader()->resizeSection(0,54); files_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Interactive); files_->horizontalHeader()->resizeSection(1,420); files_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Interactive); files_->horizontalHeader()->resizeSection(2,120); files_->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Interactive); files_->horizontalHeader()->resizeSection(3,160); QSettings modelColumnSettings(QSettings::IniFormat,QSettings::UserScope,"AICraft","Downloader"); const int defaultModelWidths[]={54,420,120,160}; for(int column=1;column<4;++column) files_->horizontalHeader()->resizeSection(column,qBound(48,modelColumnSettings.value(QString("modelAnalysis/columnWidth%1").arg(column),defaultModelWidths[column]).toInt(),2400)); files_->horizontalHeader()->setSectionsClickable(true); files_->horizontalHeader()->setMinimumSectionSize(48); files_->setIconSize(QSize(20,20)); files_->verticalHeader()->hide(); files_->verticalHeader()->setDefaultSectionSize(42); files_->setAlternatingRowColors(true); files_->setShowGrid(false); files_->setMouseTracking(true); files_->setEditTriggers(QAbstractItemView::NoEditTriggers); files_->setSelectionBehavior(QAbstractItemView::SelectRows); files_->setSelectionMode(QAbstractItemView::NoSelection); files_->setContextMenuPolicy(Qt::CustomContextMenu); connect(files_,&QTableWidget::customContextMenuRequested,this,&MainWindow::showModelFileContextMenu); static_cast<FileListTable*>(files_)->hoverChanged=[this](int oldRow,int newRow){for(int row:{oldRow,newRow}){if(row<0||row>=files_->rowCount())continue;const QBrush background=row==newRow?QBrush(darkTheme_?QColor("#52788a"):QColor("#9fc6d0")):QBrush();for(int column=0;column<files_->columnCount();++column)if(auto *item=files_->item(row,column))item->setBackground(background);}}; connect(files_->horizontalHeader(),&QHeaderView::sectionResized,this,[this](int section,int,int newSize){if(section<1||section>3)return;const auto *header=files_->horizontalHeader();int otherWidth=header->sectionSize(0);for(int column=1;column<4;++column)if(column!=section)otherWidth+=header->sectionSize(column);const int available=qMax(header->minimumSectionSize(),files_->viewport()->width()-otherWidth);if(newSize>available){QSignalBlocker blocker(files_->horizontalHeader());files_->horizontalHeader()->resizeSection(section,available);}if(columnWidthSaveTimer_)columnWidthSaveTimer_->start();}); connect(files_,&QTableWidget::cellClicked,this,[this](int row,int column){Q_UNUSED(column);auto *name=files_->item(row,1);if(!name)return;const QVariant directoryData=name->data(Qt::UserRole+2);if(directoryData.isValid()){currentRepositoryDirectory_=directoryData.toString();showRepositoryFiles({});return;}if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(row,0)))check->setChecked(!check->isChecked());});
  auto *fileResults=new QWidget(parsePage); fileResults->setObjectName("fileResultsContainer"); auto *fileResultsLayout=new QGridLayout(fileResults); fileResultsLayout->setContentsMargins(0,0,0,0); fileResultsLayout->addWidget(files_,0,0); auto *fileEmptyState=new QLabel("解析链接后，文件清单会显示在这里。",fileResults); fileEmptyState->setObjectName("fileEmptyState"); fileEmptyState->setAlignment(Qt::AlignCenter); fileEmptyState->setAttribute(Qt::WA_TransparentForMouseEvents); fileResultsLayout->addWidget(fileEmptyState,0,0,Qt::AlignCenter); pl->addWidget(fileResults,1); auto *pf=new QHBoxLayout; selectionSummary_=new QLabel("已选 0 个文件"); selectionSummary_->setObjectName("selectionSummary"); pf->addWidget(selectionSummary_); pf->addStretch(); pf->addWidget(new QLabel("确认后才会开始写入文件")); pl->addLayout(pf); pages_->addWidget(parsePage);
- auto *taskPage=new QWidget; taskPage->setObjectName("downloadTasksPage"); auto *tl=new QVBoxLayout(taskPage); tl->setContentsMargins(0,0,0,0); tl->setSpacing(8);
- auto *taskFilters = new QHBoxLayout; taskFilter_ = new QComboBox; taskFilter_->setObjectName("taskStatusFilter"); taskFilter_->addItems({"全部任务", "下载中", "排队中", "已暂停", "已完成", "失败", "已取消"}); auto *taskFilterLabel=new QLabel("状态"); taskFilterLabel->setObjectName("taskFilterLabel"); taskFilters->addWidget(taskFilterLabel); taskFilters->addWidget(taskFilter_); taskSelectionSummary_ = new QLabel("已选 0 项"); taskSelectionSummary_->setObjectName("taskSelectionSummary"); taskFilters->addWidget(taskSelectionSummary_); taskFilters->addStretch(); auto *taskHint=new QLabel("右键管理任务 · 拖动表头调整列宽"); taskHint->setObjectName("taskHint"); taskFilters->addWidget(taskHint); tl->addLayout(taskFilters);
- tasks_=new TaskTableWidget(0,9); tasks_->setObjectName("taskTable"); tasks_->setEditTriggers(QAbstractItemView::NoEditTriggers); tasks_->setSelectionBehavior(QAbstractItemView::SelectRows); tasks_->setSelectionMode(QAbstractItemView::ExtendedSelection); tasks_->setDragEnabled(false); tasks_->setDragDropMode(QAbstractItemView::NoDragDrop); tasks_->setHorizontalHeaderLabels({"文件","来源","完成率","状态","保存位置","已下载/总大小","下载速度","时间","剩余时间"}); tasks_->setColumnHidden(4,true); tasks_->setContextMenuPolicy(Qt::CustomContextMenu); tasks_->verticalHeader()->hide(); tasks_->setAlternatingRowColors(true); tasks_->setMouseTracking(true); tl->addWidget(tasks_,1);
- tasks_->setItemDelegateForColumn(2, new TaskProgressDelegate(tasks_));
- auto *taskHeader=tasks_->horizontalHeader(); taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); taskHeader->setSortIndicatorShown(true); taskHeader->setMinimumSectionSize(48); taskHeader->setSectionResizeMode(QHeaderView::Interactive); taskHeader->setContextMenuPolicy(Qt::CustomContextMenu); taskHeader->moveSection(6,1); taskHeader->moveSection(3,2); taskHeader->moveSection(6,3); taskHeader->moveSection(5,4); taskHeader->moveSection(7,6); taskHeader->moveSection(8,2);
+ auto *taskPage = new DownloadTaskPage;
+ pages_->addWidget(taskPage);
+ tasks_ = taskPage->table();
+ taskFilter_ = taskPage->statusFilter();
+ taskSelectionSummary_ = taskPage->selectionSummary();
+ auto *pauseSelected = taskPage->pauseSelectedButton();
+ auto *resumeSelected = taskPage->resumeSelectedButton();
+ auto *removeSelected = taskPage->removeSelectedButton();
+ auto *allStart = taskPage->startAllButton();
+ auto *allDelete = taskPage->deleteAllButton();
+ auto *clearFinished = taskPage->clearFinishedButton();
+ auto *pause = taskPage->pauseAllButton();
+ auto *cancel = taskPage->cancelAllButton();
+ auto *taskHeader = tasks_->horizontalHeader();
+taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); taskHeader->setSortIndicatorShown(true); taskHeader->setMinimumSectionSize(48); taskHeader->setSectionResizeMode(QHeaderView::Interactive); taskHeader->setContextMenuPolicy(Qt::CustomContextMenu); taskHeader->moveSection(6,1); taskHeader->moveSection(3,2); taskHeader->moveSection(6,3); taskHeader->moveSection(5,4); taskHeader->moveSection(7,6); taskHeader->moveSection(8,2);
  QSettings taskTableSettings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
  static_cast<TaskTableWidget*>(tasks_)->restoreColumnLayout(taskTableSettings);
  columnWidthSaveTimer_ = new QTimer(this);
@@ -244,30 +255,13 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  connect(tasks_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this, taskTable] {
      if (!taskTable->isSelectingBlankArea()) updateTaskSelectionActions();
  });
- auto *taWidget=new QWidget(taskPage); taWidget->setObjectName("taskActions"); auto *ta=new QVBoxLayout(taWidget); ta->setContentsMargins(0,0,0,0); ta->setSpacing(6);
- auto *selectedActions=new QHBoxLayout; selectedActions->setObjectName("taskSelectionActions"); auto *globalActions=new QHBoxLayout; globalActions->setObjectName("taskGlobalActions");
- auto *pauseSelected=new QPushButton("暂停任务"); pauseSelected->setObjectName("pauseSelectedTasks");
- auto *resumeSelected=new QPushButton("继续/重试"); resumeSelected->setToolTip("暂停任务从已有进度继续；失败或取消任务会重新获取下载链接后重试。"); resumeSelected->setObjectName("resumeSelectedTasks");
- auto *removeSelected=new QPushButton("删除任务"); removeSelected->setObjectName("removeSelectedTasks");
- auto *allStart=new QPushButton("全部开始下载"); allStart->setObjectName("allStartDownloads");
- auto *allDelete=new QPushButton("全部删除"); allDelete->setObjectName("deleteAllTasks");
- auto *clearFinished=new QPushButton("清除已完成"); clearFinished->setObjectName("clearFinishedTasks");
- auto *pause=new QPushButton("暂停全部下载"); pause->setToolTip("暂停所有正在下载的任务；再次点击后继续全部任务。"); pause->setObjectName("pauseDownloads");
- auto *cancel=new QPushButton("取消全部下载"); cancel->setObjectName("cancelDownloads");
- auto *selectedLabel=new QLabel("批量操作"); selectedLabel->setObjectName("taskActionGroupLabel"); selectedActions->addWidget(selectedLabel);
- for (auto *button : {pauseSelected, resumeSelected, removeSelected}) selectedActions->addWidget(button);
- selectedActions->addStretch();
- auto *globalLabel=new QLabel("全部任务"); globalLabel->setObjectName("taskActionGroupLabel"); globalActions->addWidget(globalLabel);
- for (auto *button : {allStart, allDelete, clearFinished}) globalActions->addWidget(button);
- globalActions->addWidget(pause); globalActions->addWidget(cancel); globalActions->addStretch();
- ta->addLayout(selectedActions); ta->addLayout(globalActions);
- connect(pauseSelected,&QPushButton::clicked,this,&MainWindow::pauseSelectedTasks);
- connect(resumeSelected,&QPushButton::clicked,this,&MainWindow::resumeSelectedTasks);
- connect(removeSelected,&QPushButton::clicked,this,&MainWindow::removeSelectedTasks);
- connect(allStart,&QPushButton::clicked,this,&MainWindow::startAllDownloads);
- connect(allDelete,&QPushButton::clicked,this,&MainWindow::deleteAllTasks);
- connect(tasks_,&QTableWidget::customContextMenuRequested,this,&MainWindow::showTaskContextMenu);
- tl->insertWidget(1,taWidget); pages_->addWidget(taskPage); updateTaskSelectionActions();
+ connect(pauseSelected, &QPushButton::clicked, this, &MainWindow::pauseSelectedTasks);
+ connect(resumeSelected, &QPushButton::clicked, this, &MainWindow::resumeSelectedTasks);
+ connect(removeSelected, &QPushButton::clicked, this, &MainWindow::removeSelectedTasks);
+ connect(allStart, &QPushButton::clicked, this, &MainWindow::startAllDownloads);
+ connect(allDelete, &QPushButton::clicked, this, &MainWindow::deleteAllTasks);
+ connect(tasks_, &QTableWidget::customContextMenuRequested, this, &MainWindow::showTaskContextMenu);
+ updateTaskSelectionActions();
  auto *pluginPage = new ComfyPluginPage;
  pages_->addWidget(pluginPage);
  comfyPluginTabs_ = pluginPage->tabs();

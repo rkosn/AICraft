@@ -15,6 +15,8 @@
 #include "../src/sparse_file.h"
 #include "../src/comfy_dependency_installer.h"
 #include "../src/comfy_plugin_utils.h"
+#include "../src/download_task_page.h"
+#include "../src/download_task_widgets.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -3118,6 +3120,23 @@ private slots:
         QVERIFY(files && tasks);
         QCOMPARE(files->editTriggers(), QAbstractItemView::NoEditTriggers);
         QCOMPARE(tasks->editTriggers(), QAbstractItemView::NoEditTriggers);
+    }
+    void downloadTaskPageBuildsTheExpectedTaskControls() {
+        DownloadTaskPage page;
+        QCOMPARE(page.objectName(), QString("downloadTasksPage"));
+        QVERIFY(page.table());
+        QCOMPARE(page.table()->objectName(), QString("taskTable"));
+        QCOMPARE(page.table()->columnCount(), 9);
+        QCOMPARE(page.statusFilter()->count(), 7);
+        QCOMPARE(page.selectionSummary()->text(), QString("已选 0 项"));
+        QCOMPARE(page.pauseSelectedButton()->objectName(), QString("pauseSelectedTasks"));
+        QCOMPARE(page.resumeSelectedButton()->objectName(), QString("resumeSelectedTasks"));
+        QCOMPARE(page.removeSelectedButton()->objectName(), QString("removeSelectedTasks"));
+        QCOMPARE(page.startAllButton()->objectName(), QString("allStartDownloads"));
+        QCOMPARE(page.deleteAllButton()->objectName(), QString("deleteAllTasks"));
+        QCOMPARE(page.clearFinishedButton()->objectName(), QString("clearFinishedTasks"));
+        QCOMPARE(page.pauseAllButton()->objectName(), QString("pauseDownloads"));
+        QCOMPARE(page.cancelAllButton()->objectName(), QString("cancelDownloads"));
     }
     void mouseClicksDoNotLeaveFocusFramesOnButtonsOrTables() {
         MainWindow window;
