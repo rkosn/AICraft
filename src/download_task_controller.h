@@ -2,6 +2,7 @@
 
 #include "download_job.h"
 
+#include <QHash>
 #include <QQueue>
 #include <QSet>
 #include <QVector>
@@ -21,6 +22,9 @@ public:
     bool takeNextForStart(int maximumCount, DownloadJob &job);
     void releaseActiveSlot(int row);
     int activeCount() const { return activeRows_.size(); }
+    int retryCount(int row) const { return retryCounts_.value(row); }
+    int recordRetry(int row);
+    int clearRetryCount(int row) { return retryCounts_.take(row); }
     bool hasPending() const { return !pending_.isEmpty(); }
     int pendingCount() const { return pending_.size(); }
     const DownloadJob &firstPending() const { return pending_.head(); }
@@ -36,5 +40,6 @@ private:
     QSet<int> activeRows_;
     QSet<int> resumedDuringGlobalPause_;
     QSet<int> individuallyPaused_;
+    QHash<int, int> retryCounts_;
     bool globallyPaused_ = false;
 };

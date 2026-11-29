@@ -40,6 +40,13 @@ void DownloadTaskController::remapRows(const QVector<int> &oldToNew) {
     }
     resumedDuringGlobalPause_ = remappedGlobalResume;
 
+    QHash<int, int> remappedRetries;
+    for (auto it = retryCounts_.cbegin(); it != retryCounts_.cend(); ++it) {
+        if (it.key() >= 0 && it.key() < oldToNew.size() && oldToNew[it.key()] >= 0)
+            remappedRetries.insert(oldToNew[it.key()], it.value());
+    }
+    retryCounts_ = remappedRetries;
+
     QQueue<DownloadJob> remappedQueue;
     while (!pending_.isEmpty()) {
         DownloadJob job = pending_.dequeue();
@@ -63,6 +70,12 @@ bool DownloadTaskController::takeNextForStart(int maximumCount, DownloadJob &job
 
 void DownloadTaskController::releaseActiveSlot(int row) {
     activeRows_.remove(row);
+}
+
+int DownloadTaskController::recordRetry(int row) {
+    const int attempt = retryCounts_.value(row) + 1;
+    retryCounts_.insert(row, attempt);
+    return attempt;
 }
 
 bool DownloadTaskController::containsQueuedRow(int row) const {

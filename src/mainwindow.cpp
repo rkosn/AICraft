@@ -505,7 +505,7 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  taskUiRefreshTimer_->setInterval(250);
  connect(taskUiRefreshTimer_, &QTimer::timeout, this, &MainWindow::flushTaskProgress);
  connect(parse,&QPushButton::clicked,this,&MainWindow::resolve); connect(input_,&QLineEdit::returnPressed,this,&MainWindow::resolve); connect(start,&QPushButton::clicked,this,[this]{const int previousTaskCount=tasks_->rowCount();download();if(tasks_->rowCount()>previousTaskCount)pages_->setCurrentIndex(1);}); connect(search_,&QLineEdit::textChanged,this,&MainWindow::filterFiles); connect(all,&QPushButton::clicked,this,[this]{if(source_=="ModelScope"&&!modelScopeListingComplete_){status_->setText("ModelScope 清单尚未确认完整，无法全选；可手动选择当前已加载的文件。");return;}for(int i=0;i<files_->rowCount();++i)if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(i,0)))check->setChecked(true);}); connect(none,&QPushButton::clicked,this,[this]{selectedRemoteFileIndexes_.clear();for(int i=0;i<files_->rowCount();++i)if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(i,0)))check->setChecked(false);updateSelectionSummary();}); if(auto *header=static_cast<FileSelectionHeader*>(files_->horizontalHeader()))header->toggleRequested=[this,header]{if(source_=="ModelScope"&&!modelScopeListingComplete_){status_->setText("ModelScope 清单尚未确认完整，无法全选；可手动选择当前已加载的文件。");return;}const bool select=header->checkState()!=Qt::Checked;for(int i=0;i<files_->rowCount();++i)if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(i,0)))check->setChecked(select);updateSelectionSummary();}; connect(browse,&QPushButton::clicked,this,[this]{const auto d=QFileDialog::getExistingDirectory(this,"选择保存目录",folder_->text());if(!d.isEmpty()){folder_->setText(d);QSettings settings("AICraft","Downloader");saveDownloadDirectory(settings,d);}}); connect(folder_,&QLineEdit::textChanged,this,[this](const QString &path){QSettings settings("AICraft","Downloader");saveDownloadDirectory(settings,path);}); connect(concurrency_,qOverload<int>(&QSpinBox::valueChanged),this,[](int n){QSettings("AICraft","Downloader").setValue("fileConcurrency",n);});
- connect(cancel,&QPushButton::clicked,this,[this,pause]{taskController_.setGloballyPaused(false);pause->setText("暂停全部下载");while(taskController_.hasPending()){const auto job=taskController_.takeNext();tasks_->item(job.row,3)->setText("已取消");tasks_->item(job.row,2)->setText("—");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text().startsWith("等待自动重试")){tasks_->item(row,2)->setText("—");tasks_->item(row,3)->setText("已取消");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text()=="校验中"){canceledVerificationRows_.insert(row);tasks_->item(row,3)->setText("取消中");}const auto rangeWorkers=rangeDownloads_.values();for(auto *worker:rangeWorkers)worker->cancel();for(auto *reply:activeFiles_.keys()){canceledDownloadReplies_.insert(reply);reply->abort();}status_->setText("已取消下载任务。");persistTaskHistory();}); connect(pause,&QPushButton::clicked,this,[this,pause]{taskController_.toggleGlobalPause();for(auto *worker:rangeDownloads_)worker->setPaused(taskController_.isGloballyPaused());for(auto *reply:activeFiles_.keys()){if(taskController_.isGloballyPaused())reply->setReadBufferSize(1);else{reply->setReadBufferSize(DownloadResourcePolicy::replyBufferBytes);if(activeFiles_.contains(reply))writeReplyData(reply);}}for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state!="下载中"&&state!="已暂停")continue;const bool rowPaused=taskController_.isTaskPaused(row);tasks_->item(row,3)->setText(rowPaused?"已暂停":"下载中");if(rowPaused){tasks_->item(row,6)->setText("—");tasks_->item(row,8)->setText("—");}}pause->setText(taskController_.isGloballyPaused()?"继续全部下载":"暂停全部下载");status_->setText(taskController_.isGloballyPaused()?"所有下载已暂停。":"所有下载已继续。");if(!taskController_.isGloballyPaused())startQueuedDownloads();persistTaskHistory();}); connect(clearFinished,&QPushButton::clicked,this,[this]{bool hasUnsettled=false;for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state=="下载中"||state=="校验中"||state=="取消中"||state=="排队中"||state=="已暂停"||state.startsWith("等待自动重试")){hasUnsettled=true;break;}}if(hasUnsettled){status_->setText("请等待活动任务结束后再清理已完成任务。");return;}int removableCount=0;for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state=="完成"||state=="已取消")++removableCount;}if(!removableCount){status_->setText("没有已完成或已取消的任务。");return;}if(QMessageBox::question(this,"清除已完成任务",QString("将删除 %1 条已完成或已取消记录；失败任务会保留。是否继续？").arg(removableCount),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){status_->setText("已取消清理。");return;}pendingTaskProgress_.clear();if(taskUiRefreshTimer_)taskUiRefreshTimer_->stop();const auto oldJobs=downloadJobs_;QVector<bool> removed(tasks_->rowCount(),false);for(int row=tasks_->rowCount()-1;row>=0;--row){const QString state=tasks_->item(row,3)->text();if(state=="完成"||state=="已取消"){removed[row]=true;tasks_->removeRow(row);}}QHash<int,DownloadJob> remapped;QVector<int> oldToNew(removed.size(),-1);int newRow=0;for(int oldRow=0;oldRow<removed.size();++oldRow){if(removed[oldRow])continue;oldToNew[oldRow]=newRow;if(oldJobs.contains(oldRow)){auto job=oldJobs.value(oldRow);job.row=newRow;remapped.insert(newRow,job);}++newRow;}downloadJobs_=remapped;rangeDisabledRows_=remapRowSet(rangeDisabledRows_,oldToNew);automaticRetryCounts_=remapRowCounts(automaticRetryCounts_,oldToNew);status_->setText("已清除完成和已取消的任务。");persistTaskHistory();});
+ connect(cancel,&QPushButton::clicked,this,[this,pause]{taskController_.setGloballyPaused(false);pause->setText("暂停全部下载");while(taskController_.hasPending()){const auto job=taskController_.takeNext();tasks_->item(job.row,3)->setText("已取消");tasks_->item(job.row,2)->setText("—");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text().startsWith("等待自动重试")){tasks_->item(row,2)->setText("—");tasks_->item(row,3)->setText("已取消");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text()=="校验中"){canceledVerificationRows_.insert(row);tasks_->item(row,3)->setText("取消中");}const auto rangeWorkers=rangeDownloads_.values();for(auto *worker:rangeWorkers)worker->cancel();for(auto *reply:activeFiles_.keys()){canceledDownloadReplies_.insert(reply);reply->abort();}status_->setText("已取消下载任务。");persistTaskHistory();}); connect(pause,&QPushButton::clicked,this,[this,pause]{taskController_.toggleGlobalPause();for(auto *worker:rangeDownloads_)worker->setPaused(taskController_.isGloballyPaused());for(auto *reply:activeFiles_.keys()){if(taskController_.isGloballyPaused())reply->setReadBufferSize(1);else{reply->setReadBufferSize(DownloadResourcePolicy::replyBufferBytes);if(activeFiles_.contains(reply))writeReplyData(reply);}}for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state!="下载中"&&state!="已暂停")continue;const bool rowPaused=taskController_.isTaskPaused(row);tasks_->item(row,3)->setText(rowPaused?"已暂停":"下载中");if(rowPaused){tasks_->item(row,6)->setText("—");tasks_->item(row,8)->setText("—");}}pause->setText(taskController_.isGloballyPaused()?"继续全部下载":"暂停全部下载");status_->setText(taskController_.isGloballyPaused()?"所有下载已暂停。":"所有下载已继续。");if(!taskController_.isGloballyPaused())startQueuedDownloads();persistTaskHistory();}); connect(clearFinished,&QPushButton::clicked,this,[this]{bool hasUnsettled=false;for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state=="下载中"||state=="校验中"||state=="取消中"||state=="排队中"||state=="已暂停"||state.startsWith("等待自动重试")){hasUnsettled=true;break;}}if(hasUnsettled){status_->setText("请等待活动任务结束后再清理已完成任务。");return;}int removableCount=0;for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state=="完成"||state=="已取消")++removableCount;}if(!removableCount){status_->setText("没有已完成或已取消的任务。");return;}if(QMessageBox::question(this,"清除已完成任务",QString("将删除 %1 条已完成或已取消记录；失败任务会保留。是否继续？").arg(removableCount),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){status_->setText("已取消清理。");return;}pendingTaskProgress_.clear();if(taskUiRefreshTimer_)taskUiRefreshTimer_->stop();const auto oldJobs=downloadJobs_;QVector<bool> removed(tasks_->rowCount(),false);for(int row=tasks_->rowCount()-1;row>=0;--row){const QString state=tasks_->item(row,3)->text();if(state=="完成"||state=="已取消"){removed[row]=true;tasks_->removeRow(row);}}QHash<int,DownloadJob> remapped;QVector<int> oldToNew(removed.size(),-1);int newRow=0;for(int oldRow=0;oldRow<removed.size();++oldRow){if(removed[oldRow])continue;oldToNew[oldRow]=newRow;if(oldJobs.contains(oldRow)){auto job=oldJobs.value(oldRow);job.row=newRow;remapped.insert(newRow,job);}++newRow;}downloadJobs_=remapped;rangeDisabledRows_=remapRowSet(rangeDisabledRows_,oldToNew);taskController_.remapRows(oldToNew);status_->setText("已清除完成和已取消的任务。");persistTaskHistory();});
   theme->setObjectName("themeToggle");for(auto *field:{token_,civitaiKey_,modelScopeToken_,folder_})field->setMinimumHeight(40);endpoint_->setMinimumHeight(40);for(auto *field:{concurrency_,chunkThreads_})field->setMinimumHeight(40);theme->setMinimumHeight(40);QSettings uiSettings(QSettings::IniFormat,QSettings::UserScope,"AICraft","Downloader");darkTheme_=uiSettings.value("darkTheme",false).toBool();theme->setText(darkTheme_?"切换浅色主题":"切换深色主题");applyTheme();restoreTaskHistory();
 }
 void MainWindow::searchComfyPlugins() {
@@ -846,7 +846,6 @@ bool MainWindow::sortTasksByColumn(int column, Qt::SortOrder order) {
     downloadJobs_ = remappedJobs;
     rangeDisabledRows_ = remapRowSet(rangeDisabledRows_, oldToNew);
     taskController_.remapRows(oldToNew);
-    automaticRetryCounts_ = remapRowCounts(automaticRetryCounts_, oldToNew);
     status_->setText(QString("已按“%1”%2排列。")
         .arg(tasks_->horizontalHeaderItem(column)->text(), order == Qt::AscendingOrder ? "升序" : "降序"));
     persistTaskHistory();
@@ -1460,7 +1459,7 @@ void MainWindow::continueTask(int row) {
     if (state != "已暂停" && state != "已取消" && !state.startsWith("失败") && !state.startsWith("上次运行中断")) return;
     job.url = refreshedTaskDownloadUrl(job);
     downloadJobs_.insert(row, job);
-    automaticRetryCounts_.remove(row);
+    taskController_.clearRetryCount(row);
     for (int otherRow = 0; otherRow < tasks_->rowCount(); ++otherRow) {
         if (otherRow != row && isActiveDownloadState(tasks_->item(otherRow, 3)->text()) &&
             sameWindowsPath(tasks_->item(otherRow, 4)->text(), job.destination)) {
@@ -1736,7 +1735,6 @@ void MainWindow::removeSelectedTasks() {
     downloadJobs_ = remapped;
     rangeDisabledRows_ = remapRowSet(rangeDisabledRows_, oldToNew);
     taskController_.remapRows(oldToNew);
-    automaticRetryCounts_ = remapRowCounts(automaticRetryCounts_, oldToNew);
     status_->setText(localFileRemovalFailed
         ? QString("已停止 %1 个任务并删除 %2 条记录，但部分本地文件无法删除，请检查文件占用或权限。")
               .arg(stoppedTasks).arg(selectedRows.size())
@@ -2043,9 +2041,8 @@ void MainWindow::startQueuedDownloads() {
                 tasks_->item(job.row, 3)->setText("失败：写入下载文件失败，请检查磁盘空间和目录权限。");
             } else if (reply->error() != QNetworkReply::NoError) {
                 const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                if (shouldRetryDownload(reply->error(), httpStatus, automaticRetryCounts_.value(job.row))) {
-                    const int attempt = automaticRetryCounts_.value(job.row) + 1;
-                    automaticRetryCounts_.insert(job.row, attempt);
+                if (shouldRetryDownload(reply->error(), httpStatus, taskController_.retryCount(job.row))) {
+                    const int attempt = taskController_.recordRetry(job.row);
                     tasks_->item(job.row, 3)->setText(QString("等待自动重试（%1/3）").arg(attempt));
                     QTimer::singleShot(500 * attempt, this, [this, job] {
                         if (job.row < 0 || job.row >= tasks_->rowCount() || tasks_->item(job.row, 3)->text() == "已取消") return;
@@ -2060,7 +2057,7 @@ void MainWindow::startQueuedDownloads() {
                         : job.source == "ModelScope"
                             ? "失败：" + modelScopeDownloadFailureMessage(httpStatus, networkFailure)
                             : networkFailure;
-                    const int retried = automaticRetryCounts_.take(job.row);
+                    const int retried = taskController_.clearRetryCount(job.row);
                     tasks_->item(job.row, 3)->setText(retried ? QString("失败（已自动重试 %1 次）：%2").arg(retried).arg(failure) : failure);
                 }
             } else if (isWebPage) {
@@ -2213,7 +2210,7 @@ void MainWindow::verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
             tasks_->item(job.row, 3)->setText("失败：目标冲突或放置失败");
         } else {
             for (const QString &metadata : metadataFiles) QFile::remove(metadata);
-            automaticRetryCounts_.remove(job.row);
+            taskController_.clearRetryCount(job.row);
             tasks_->item(job.row, 2)->setText("完成");
             tasks_->item(job.row, 3)->setText("完成");
             tasks_->item(job.row, 5)->setText(formatTransferProgress(job.size, job.size));
@@ -2253,7 +2250,7 @@ void MainWindow::verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
             tasks_->item(job.row, 3)->setText("失败：目标冲突或放置失败");
         } else {
             for (const QString &metadata : metadataFiles) QFile::remove(metadata);
-            automaticRetryCounts_.remove(job.row);
+            taskController_.clearRetryCount(job.row);
             tasks_->item(job.row, 2)->setText("完成");
             tasks_->item(job.row, 3)->setText("完成");
             tasks_->item(job.row, 5)->setText(formatTransferProgress(job.size, job.size));

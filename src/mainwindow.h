@@ -172,7 +172,6 @@ private:
     QSet<int> selectedRemoteFileIndexes_;
     QSet<int> canceledVerificationRows_;
     QHash<QNetworkReply*, QFile*> activeFiles_;
-    QHash<int, int> automaticRetryCounts_;
     QSet<QNetworkReply*> canceledDownloadReplies_;
     QSet<QNetworkReply*> invalidRangeReplies_;
     QSet<QNetworkReply*> writeFailedReplies_;

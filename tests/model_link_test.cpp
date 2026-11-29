@@ -3181,6 +3181,10 @@ private slots:
         DownloadTaskController controller;
         DownloadJob first{"first.bin", "D:/models/first.bin", QUrl("https://example.com/first"), 10, 3};
         DownloadJob second{"second.bin", "D:/models/second.bin", QUrl("https://example.com/second"), 20, 4};
+        QCOMPARE(controller.retryCount(3), 0);
+        QCOMPARE(controller.recordRetry(3), 1);
+        QCOMPARE(controller.recordRetry(3), 2);
+        QCOMPARE(controller.recordRetry(4), 1);
         QVERIFY(!controller.canStart(2));
         controller.enqueue(first);
         controller.enqueue(second);
@@ -3224,6 +3228,10 @@ private slots:
         QCOMPARE(controller.firstPending().row, 0);
         QVERIFY(!controller.isTaskPaused(0));
         QVERIFY(controller.isTaskPaused(1));
+        QCOMPARE(controller.retryCount(0), 2);
+        QCOMPARE(controller.retryCount(1), 1);
+        QCOMPARE(controller.clearRetryCount(1), 1);
+        QCOMPARE(controller.retryCount(1), 0);
     }
     void mouseClicksDoNotLeaveFocusFramesOnButtonsOrTables() {
         MainWindow window;
