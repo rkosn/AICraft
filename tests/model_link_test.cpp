@@ -14,6 +14,7 @@
 #include "../src/file_io.h"
 #include "../src/sparse_file.h"
 #include "../src/comfy_dependency_installer.h"
+#include "../src/comfy_plugin_utils.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -2742,6 +2743,49 @@ private slots:
         url->setText("socks5://127.0.0.1:7897");
         QCOMPARE(window.gitArguments(direct),direct);
         enabled->setChecked(false);
+    }
+    void comfyPluginUtilitiesParseRepositoriesAndGitCloneCommands() {
+        ComfyPluginUtils::Repository repository;
+        QVERIFY(ComfyPluginUtils::parseRepository(
+            "https://github.com/Graphify-Labs/graphify.git", repository));
+        QCOMPARE(repository.name, QString("graphify"));
+        QCOMPARE(repository.cloneUrl, QString("https://github.com/Graphify-Labs/graphify.git"));
+        QVERIFY(ComfyPluginUtils::parseRepository(
+            "  git clone https://gitlab.com/group/nodes.git  ", repository));
+        QCOMPARE(repository.name, QString("nodes"));
+        QCOMPARE(repository.cloneUrl, QString("https://gitlab.com/group/nodes.git"));
+
+        QVERIFY(!ComfyPluginUtils::parseRepository("http://github.com/group/nodes", repository));
+        QVERIFY(!repository.error.isEmpty());
+        QVERIFY(!ComfyPluginUtils::parseRepository("https://evil.example/group/nodes", repository));
+        QVERIFY(!ComfyPluginUtils::parseRepository("https://user@github.com/group/nodes", repository));
+        QVERIFY(!ComfyPluginUtils::parseRepository("https://github.com/group/nodes?tab=readme", repository));
+    }
+    void comfyPluginUtilitiesScopeProxyArgumentsAndFindRequirements() {
+        const QStringList command{"clone", "https://github.com/group/plugin.git"};
+        QCOMPARE(ComfyPluginUtils::gitArguments(command, false, "http://127.0.0.1:7897"), command);
+        QCOMPARE(ComfyPluginUtils::gitArguments(command, true, "http://127.0.0.1:7897/"),
+                 QStringList({"-c", "http.proxy=http://127.0.0.1:7897", "clone",
+                              "https://github.com/group/plugin.git"}));
+        QCOMPARE(ComfyPluginUtils::gitArguments(command, true, "socks5://127.0.0.1:7897"), command);
+
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QVERIFY(QDir().mkpath(temporary.filePath("plugin/.git")));
+        QFile requirements(temporary.filePath("plugin/requirements.txt"));
+        QVERIFY(requirements.open(QIODevice::WriteOnly));
+        requirements.close();
+        QFile additional(temporary.filePath("plugin/requirements-extra.txt"));
+        QVERIFY(additional.open(QIODevice::WriteOnly));
+        additional.close();
+        QFile unrelated(temporary.filePath("plugin/not-requirements.txt"));
+        QVERIFY(unrelated.open(QIODevice::WriteOnly));
+        unrelated.close();
+        const QString pluginPath = temporary.filePath("plugin");
+        QCOMPARE(ComfyPluginUtils::requirementFiles(pluginPath),
+                 QStringList({"requirements-extra.txt", "requirements.txt"}));
+        QVERIFY(ComfyPluginUtils::isGitRepository(pluginPath));
+        QVERIFY(!ComfyPluginUtils::isGitRepository(temporary.filePath("missing")));
     }
     void darkThemeSettingsDescriptionsUseReadableContrast() {
         QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");

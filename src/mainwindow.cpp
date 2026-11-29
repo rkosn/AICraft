@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "comfy_dependency_installer.h"
+#include "comfy_plugin_utils.h"
 #include "model_link.h"
 #include "modelscope_tree.h"
 #include "civitai.h"
@@ -719,8 +720,8 @@ void MainWindow::refreshComfyPlugins() {
         installedPlugins_->setItem(row,1,new QTableWidgetItem(QFileInfo(path).lastModified().toString("yyyy-MM-dd HH:mm:ss")));
         auto *actions=new QWidget; auto *layout=new QHBoxLayout(actions); layout->setContentsMargins(4,4,4,4); layout->setSpacing(8);
         auto *open=new QPushButton("打开目录"); auto *update=new QPushButton("更新"); auto *dependencies=new QPushButton("依赖"); auto *remove=new QPushButton("卸载");
-        const QStringList requirementFiles=QDir(path).entryList({"requirements.txt","requirements*.txt"},QDir::Files,QDir::Name);
-        open->setFixedSize(90,36); update->setFixedSize(58,36); dependencies->setFixedSize(58,36); remove->setFixedSize(58,36); update->setEnabled(QFileInfo(QDir(path).filePath(".git")).exists()&&!updatingComfyPlugins_.contains(name));
+        const QStringList requirementFiles=ComfyPluginUtils::requirementFiles(path);
+        open->setFixedSize(90,36); update->setFixedSize(58,36); dependencies->setFixedSize(58,36); remove->setFixedSize(58,36); update->setEnabled(ComfyPluginUtils::isGitRepository(path)&&!updatingComfyPlugins_.contains(name));
         dependencies->setStyleSheet("QPushButton:disabled{color:#849197;background:#e5e9eb;border-color:#d1d8db;}");
         dependencies->setEnabled(!requirementFiles.isEmpty()&&!dependencyInstaller_->isRunning(name)); dependencies->setToolTip(requirementFiles.isEmpty()?"该插件没有 requirements.txt 或 requirements*.txt":"使用设置中指定的 ComfyUI Python 安装插件依赖");
         layout->addWidget(open); layout->addWidget(update); layout->addWidget(dependencies); layout->addWidget(remove);
@@ -737,7 +738,7 @@ void MainWindow::refreshComfyPlugins() {
 void MainWindow::installComfyPluginDependencies(const QString &name) {
     if(name.isEmpty()||safeLeafName(name)!=name||dependencyInstaller_->isRunning(name))return;
     const QString pluginPath=QDir(QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes")).filePath(name);
-    const QStringList requirementFiles=QDir(pluginPath).entryList({"requirements.txt","requirements*.txt"},QDir::Files,QDir::Name);
+    const QStringList requirementFiles=ComfyPluginUtils::requirementFiles(pluginPath);
     const QString python=comfyPython_->text().trimmed();
     if(requirementFiles.isEmpty()){status_->setText("该插件没有 requirements.txt 或 requirements*.txt，无需安装依赖。");if(openInstallDialogAfterDependencies_.remove(name))showInstalledPluginDialog(name,pluginPath);return;}
     if(python.isEmpty()||!QFileInfo(python).isFile()){openInstallDialogAfterDependencies_.remove(name);promptForComfyPythonPath();return;}
@@ -820,19 +821,15 @@ void MainWindow::promptForComfyPythonPath() {
 }
 
 QStringList MainWindow::gitArguments(const QStringList &arguments) const {
-    if(!gitProxyEnabled_||!gitProxyEnabled_->isChecked())return arguments;
-    const QUrl proxy(gitProxyUrl_->text().trimmed());
-    if((proxy.scheme()!="http"&&proxy.scheme()!="https")||proxy.host().isEmpty())return arguments;
-    QString proxyUrl=proxy.toString();
-    if(proxyUrl.endsWith('/'))proxyUrl.chop(1);
-    QStringList result{"-c","http.proxy="+proxyUrl};
-    return result+arguments;
+    return ComfyPluginUtils::gitArguments(arguments,
+        gitProxyEnabled_&&gitProxyEnabled_->isChecked(),
+        gitProxyUrl_?gitProxyUrl_->text():QString());
 }
 
 void MainWindow::updateComfyPlugin(const QString &name) {
     if(name.isEmpty()||safeLeafName(name)!=name)return;
     const QString path=QDir(QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes")).filePath(name);
-    if(!QFileInfo(QDir(path).filePath(".git")).exists()) { status_->setText("该插件不是 Git 仓库，无法自动更新。 "); return; }
+    if(!ComfyPluginUtils::isGitRepository(path)) { status_->setText("该插件不是 Git 仓库，无法自动更新。 "); return; }
     if(updatingComfyPlugins_.contains(name))return;
     updatingComfyPlugins_.insert(name);
     status_->setText("正在更新插件："+name+"…");
@@ -863,18 +860,12 @@ void MainWindow::uninstallComfyPlugin(const QString &name) {
 }
 
 void MainWindow::installComfyPlugin(const QString &repositoryUrl) {
-    QString normalizedRepositoryUrl=repositoryUrl.trimmed();
-    if(normalizedRepositoryUrl.startsWith("git clone ",Qt::CaseInsensitive))
-        normalizedRepositoryUrl=normalizedRepositoryUrl.mid(10).trimmed();
-    const QUrl repo(normalizedRepositoryUrl);
-    const QString host=repo.host().toLower();
-    const bool github=host=="github.com", gitlab=host=="gitlab.com";
-    const QStringList parts=repo.path().split('/',Qt::SkipEmptyParts);
-    if ((!github&&!gitlab) || parts.size()<2 || repo.scheme()!="https" || !repo.userInfo().isEmpty()) { status_->setText("只支持 HTTPS 的 GitHub/GitLab 仓库地址。 "); return; }
-    if (repo.query().size() || repo.hasFragment() || parts.contains("..")) { status_->setText("仓库地址格式不正确。 "); return; }
-    QString repositoryName=parts.last(); if(repositoryName.endsWith(".git")) repositoryName.chop(4);
-    const QString repository=safeLeafName(repositoryName);
-    if (repository.isEmpty()) { status_->setText("仓库地址格式不正确。 "); return; }
+    ComfyPluginUtils::Repository parsedRepository;
+    if(!ComfyPluginUtils::parseRepository(repositoryUrl,parsedRepository)) {
+        status_->setText(parsedRepository.error);
+        return;
+    }
+    const QString repository=parsedRepository.name;
     const QString root=comfyRoot_->text().trimmed();
     if (!QFileInfo(QDir(root).filePath("ComfyUI/main.py")).exists() && !QFileInfo(QDir(root).filePath("main.py")).exists()) {
         status_->setText("请选择 ComfyUI 根目录（需要包含 main.py）。"); return;
@@ -892,7 +883,7 @@ void MainWindow::installComfyPlugin(const QString &repositoryUrl) {
         return;
     }
     auto *process=new QProcess(this); process->setProgram("git");
-    process->setArguments(gitArguments({"clone","--depth","1","--progress","--",repo.toString(QUrl::RemoveQuery|QUrl::RemoveFragment),destination}));
+    process->setArguments(gitArguments({"clone","--depth","1","--progress","--",parsedRepository.cloneUrl,destination}));
     process->setProcessChannelMode(QProcess::SeparateChannels);
     pluginInstallProgress_->setValue(0); pluginInstallProgress_->setFormat("%p%  正在克隆插件仓库"); pluginInstallProgress_->show();
     const auto cloneOutput=QSharedPointer<QString>::create();
