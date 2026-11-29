@@ -2491,10 +2491,10 @@ private slots:
         auto *pages=window.findChild<QStackedWidget*>();
         auto *pluginNav=window.findChildren<QPushButton*>("nav").value(2);
         QVERIFY(pages&&pluginNav);
-        QVERIFY(QTimer::singleShot(0,&window,[]{
+        QTimer::singleShot(0,&window,[]{
             auto *dialog=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
             if(dialog&&dialog->text().contains("ComfyUI 根目录"))dialog->button(QMessageBox::Ok)->click();
-        }));
+        });
         pluginNav->click();
         QCOMPARE(pages->currentIndex(),3);
         QVERIFY(window.status_->text().contains("请在设置页配置 ComfyUI 目录"));
@@ -2615,6 +2615,19 @@ private slots:
         QCOMPARE(window.findChild<QLineEdit*>("hfToken")->echoMode(), QLineEdit::Password);
     }
     void settingsFieldsAndThemeActionRemainVisible() {
+        QSettings settings("AICraft","Downloader");
+        struct SettingRestore {
+            QSettings &settings;
+            bool existed;
+            QVariant value;
+            ~SettingRestore() {
+                if (existed) settings.setValue("autoInstallComfyDependencies", value);
+                else settings.remove("autoInstallComfyDependencies");
+                settings.sync();
+            }
+        } restore{settings, settings.contains("autoInstallComfyDependencies"), settings.value("autoInstallComfyDependencies")};
+        settings.setValue("autoInstallComfyDependencies", false);
+        settings.sync();
         MainWindow window;
         window.resize(900, 600);
         window.show();
@@ -2868,7 +2881,9 @@ private slots:
         auto *check = qobject_cast<QCheckBox*>(table->cellWidget(1, 0));
         QVERIFY(check);
         QVERIFY(check->testAttribute(Qt::WA_TransparentForMouseEvents));
-        QTest::mouseMove(table->viewport(), table->visualItemRect(table->item(1, 1)).center());
+        const QPoint hoverPosition=table->visualItemRect(table->item(1,1)).center();
+        QMouseEvent hoverEvent(QEvent::MouseMove,QPointF(hoverPosition),QPointF(table->viewport()->mapToGlobal(hoverPosition)),Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(table->viewport(),&hoverEvent);
         QCoreApplication::processEvents();
         QCOMPARE(table->property("hoveredRow").toInt(), 1);
         QImage image(table->viewport()->size(), QImage::Format_ARGB32);
@@ -4440,9 +4455,14 @@ private slots:
         tabs->setCurrentIndex(0);
         QCOMPARE(views->currentIndex(), 0);
         window.comfyRoot_->clear();
+        QTimer::singleShot(0,&window,[] {
+            auto *dialog=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if(dialog&&dialog->text().contains("ComfyUI 根目录"))
+                dialog->button(QMessageBox::Ok)->click();
+        });
         window.navButtons_[2]->click();
         QCOMPARE(window.pages_->currentIndex(), 3);
-        QVERIFY(window.status_->text().contains("未找到 ComfyUI 路径"));
+        QVERIFY(window.status_->text().contains("请在设置页配置 ComfyUI 目录"));
         QVERIFY(!window.findChild<QPushButton*>("addComfyRepository"));
         auto *installed = window.findChild<QTableWidget*>("installedComfyPlugins");
         QCOMPARE(installed->columnCount(), 3);

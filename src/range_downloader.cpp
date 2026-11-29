@@ -61,6 +61,15 @@ RangeDownloader::RangeDownloader(QNetworkAccessManager *network, QUrl url, QStri
     connect(writeWatcher_, &QFutureWatcher<bool>::finished, this, [this] {
         const bool success = writeWatcher_->result();
         if (canceled_) {
+            if (writingReply_) {
+                QNetworkReply *reply = writingReply_;
+                const int index = writingPart_;
+                writingReply_ = nullptr;
+                writingPart_ = -1;
+                writingBytes_.clear();
+                if (reply->property("networkFinished").toBool() && active_.contains(reply))
+                    finishPart(reply, index);
+            }
             finishCanceled();
             return;
         }

@@ -24,8 +24,12 @@ qt_add_executable(model_link_test tests/model_link_test.cpp src/model_link.cpp s
 target_link_libraries(model_link_test PRIVATE Qt6::Widgets Qt6::Network Qt6::Test Qt6::Concurrent)
 if(WIN32)
     target_link_libraries(model_link_test PRIVATE shell32 ole32)
+    add_custom_command(TARGET model_link_test POST_BUILD
+        COMMAND "${WINDEPLOYQT_EXECUTABLE}" --no-translations --compiler-runtime
+            --dir "$<TARGET_FILE_DIR:model_link_test>" "$<TARGET_FILE:model_link_test>"
+        COMMENT "Deploying the matching Qt runtime beside model_link_test")
 endif()
-add_test(NAME model_link_test COMMAND model_link_test)
+add_test(NAME model_link_test COMMAND model_link_test -o "${CMAKE_CURRENT_BINARY_DIR}/model_link_test_ctest.txt,txt")
 get_filename_component(_aicraft_qt_install_prefix "${Qt6_DIR}/../../.." ABSOLUTE)
 set_tests_properties(model_link_test PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=${_aicraft_qt_install_prefix}/plugins/platforms")
