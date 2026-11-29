@@ -12,6 +12,31 @@
           "checksum": "wVa86FgEkvdCTVp1/nxvrkaemJc="
         }
       }
+    },
+    {
+      "name": "AICraft-Release",
+      "displayName": "AICraft Release (Qt 6 MSVC 2022 x64)",
+      "inherits": "Qt",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "AICraft-Release",
+      "configurePreset": "AICraft-Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "AICraft-Release",
+      "configurePreset": "AICraft-Release",
+      "output": {
+        "outputOnFailure": true
+      }
     }
   ],
   "vendor": {

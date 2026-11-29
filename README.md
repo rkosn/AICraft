@@ -37,21 +37,22 @@ AICraft 是一款面向 Windows 的 Qt 6 桌面应用，帮助用户解析和下
 
 已发布的安装包可直接运行并按向导安装。若从源码构建，项目需要 Windows x64、CMake、Ninja、Visual Studio C++ 工具链及 Qt 6.11.1 MSVC 2022 x64。
 
-在 Visual Studio x64 开发者终端运行：
+安装 Qt 6.11.1 MSVC 2022 x64、CMake、Ninja 和 Visual Studio C++ 工具链后，在 Visual Studio x64 开发者终端设置 Qt 安装目录并构建：
 
 ```powershell
-cmake --preset Qt-Release
-cmake --build --preset Qt-Release --config Release --target AICraft
+$env:QTDIR = "C:\Qt\6.11.1\msvc2022_64"
+cmake --preset AICraft-Release
+cmake --build --preset AICraft-Release --target AICraft
 ```
 
-可执行文件位于 `out/build/release/AICraft.exe`。项目的 Windows Release 构建会在构建后部署匹配的 Qt 运行库；分发时应将输出目录中的程序和依赖文件一起打包，不能只复制 EXE。
+可将示例路径替换为本机 Qt 安装路径。可执行文件位于 `out/build/release/AICraft.exe`。项目的 Windows Release 构建会在构建后部署匹配的 Qt 运行库；分发时应将输出目录中的程序和依赖文件一起打包，不能只复制 EXE。
 
 ## 运行测试
 
-配置好 Qt 环境后，在构建目录运行：
+配置好 Qt 环境并完成上面的 CMake 配置后运行：
 
 ```powershell
-ctest --test-dir out/build/release --output-on-failure
+ctest --preset AICraft-Release
 ```
 
 ## 许可与第三方服务
