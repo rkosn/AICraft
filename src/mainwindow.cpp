@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "comfy_dependency_installer.h"
 #include "comfy_plugin_utils.h"
+#include "comfy_plugin_page.h"
 #include "download_task_widgets.h"
 #include "model_link.h"
 #include "modelscope_tree.h"
@@ -267,21 +268,36 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  connect(allDelete,&QPushButton::clicked,this,&MainWindow::deleteAllTasks);
  connect(tasks_,&QTableWidget::customContextMenuRequested,this,&MainWindow::showTaskContextMenu);
  tl->insertWidget(1,taWidget); pages_->addWidget(taskPage); updateTaskSelectionActions();
- auto *pluginPage=new QWidget; pluginPage->setObjectName("comfyPluginPage"); auto *cpl=new QVBoxLayout(pluginPage); cpl->setContentsMargins(0,0,0,0); cpl->setSpacing(12);
- comfyPluginTabs_=new QTabBar(pluginPage); comfyPluginTabs_->setObjectName("comfyPluginTabs"); comfyPluginTabs_->setExpanding(false); comfyPluginTabs_->addTab("插件"); comfyPluginTabs_->addTab("已安装插件"); cpl->addWidget(comfyPluginTabs_);
- auto *pluginProgressRow=new QWidget(pluginPage); auto *pluginProgressLayout=new QHBoxLayout(pluginProgressRow); pluginProgressLayout->setContentsMargins(0,0,0,0); pluginProgressLayout->setSpacing(8);
- pluginInstallProgress_=new QProgressBar(pluginProgressRow); pluginInstallProgress_->setObjectName("comfyPluginInstallProgress"); pluginInstallProgress_->setRange(0,100); pluginInstallProgress_->setValue(0); pluginInstallProgress_->setFormat("%p%  正在安装插件"); pluginInstallProgress_->setTextVisible(true); pluginInstallProgress_->hide(); pluginProgressLayout->addWidget(pluginInstallProgress_,1);
- cancelPluginDependenciesButton_=new QPushButton("取消依赖安装",pluginProgressRow); cancelPluginDependenciesButton_->setObjectName("cancelComfyDependencyInstall"); cancelPluginDependenciesButton_->hide(); pluginProgressLayout->addWidget(cancelPluginDependenciesButton_); connect(cancelPluginDependenciesButton_,&QPushButton::clicked,this,&MainWindow::cancelComfyPluginDependencies); cpl->addWidget(pluginProgressRow);
- pluginDependencyOutput_=new QPlainTextEdit(pluginPage); pluginDependencyOutput_->setObjectName("comfyDependencyOutput"); pluginDependencyOutput_->setReadOnly(true); pluginDependencyOutput_->setPlaceholderText("pip 安装输出会显示在这里"); pluginDependencyOutput_->setMaximumBlockCount(120); pluginDependencyOutput_->setMaximumHeight(140); pluginDependencyOutput_->hide(); cpl->addWidget(pluginDependencyOutput_);
- dependencyInstaller_=new ComfyDependencyInstaller(this);
- connect(dependencyInstaller_,&ComfyDependencyInstaller::outputAvailable,this,&MainWindow::showComfyDependencyOutput);
- connect(dependencyInstaller_,&ComfyDependencyInstaller::processFinished,this,&MainWindow::finishComfyDependencyUi);
- comfyPluginViews_=new QStackedWidget(pluginPage); comfyPluginViews_->setObjectName("comfyPluginViews"); cpl->addWidget(comfyPluginViews_,1);
- auto *searchView=new QWidget; auto *searchLayout=new QVBoxLayout(searchView); searchLayout->setContentsMargins(0,0,0,0); searchLayout->setSpacing(10);
- auto *searchRow=new QHBoxLayout; pluginSearch_=new QLineEdit; pluginSearch_->setObjectName("comfyPluginSearch"); pluginSearch_->setPlaceholderText("搜索关键词，或粘贴 GitHub / GitLab 仓库地址或 git clone 命令"); auto *searchPlugins=new QPushButton("搜索 / 安装"); searchPlugins->setObjectName("searchComfyPlugins"); searchRow->addWidget(pluginSearch_,1); searchRow->addWidget(searchPlugins); searchLayout->addLayout(searchRow);
- auto *pluginCaption=new QLabel("搜索 GitHub 与 GitLab 的公开仓库；安装前确认仓库确实是 ComfyUI 插件。不会自动运行插件脚本或安装依赖。"); pluginCaption->setWordWrap(true); pluginCaption->setObjectName("muted"); searchLayout->addWidget(pluginCaption);
- pluginResults_=new QTableWidget(0,3); pluginResults_->setObjectName("comfyPluginResults"); pluginResults_->setHorizontalHeaderLabels({"仓库","简介","操作"}); pluginResults_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents); pluginResults_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch); pluginResults_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents); pluginResults_->setEditTriggers(QAbstractItemView::NoEditTriggers); pluginResults_->verticalHeader()->hide(); searchLayout->addWidget(pluginResults_,1); comfyPluginViews_->addWidget(searchView);
- installedPlugins_=new QTableWidget(0,3); installedPlugins_->setObjectName("installedComfyPlugins"); installedPlugins_->setHorizontalHeaderLabels({"名称","修改时间","操作"}); installedPlugins_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch); installedPlugins_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Fixed); installedPlugins_->setColumnWidth(1,170); installedPlugins_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Fixed); installedPlugins_->setColumnWidth(2,360); installedPlugins_->setSortingEnabled(false); installedPlugins_->horizontalHeader()->setSortIndicatorShown(true); installedPlugins_->horizontalHeader()->setSortIndicator(0,Qt::AscendingOrder); installedPlugins_->verticalHeader()->setDefaultSectionSize(56); installedPlugins_->verticalHeader()->hide(); installedPlugins_->setAlternatingRowColors(true); installedPlugins_->setEditTriggers(QAbstractItemView::NoEditTriggers); connect(installedPlugins_->horizontalHeader(),&QHeaderView::sectionClicked,this,[this](int column){if(column!=0&&column!=1)return;comfyPluginSortOrder_=comfyPluginSortColumn_==column&&comfyPluginSortOrder_==Qt::AscendingOrder?Qt::DescendingOrder:Qt::AscendingOrder;comfyPluginSortColumn_=column;installedPlugins_->sortItems(column,comfyPluginSortOrder_);installedPlugins_->horizontalHeader()->setSortIndicator(column,comfyPluginSortOrder_);}); comfyPluginViews_->addWidget(installedPlugins_); connect(comfyPluginTabs_,&QTabBar::currentChanged,this,[this](int index){comfyPluginViews_->setCurrentIndex(index);if(index==1)refreshComfyPlugins();}); pages_->addWidget(pluginPage);
+ auto *pluginPage = new ComfyPluginPage;
+ pages_->addWidget(pluginPage);
+ comfyPluginTabs_ = pluginPage->tabs();
+ comfyPluginViews_ = pluginPage->views();
+ pluginInstallProgress_ = pluginPage->installProgress();
+ cancelPluginDependenciesButton_ = pluginPage->cancelDependenciesButton();
+ pluginDependencyOutput_ = pluginPage->dependencyOutput();
+ pluginSearch_ = pluginPage->searchInput();
+ pluginResults_ = pluginPage->searchResults();
+ installedPlugins_ = pluginPage->installedPlugins();
+ auto *searchPlugins = pluginPage->searchButton();
+ connect(cancelPluginDependenciesButton_, &QPushButton::clicked,
+         this, &MainWindow::cancelComfyPluginDependencies);
+ dependencyInstaller_ = new ComfyDependencyInstaller(this);
+ connect(dependencyInstaller_, &ComfyDependencyInstaller::outputAvailable,
+         this, &MainWindow::showComfyDependencyOutput);
+ connect(dependencyInstaller_, &ComfyDependencyInstaller::processFinished,
+         this, &MainWindow::finishComfyDependencyUi);
+ connect(installedPlugins_->horizontalHeader(), &QHeaderView::sectionClicked, this, [this](int column) {
+     if (column != 0 && column != 1) return;
+     comfyPluginSortOrder_ = comfyPluginSortColumn_ == column && comfyPluginSortOrder_ == Qt::AscendingOrder
+         ? Qt::DescendingOrder : Qt::AscendingOrder;
+     comfyPluginSortColumn_ = column;
+     installedPlugins_->sortItems(column, comfyPluginSortOrder_);
+     installedPlugins_->horizontalHeader()->setSortIndicator(column, comfyPluginSortOrder_);
+ });
+ connect(comfyPluginTabs_, &QTabBar::currentChanged, this, [this](int index) {
+     comfyPluginViews_->setCurrentIndex(index);
+     if (index == 1) refreshComfyPlugins();
+ });
  auto *settingsPage = new QWidget;
  settingsPage->setObjectName("settingsPage");
  auto *stl = new QVBoxLayout(settingsPage);
