@@ -19,6 +19,7 @@
 #include "../src/download_task_widgets.h"
 #include "../src/download_task_history.h"
 #include "../src/download_task_controller.h"
+#include "../src/download_response.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -3177,6 +3178,19 @@ private slots:
         for (const QString &key : settings.allKeys())
             QVERIFY(!settings.value(key).toString().contains("secret"));
     }
+    void singleConnectionResponseClassification() {
+        QCOMPARE(classifyDownloadResponse(0, false, 0, 100, QString()), DownloadResponseAction::Ignore);
+        QCOMPARE(classifyDownloadResponse(302, false, 0, 100, QString()), DownloadResponseAction::Ignore);
+        QCOMPARE(classifyDownloadResponse(404, false, 0, 100, QString()), DownloadResponseAction::Discard);
+        QCOMPARE(classifyDownloadResponse(200, true, 32, 100, QString()), DownloadResponseAction::RestartFromBeginning);
+        QCOMPARE(classifyDownloadResponse(200, false, 0, 100, QString()), DownloadResponseAction::Accept);
+        QCOMPARE(classifyDownloadResponse(206, true, 32, 100, "bytes 32-99/100"), DownloadResponseAction::Accept);
+        QCOMPARE(classifyDownloadResponse(206, true, 32, 100, "bytes 31-99/100"), DownloadResponseAction::InvalidRange);
+        QCOMPARE(classifyDownloadResponse(206, true, 32, 100, "bytes 32-99/101"), DownloadResponseAction::InvalidRange);
+        QCOMPARE(classifyDownloadResponse(206, true, 32, -1, "bytes 32-99/*"), DownloadResponseAction::Accept);
+        QCOMPARE(classifyDownloadResponse(204, false, 0, 100, QString()), DownloadResponseAction::Discard);
+    }
+
     void downloadTaskControllerOwnsQueueAndPauseOverrides() {
         DownloadTaskController controller;
         DownloadJob first{"first.bin", "D:/models/first.bin", QUrl("https://example.com/first"), 10, 3};

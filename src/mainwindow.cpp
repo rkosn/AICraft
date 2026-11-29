@@ -5,6 +5,7 @@
 #include "download_task_page.h"
 #include "download_task_history.h"
 #include "download_task_controller.h"
+#include "download_response.h"
 #include "download_task_widgets.h"
 #include "model_link.h"
 #include "modelscope_tree.h"
@@ -1912,8 +1913,11 @@ void MainWindow::startQueuedDownloads() {
                 [this, reply, file, etagPath, job, resume, savedEtag, responseOffset, rangeValidated,
                  discardBody, previousDiskBytes] {
             const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (code == 0 || (code >= 300 && code < 400)) return;
-            if (code >= 400) {
+            const QString contentRange = QString::fromLatin1(reply->rawHeader("Content-Range"));
+            const DownloadResponseAction action = classifyDownloadResponse(
+                code, resume, *responseOffset, job.size, contentRange);
+            if (action == DownloadResponseAction::Ignore) return;
+            if (action == DownloadResponseAction::Discard) {
                 *discardBody = true;
                 *rangeValidated = true;
                 file->resize(0);
@@ -1921,7 +1925,7 @@ void MainWindow::startQueuedDownloads() {
                 QFile::remove(etagPath);
                 return;
             }
-            if (resume && code == 200) {
+            if (action == DownloadResponseAction::RestartFromBeginning) {
                 file->resize(0);
                 file->seek(0);
                 *responseOffset = 0;
@@ -1929,28 +1933,16 @@ void MainWindow::startQueuedDownloads() {
                 reply->setProperty("diskBytesWritten", 0);
                 *rangeValidated = true;
                 QFile::remove(etagPath);
-            } else if (code == 206) {
-                const QString contentRange = QString::fromLatin1(reply->rawHeader("Content-Range"));
-                static const QRegularExpression rangePattern("^bytes (\\d+)-(\\d+)/(\\d+|\\*)$");
-                const auto match = rangePattern.match(contentRange);
-                bool rangeOk = match.hasMatch() && match.captured(1).toLongLong() == *responseOffset;
-                if (rangeOk && job.size >= 0 && match.captured(3) != QStringLiteral("*") &&
-                    match.captured(3).toLongLong() != job.size)
-                    rangeOk = false;
-                if (!rangeOk) {
+            } else if (action == DownloadResponseAction::InvalidRange) {
                     *discardBody = true;
                     invalidRangeReplies_.insert(reply);
                     reply->abort();
                     return;
-                }
+            } else if (action == DownloadResponseAction::Accept && code == 206) {
                 *rangeValidated = true;
                 file->seek(*responseOffset);
-            } else if (code == 200) {
+            } else if (action == DownloadResponseAction::Accept) {
                 *rangeValidated = true;
-            } else {
-                *discardBody = true;
-                reply->abort();
-                return;
             }
             const QByteArray etag = reply->rawHeader("ETag");
             if (!etag.isEmpty()) {
