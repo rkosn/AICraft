@@ -124,6 +124,7 @@ private slots:
     }
     void initTestCase() {
         QVERIFY(settingsDirectory_.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory_.path());
     }
     void cleanup() {
@@ -136,6 +137,7 @@ private slots:
         nativeSettings.remove("downloadTable");
         nativeSettings.remove("fileConcurrency");
         nativeSettings.remove("downloadHostProfiles");
+        nativeSettings.remove("downloadDirectory");
         nativeSettings.sync();
         QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
         settings.remove("downloadTasks");
@@ -4783,7 +4785,8 @@ private slots:
     void settingsExposeLogPathAndOpenDirectoryAction() { MainWindow window; QVERIFY(window.findChild<QLabel*>("logFilePath")); QVERIFY(window.findChild<QPushButton*>("openLogDirectory")); }
     void editedDownloadDirectoryUpdatesSettingControl() { MainWindow window;auto *directory=window.findChild<QLineEdit*>("downloadDirectory");QVERIFY(directory);QSignalSpy changed(directory,&QLineEdit::textChanged);directory->setText("D:/models/custom");QCOMPARE(changed.count(),1);QCOMPARE(directory->text(),QString("D:/models/custom")); }
     void downloadDirectorySettingCanBePersistedAndReloaded() { QTemporaryDir temporary;QVERIFY(temporary.isValid());const QString settingsPath=temporary.filePath("settings.ini");{QSettings settings(settingsPath,QSettings::IniFormat);saveDownloadDirectory(settings," D:/models/custom ");settings.sync();QCOMPARE(settings.status(),QSettings::NoError);}QSettings reloaded(settingsPath,QSettings::IniFormat);QCOMPARE(reloaded.value("downloadDirectory").toString(),QString("D:/models/custom")); }
-    void emptyDownloadDirectoryDefaultsToWindowsDownloadsFolder() { const QString downloads=QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);const QString expected=downloads.isEmpty()?QDir::home().filePath("Downloads"):QDir::cleanPath(downloads);QCOMPARE(defaultDownloadDirectory(),expected);QCOMPARE(effectiveDownloadDirectory(QString()),expected);QCOMPARE(effectiveDownloadDirectory("  D:/models/custom  "),QString("D:/models/custom")); }
+    void emptyDownloadDirectoryDefaultsToWindowsDownloadsFolder() { const QString downloads=QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);const QString expected=downloads.isEmpty()?QDir::home().filePath("Downloads"):QDir::cleanPath(downloads);QCOMPARE(defaultDownloadDirectory(),expected);QCOMPARE(effectiveDownloadDirectory(QString()),expected);QCOMPARE(effectiveDownloadDirectory("  D:/models/custom  "),QString("D:/models/custom"));QCOMPARE(effectiveDownloadDirectory(QDir(QDir::tempPath()).filePath("model_link_test-stale")),expected); }
+    void staleTemporaryDownloadDirectoryIsCorrectedOnStartup() { const QString stale=QDir(QDir::tempPath()).filePath("model_link_test-stale");QSettings settings("AICraft","Downloader");settings.setValue("downloadDirectory",stale);MainWindow window;auto *directory=window.findChild<QLineEdit*>("downloadDirectory");QVERIFY(directory);QCOMPARE(directory->text(),defaultDownloadDirectory());QCOMPARE(settings.value("downloadDirectory").toString(),defaultDownloadDirectory()); }
     void diskSpacePreflightComparesKnownBytesAndAllowsUnknownTotals() {
         QVERIFY(hasEnoughAvailableSpace(100, 100));
         QVERIFY(hasEnoughAvailableSpace(100, 99));

@@ -361,7 +361,11 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  connect(endpoint_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
      QSettings("AICraft", "Downloader").setValue("hfEndpoint", endpoint_->currentData().toString());
  });
- folder_ = new QLineEdit(effectiveDownloadDirectory(settings.value("downloadDirectory").toString()));
+ const QString configuredDownloadDirectory = settings.value("downloadDirectory").toString();
+ const QString effectiveDirectory = effectiveDownloadDirectory(configuredDownloadDirectory);
+ folder_ = new QLineEdit(effectiveDirectory);
+ if (configuredDownloadDirectory.trimmed() != effectiveDirectory)
+     saveDownloadDirectory(settings, effectiveDirectory);
  folder_->setObjectName("downloadDirectory");
  auto *browse = new QPushButton("选择目录");
  auto *directoryRow = new QHBoxLayout;

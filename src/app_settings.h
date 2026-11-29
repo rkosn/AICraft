@@ -42,7 +42,13 @@ inline QString defaultDownloadDirectory() {
 
 inline QString effectiveDownloadDirectory(const QString &configuredDirectory) {
     const QString configured = configuredDirectory.trimmed();
-    return configured.isEmpty() ? defaultDownloadDirectory() : configured;
+    if (configured.isEmpty()) return defaultDownloadDirectory();
+    const QString normalized = QDir::cleanPath(QDir::fromNativeSeparators(configured));
+    const QString tempRoot = QDir::cleanPath(QDir::fromNativeSeparators(QDir::tempPath()));
+    if (normalized.compare(tempRoot, Qt::CaseInsensitive) == 0 ||
+        normalized.startsWith(tempRoot + QLatin1Char('/'), Qt::CaseInsensitive))
+        return defaultDownloadDirectory();
+    return configured;
 }
 
 inline bool hasEnoughAvailableSpace(qint64 availableBytes, qint64 requiredBytes) {
