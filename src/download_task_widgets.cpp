@@ -1,6 +1,9 @@
 #include "download_task_widgets.h"
 
 #include <QMouseEvent>
+#include <QMenu>
+#include <QColor>
+#include <QHeaderView>
 #include <QPainter>
 #include <QPalette>
 #include <QRegularExpression>
@@ -8,6 +11,94 @@
 #include <QStyle>
 #include <QStyleOptionProgressBar>
 #include <cmath>
+
+void TaskTableWidget::restoreColumnLayout(QSettings &settings) {
+    auto *header = horizontalHeader();
+    const int defaultWidths[] = {330, 105, 78, 150, 0, 145, 125, 145, 105};
+    if (settings.value("downloadTable/layoutVersion", 0).toInt() < 4) {
+        for (int visual = 0; visual < columnCount(); ++visual)
+            settings.remove(QString("downloadTable/visualOrder%1").arg(visual));
+        settings.setValue("downloadTable/layoutVersion", 4);
+    }
+    for (int column = 0; column < columnCount(); ++column) {
+        if (column == 4) continue;
+        const int width = settings.value(QString("downloadTable/columnWidth%1").arg(column),
+                                         defaultWidths[column]).toInt();
+        header->resizeSection(column, qBound(48, width, 1600));
+        if (settings.contains(QString("downloadTable/columnVisible%1").arg(column)))
+            setColumnHidden(column, !settings.value(QString("downloadTable/columnVisible%1").arg(column)).toBool());
+    }
+    for (int visual = 0; visual < columnCount(); ++visual) {
+        const int logical = settings.value(QString("downloadTable/visualOrder%1").arg(visual),
+            QVector<int>{0, 6, 8, 2, 5, 3, 1, 7, 4}.value(visual)).toInt();
+        if (logical < 0 || logical >= columnCount()) continue;
+        const int current = header->visualIndex(logical);
+        if (current != visual) header->moveSection(current, visual);
+    }
+    setColumnHidden(4, true);
+}
+
+void TaskTableWidget::saveColumnLayout(QSettings &settings) const {
+    for (int column = 0; column < columnCount(); ++column) {
+        if (column == 4) continue;
+        settings.setValue(QString("downloadTable/columnWidth%1").arg(column), columnWidth(column));
+        settings.setValue(QString("downloadTable/columnVisible%1").arg(column), !isColumnHidden(column));
+    }
+    for (int visual = 0; visual < columnCount(); ++visual)
+        settings.setValue(QString("downloadTable/visualOrder%1").arg(visual), horizontalHeader()->logicalIndex(visual));
+    settings.setValue("downloadTable/layoutVersion", 4);
+}
+
+void TaskTableWidget::applyStatusFilter(const QString &filter, bool darkTheme) {
+    for (int row = 0; row < rowCount(); ++row) {
+        auto *statusItem = item(row, 3);
+        if (!statusItem) continue;
+        const QString state = statusItem->text();
+        const bool failed = state.startsWith("失败") || state.startsWith("上次运行中断");
+        const bool visible = filter == "全部任务" ||
+            (filter == "下载中" && (state == "下载中" || state == "校验中")) ||
+            (filter == "排队中" && (state == "排队中" || state.startsWith("等待自动重试"))) ||
+            (filter == "已暂停" && state == "已暂停") ||
+            (filter == "已完成" && state == "完成") ||
+            (filter == "失败" && failed) ||
+            (filter == "已取消" && state == "已取消");
+        setRowHidden(row, !visible);
+        QColor background = darkTheme ? QColor("#22323d") : QColor(Qt::white);
+        QColor foreground = darkTheme ? QColor("#e7eef0") : QColor("#20323d");
+        if (state == "完成") {
+            background = darkTheme ? QColor("#1c7a5b") : QColor("#d7eee5");
+            foreground = darkTheme ? QColor(Qt::white) : QColor("#174f3b");
+        } else if (state == "已暂停" || state == "排队中" || state.startsWith("等待自动重试")) {
+            background = darkTheme ? QColor("#aa7419") : QColor("#fff0c2");
+            foreground = darkTheme ? QColor(Qt::white) : QColor("#624300");
+        } else if (failed || state == "已取消") {
+            background = darkTheme ? QColor("#a63a3a") : QColor("#f8d9d9");
+            foreground = darkTheme ? QColor(Qt::white) : QColor("#721f1f");
+        } else if (state == "下载中" || state == "校验中" || state == "取消中" ||
+                   state.startsWith("正在跟随安全重定向") || state.startsWith("服务器不支持分块")) {
+            background = darkTheme ? QColor("#137782") : QColor("#d4edf0");
+            foreground = darkTheme ? QColor(Qt::white) : QColor("#0e555e");
+        }
+        statusItem->setBackground(background);
+        statusItem->setForeground(foreground);
+    }
+}
+
+void TaskTableWidget::showColumnMenu(const QPoint &position,
+                                    const std::function<void()> &onChanged) {
+    QMenu menu(this);
+    for (int column : {0, 1, 2, 3, 5, 6, 7, 8}) {
+        auto *action = menu.addAction(horizontalHeaderItem(column)->text());
+        action->setCheckable(true);
+        action->setChecked(!isColumnHidden(column));
+        action->setEnabled(column != 0 || isColumnHidden(column));
+        connect(action, &QAction::toggled, this, [this, column, onChanged](bool visible) {
+            setColumnHidden(column, !visible);
+            if (onChanged) onChanged();
+        });
+    }
+    menu.exec(horizontalHeader()->viewport()->mapToGlobal(position));
+}
 
 void TaskProgressDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
                                  const QModelIndex &index) const {

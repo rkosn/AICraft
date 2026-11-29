@@ -2,6 +2,7 @@
 
 #include <QStyledItemDelegate>
 #include <QTableWidget>
+#include <QSettings>
 #include <functional>
 
 class TaskProgressDelegate final : public QStyledItemDelegate {
@@ -22,6 +23,10 @@ public:
     using QTableWidget::QTableWidget;
     bool isSelectingBlankArea() const { return selectingBlankArea_; }
     std::function<void()> selectionDragFinished;
+    void restoreColumnLayout(QSettings &settings);
+    void saveColumnLayout(QSettings &settings) const;
+    void applyStatusFilter(const QString &filter, bool darkTheme);
+    void showColumnMenu(const QPoint &position, const std::function<void()> &onChanged);
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;

@@ -64,12 +64,9 @@
 #include <QCryptographicHash>
 #include <QThread>
 #include <QDateTime>
-#include <QStyledItemDelegate>
-#include <QStyleOptionProgressBar>
 #include <QIcon>
 #include <functional>
 #include <QPainter>
-#include <QRubberBand>
 #include <QMouseEvent>
 #include <QMessageBox>
 #include <QInputDialog>
@@ -214,28 +211,8 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  tasks_=new TaskTableWidget(0,9); tasks_->setObjectName("taskTable"); tasks_->setEditTriggers(QAbstractItemView::NoEditTriggers); tasks_->setSelectionBehavior(QAbstractItemView::SelectRows); tasks_->setSelectionMode(QAbstractItemView::ExtendedSelection); tasks_->setDragEnabled(false); tasks_->setDragDropMode(QAbstractItemView::NoDragDrop); tasks_->setHorizontalHeaderLabels({"文件","来源","完成率","状态","保存位置","已下载/总大小","下载速度","时间","剩余时间"}); tasks_->setColumnHidden(4,true); tasks_->setContextMenuPolicy(Qt::CustomContextMenu); tasks_->verticalHeader()->hide(); tasks_->setAlternatingRowColors(true); tasks_->setMouseTracking(true); tl->addWidget(tasks_,1);
  tasks_->setItemDelegateForColumn(2, new TaskProgressDelegate(tasks_));
  auto *taskHeader=tasks_->horizontalHeader(); taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); taskHeader->setSortIndicatorShown(true); taskHeader->setMinimumSectionSize(48); taskHeader->setSectionResizeMode(QHeaderView::Interactive); taskHeader->setContextMenuPolicy(Qt::CustomContextMenu); taskHeader->moveSection(6,1); taskHeader->moveSection(3,2); taskHeader->moveSection(6,3); taskHeader->moveSection(5,4); taskHeader->moveSection(7,6); taskHeader->moveSection(8,2);
- const int defaultTaskWidths[] = {330, 105, 78, 150, 0, 145, 125, 145, 105};
  QSettings taskTableSettings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
- if (taskTableSettings.value("downloadTable/layoutVersion", 0).toInt() < 4) {
-     for (int visual = 0; visual < tasks_->columnCount(); ++visual)
-         taskTableSettings.remove(QString("downloadTable/visualOrder%1").arg(visual));
-     taskTableSettings.setValue("downloadTable/layoutVersion", 4);
- }
- for (int column = 0; column < tasks_->columnCount(); ++column) {
-     if (column == 4) continue;
-     const int width = taskTableSettings.value(QString("downloadTable/columnWidth%1").arg(column), defaultTaskWidths[column]).toInt();
-     taskHeader->resizeSection(column, qBound(48, width, 1600));
-     if (taskTableSettings.contains(QString("downloadTable/columnVisible%1").arg(column)))
-         tasks_->setColumnHidden(column, !taskTableSettings.value(QString("downloadTable/columnVisible%1").arg(column)).toBool());
- }
- for (int visual = 0; visual < tasks_->columnCount(); ++visual) {
-     const int logical = taskTableSettings.value(QString("downloadTable/visualOrder%1").arg(visual),
-     QVector<int>{0, 6, 8, 2, 5, 3, 1, 7, 4}.value(visual)).toInt();
-     if (logical < 0 || logical >= tasks_->columnCount()) continue;
-     const int current = taskHeader->visualIndex(logical);
-     if (current != visual) taskHeader->moveSection(current, visual);
- }
- tasks_->setColumnHidden(4, true);
+ static_cast<TaskTableWidget*>(tasks_)->restoreColumnLayout(taskTableSettings);
  columnWidthSaveTimer_ = new QTimer(this);
  columnWidthSaveTimer_->setSingleShot(true);
  columnWidthSaveTimer_->setInterval(350);
@@ -822,15 +799,7 @@ void MainWindow::saveTaskTableColumnWidths() const {
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
     for (int column = 1; column < files_->columnCount(); ++column)
         settings.setValue(QString("modelAnalysis/columnWidth%1").arg(column), files_->columnWidth(column));
-    for (int column = 0; column < tasks_->columnCount(); ++column) {
-        if (column == 4) continue;
-        settings.setValue(QString("downloadTable/columnWidth%1").arg(column),
-                          tasks_->columnWidth(column));
-        settings.setValue(QString("downloadTable/columnVisible%1").arg(column), !tasks_->isColumnHidden(column));
-    }
- for (int visual = 0; visual < tasks_->columnCount(); ++visual)
-        settings.setValue(QString("downloadTable/visualOrder%1").arg(visual), tasks_->horizontalHeader()->logicalIndex(visual));
-    settings.setValue("downloadTable/layoutVersion", 4);
+    static_cast<TaskTableWidget*>(tasks_)->saveColumnLayout(settings);
     settings.sync();
 }
 
@@ -875,39 +844,7 @@ bool MainWindow::sortTasksByColumn(int column, Qt::SortOrder order) {
 
 void MainWindow::updateTaskFilter() {
     if (!tasks_ || !taskFilter_) return;
-    const QString filter = taskFilter_->currentText();
-    for (int row = 0; row < tasks_->rowCount(); ++row) {
-        auto *statusItem = tasks_->item(row, 3);
-        if (!statusItem) continue;
-        const QString state = statusItem->text();
-        const bool failed = state.startsWith("失败") || state.startsWith("上次运行中断");
-        bool visible = filter == "全部任务" ||
-            (filter == "下载中" && (state == "下载中" || state == "校验中")) ||
-            (filter == "排队中" && (state == "排队中" || state.startsWith("等待自动重试"))) ||
-            (filter == "已暂停" && state == "已暂停") ||
-            (filter == "已完成" && state == "完成") ||
-            (filter == "失败" && failed) ||
-            (filter == "已取消" && state == "已取消");
-        tasks_->setRowHidden(row, !visible);
-        QColor background = darkTheme_ ? QColor("#22323d") : QColor(Qt::white);
-        QColor foreground = darkTheme_ ? QColor("#e7eef0") : QColor("#20323d");
-        if (state == "完成") {
-            background = darkTheme_ ? QColor("#1c7a5b") : QColor("#d7eee5");
-            foreground = darkTheme_ ? QColor(Qt::white) : QColor("#174f3b");
-        } else if (state == "已暂停" || state == "排队中" || state.startsWith("等待自动重试")) {
-            background = darkTheme_ ? QColor("#aa7419") : QColor("#fff0c2");
-            foreground = darkTheme_ ? QColor(Qt::white) : QColor("#624300");
-        } else if (failed || state == "已取消") {
-            background = darkTheme_ ? QColor("#a63a3a") : QColor("#f8d9d9");
-            foreground = darkTheme_ ? QColor(Qt::white) : QColor("#721f1f");
-        } else if (state == "下载中" || state == "校验中" || state == "取消中" ||
-                   state.startsWith("正在跟随安全重定向") || state.startsWith("服务器不支持分块")) {
-            background = darkTheme_ ? QColor("#137782") : QColor("#d4edf0");
-            foreground = darkTheme_ ? QColor(Qt::white) : QColor("#0e555e");
-        }
-        statusItem->setBackground(background);
-        statusItem->setForeground(foreground);
-    }
+    static_cast<TaskTableWidget*>(tasks_)->applyStatusFilter(taskFilter_->currentText(), darkTheme_);
 }
 
 void MainWindow::updateTaskSelectionActions() {
@@ -1702,18 +1639,9 @@ void MainWindow::showTaskContextMenu(const QPoint &position) {
 }
 
 void MainWindow::showTaskHeaderContextMenu(const QPoint &position) {
-    QMenu menu(this);
-    for (int column : {0, 1, 2, 3, 5, 6, 7, 8}) {
-        auto *action = menu.addAction(tasks_->horizontalHeaderItem(column)->text());
-        action->setCheckable(true);
-        action->setChecked(!tasks_->isColumnHidden(column));
-        action->setEnabled(column != 0 || tasks_->isColumnHidden(column));
-        connect(action, &QAction::toggled, this, [this, column](bool visible) {
-            tasks_->setColumnHidden(column, !visible);
-            saveTaskTableColumnWidths();
-        });
-    }
-    menu.exec(tasks_->horizontalHeader()->viewport()->mapToGlobal(position));
+    static_cast<TaskTableWidget*>(tasks_)->showColumnMenu(position, [this] {
+        saveTaskTableColumnWidths();
+    });
 }
 void MainWindow::removeSelectedTasks() {
     const auto rows = tasks_->selectionModel()->selectedRows();
