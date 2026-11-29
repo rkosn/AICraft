@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include "download_job.h"
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QSpinBox; class QStackedWidget; class QPushButton; class QComboBox;
@@ -23,7 +24,6 @@ class QPlainTextEdit;
 class ComfyDependencyInstaller;
 #include "hf_tree.h"
 #include "range_downloader.h"
-struct DownloadJob { QString path, destination; QUrl url; qint64 size = -1; int row = -1; bool overwrite = false; QString source; QString repository; QString revision; QString sha256; int redirectCount = 0; };
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:

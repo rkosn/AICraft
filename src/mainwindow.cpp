@@ -3,6 +3,7 @@
 #include "comfy_plugin_utils.h"
 #include "comfy_plugin_page.h"
 #include "download_task_page.h"
+#include "download_task_history.h"
 #include "download_task_widgets.h"
 #include "model_link.h"
 #include "modelscope_tree.h"
@@ -2281,85 +2282,43 @@ void MainWindow::verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
 
 void MainWindow::restoreTaskHistory() {
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
-    const int count = settings.beginReadArray("downloadTasks");
-    for (int i = 0; i < count; ++i) {
-        settings.setArrayIndex(i);
-        const QString name = settings.value("name").toString();
-        const QString source = settings.value("source").toString();
-        const QString jobSource = settings.value("jobSource", source).toString();
-        QString progress = settings.value("progress").toString();
-        QString state = settings.value("state").toString();
-        if (state == "下载中" || state == "校验中" || state == "取消中" || state == "已暂停" || state == "排队中") {
-            state = "上次运行中断（未自动恢复）";
-            progress = settings.value("transferred").toString();
-        }
+    const auto records = loadDownloadTaskHistory(settings);
+    for (const DownloadTaskHistoryRecord &record : records) {
         const int row = tasks_->rowCount();
         tasks_->insertRow(row);
-        tasks_->setItem(row, 0, new TaskTableItem(name));
-        tasks_->setItem(row, 1, new TaskTableItem(source));
-        tasks_->setItem(row, 2, new TaskTableItem(progress));
-        tasks_->setItem(row, 3, new TaskTableItem(state));
-        tasks_->setItem(row, 4, new TaskTableItem(settings.value("destination").toString()));
-        tasks_->setItem(row, 5, new TaskTableItem(settings.value("transferred").toString()));
-        tasks_->setItem(row, 6, new TaskTableItem(settings.value("speed", "—").toString()));
-        tasks_->setItem(row, 7, new TaskTableItem(settings.value("addedAt", "—").toString()));
+        tasks_->setItem(row, 0, new TaskTableItem(record.name));
+        tasks_->setItem(row, 1, new TaskTableItem(record.source));
+        tasks_->setItem(row, 2, new TaskTableItem(record.progress));
+        tasks_->setItem(row, 3, new TaskTableItem(record.state));
+        tasks_->setItem(row, 4, new TaskTableItem(record.destination));
+        tasks_->setItem(row, 5, new TaskTableItem(record.transferred));
+        tasks_->setItem(row, 6, new TaskTableItem(record.speed));
+        tasks_->setItem(row, 7, new TaskTableItem(record.addedAt));
         tasks_->setItem(row, 8, new TaskTableItem("—"));
-        const QUrl url(settings.value("url").toString());
-        const QString path = settings.value("path").toString();
-        const QString destination = settings.value("destination").toString();
-        if (url.isValid() && (url.scheme() == "http" || url.scheme() == "https") &&
-            isSafeRelativePath(path) && !destination.isEmpty()) {
-            DownloadJob job{path, destination, url, settings.value("size", -1).toLongLong(), row,
-                            settings.value("overwrite", false).toBool(), jobSource};
-            job.repository = settings.value("repository").toString();
-            job.revision = settings.value("revision").toString();
-            job.sha256 = normalizeSha256(settings.value("sha256").toString());
+        if (record.job) {
+            DownloadJob job = *record.job;
+            job.row = row;
             downloadJobs_.insert(row, job);
-        } else if (state == "下载中" || state == "已暂停" || state == "排队中") {
-            tasks_->item(row, 3)->setText("上次运行中断（需重新解析后重试）");
         }
     }
-    settings.endArray();
 }
 
 void MainWindow::persistTaskHistory() const {
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
-    settings.beginWriteArray("downloadTasks", tasks_->rowCount());
+    QVector<DownloadTaskHistoryRecord> records;
+    records.reserve(tasks_->rowCount());
     for (int row = 0; row < tasks_->rowCount(); ++row) {
-        settings.setArrayIndex(row);
-        settings.setValue("name", tasks_->item(row, 0)->text());
-        settings.setValue("source", tasks_->item(row, 1)->text());
-        settings.setValue("progress", tasks_->item(row, 2)->text());
-        settings.setValue("state", tasks_->item(row, 3)->text());
-        settings.setValue("destination", tasks_->item(row, 4)->text());
-        settings.setValue("transferred", tasks_->item(row, 5)->text());
-        settings.setValue("speed", tasks_->item(row, 6)->text());
-        settings.setValue("addedAt", tasks_->item(row, 7)->text());
-        if (downloadJobs_.contains(row)) {
-            const DownloadJob &job = downloadJobs_[row];
-            settings.setValue("jobSource", job.source);
-            settings.setValue("path", job.path);
-            settings.setValue("repository", job.repository);
-            settings.setValue("revision", job.revision);
-            settings.setValue("sha256", job.sha256);
-            settings.setValue("size", job.size);
-            settings.setValue("overwrite", job.overwrite);
-            const QUrl url = job.url;
-            if (isSafeToPersistDownloadUrl(url))
-                settings.setValue("url", url.toString(QUrl::FullyEncoded));
-            else
-                settings.remove("url");
-        } else {
-            settings.remove("jobSource");
-            settings.remove("url");
-            settings.remove("path");
-            settings.remove("repository");
-            settings.remove("revision");
-            settings.remove("sha256");
-            settings.remove("size");
-            settings.remove("overwrite");
-        }
+        DownloadTaskHistoryRecord record;
+        record.name = tasks_->item(row, 0)->text();
+        record.source = tasks_->item(row, 1)->text();
+        record.progress = tasks_->item(row, 2)->text();
+        record.state = tasks_->item(row, 3)->text();
+        record.destination = tasks_->item(row, 4)->text();
+        record.transferred = tasks_->item(row, 5)->text();
+        record.speed = tasks_->item(row, 6)->text();
+        record.addedAt = tasks_->item(row, 7)->text();
+        if (downloadJobs_.contains(row)) record.job = downloadJobs_.value(row);
+        records.append(std::move(record));
     }
-    settings.endArray();
-    settings.sync();
+    saveDownloadTaskHistory(settings, records);
 }

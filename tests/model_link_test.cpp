@@ -17,6 +17,7 @@
 #include "../src/comfy_plugin_utils.h"
 #include "../src/download_task_page.h"
 #include "../src/download_task_widgets.h"
+#include "../src/download_task_history.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -3137,6 +3138,43 @@ private slots:
         QCOMPARE(page.clearFinishedButton()->objectName(), QString("clearFinishedTasks"));
         QCOMPARE(page.pauseAllButton()->objectName(), QString("pauseDownloads"));
         QCOMPARE(page.cancelAllButton()->objectName(), QString("cancelDownloads"));
+    }
+    void downloadTaskHistoryStoresSafeJobsAndRestoresInterruptedState() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QSettings settings(temporary.filePath("history.ini"), QSettings::IniFormat);
+        DownloadTaskHistoryRecord record;
+        record.name = "model.safetensors";
+        record.source = "Hugging Face";
+        record.progress = "25%";
+        record.state = "下载中";
+        record.destination = "D:/models/model.safetensors";
+        record.transferred = "1 GB / 4 GB";
+        record.speed = "2 MB/s";
+        record.addedAt = "2026-11-29 10:00:00";
+        record.job = DownloadJob{"models/model.safetensors", record.destination,
+                                 QUrl("https://huggingface.co/owner/model.safetensors"),
+                                 4096, 3, true, "Hugging Face"};
+        record.job->repository = "owner/model";
+        record.job->revision = "main";
+        record.job->sha256 = QString(64, 'a');
+        saveDownloadTaskHistory(settings, {record});
+
+        auto restored = loadDownloadTaskHistory(settings);
+        QCOMPARE(restored.size(), 1);
+        QCOMPARE(restored.first().state, QString("上次运行中断（未自动恢复）"));
+        QCOMPARE(restored.first().progress, record.transferred);
+        QVERIFY(restored.first().job.has_value());
+        QCOMPARE(restored.first().job->row, -1);
+        QCOMPARE(restored.first().job->repository, QString("owner/model"));
+        QCOMPARE(restored.first().job->sha256, QString(64, 'a'));
+
+        record.job->url = QUrl("https://user:secret@huggingface.co/owner/model.safetensors");
+        saveDownloadTaskHistory(settings, {record});
+        restored = loadDownloadTaskHistory(settings);
+        QVERIFY(!restored.first().job.has_value());
+        for (const QString &key : settings.allKeys())
+            QVERIFY(!settings.value(key).toString().contains("secret"));
     }
     void mouseClicksDoNotLeaveFocusFramesOnButtonsOrTables() {
         MainWindow window;
