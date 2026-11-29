@@ -21,6 +21,7 @@
 #include "../src/download_task_controller.h"
 #include "../src/download_response.h"
 #include "../src/download_file_writer.h"
+#include "../src/download_transfer_session.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -3179,6 +3180,106 @@ private slots:
         for (const QString &key : settings.allKeys())
             QVERIFY(!settings.value(key).toString().contains("secret"));
     }
+    void downloadTransferSessionWritesAndReportsCompletion() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QByteArray payload("session-payload");
+        connect(&server, &QTcpServer::newConnection, &server, [&server, payload] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, payload] {
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(payload.size()) +
+                              "\r\nContent-Type: application/octet-stream\r\nETag: \"session-v1\"\r\nConnection: close\r\n\r\n" + payload);
+                socket->disconnectFromHost();
+            });
+        });
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QNetworkAccessManager network;
+        DownloadJob job{"session.bin", temporary.filePath("session.bin"),
+                         QUrl(QString("http://127.0.0.1:%1/file").arg(server.serverPort())),
+                         payload.size(), 2, false, "直接链接"};
+        DownloadTransferSession session(&network, job, job.destination + ".part", job.destination + ".etag");
+        QSignalSpy completed(&session, &DownloadTransferSession::completed);
+        QVERIFY(session.start({}));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
+        const auto result = qvariant_cast<DownloadTransferResult>(completed.takeFirst().at(0));
+        QVERIFY(!result.canceled);
+        QCOMPARE(result.httpStatus, 200);
+        QCOMPARE(QFileInfo(job.destination + ".part").size(), qint64(payload.size()));
+        QFile etag(job.destination + ".etag");
+        QVERIFY(etag.open(QIODevice::ReadOnly));
+        QCOMPARE(etag.readAll(), QByteArray("\"session-v1\""));
+    }
+
+    void downloadTransferSessionResumesFromSavedEtag() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QByteArray tail("tail-data");
+        bool sawRange = false;
+        bool sawIfRange = false;
+        connect(&server, &QTcpServer::newConnection, &server, [&server, &tail, &sawRange, &sawIfRange] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &tail, &sawRange, &sawIfRange] {
+                const QByteArray request = socket->readAll();
+                sawRange = request.contains("Range: bytes=5-");
+                sawIfRange = request.contains("If-Range: \"resume\"");
+                socket->write("HTTP/1.1 206 Partial Content\r\nContent-Length: " + QByteArray::number(tail.size()) +
+                              "\r\nContent-Range: bytes 5-13/14\r\nETag: \"resume\"\r\nConnection: close\r\n\r\n" + tail);
+                socket->disconnectFromHost();
+            });
+        });
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString partialPath = temporary.filePath("resume.bin.part");
+        QFile partial(partialPath);
+        QVERIFY(partial.open(QIODevice::WriteOnly));
+        QCOMPARE(partial.write("hello"), qint64(5));
+        partial.close();
+        QFile etag(temporary.filePath("resume.bin.etag"));
+        QVERIFY(etag.open(QIODevice::WriteOnly));
+        etag.write("\"resume\"");
+        etag.close();
+        QNetworkAccessManager network;
+        DownloadJob job{"resume.bin", temporary.filePath("resume.bin"),
+                         QUrl(QString("http://127.0.0.1:%1/file").arg(server.serverPort())),
+                         14, 0, false, "直接链接"};
+        DownloadTransferSession session(&network, job, partialPath, etag.fileName());
+        QSignalSpy completed(&session, &DownloadTransferSession::completed);
+        QVERIFY(session.start({}));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
+        QVERIFY(sawRange);
+        QVERIFY(sawIfRange);
+        QFile result(partialPath);
+        QVERIFY(result.open(QIODevice::ReadOnly));
+        QCOMPARE(result.readAll(), QByteArray("hello") + tail);
+    }
+
+    void downloadTransferSessionReportsRedirectForCaller() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                socket->readAll();
+                socket->write("HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+            });
+        });
+        QTemporaryDir temporary;
+        QNetworkAccessManager network;
+        DownloadJob job{"redirect.bin", temporary.filePath("redirect.bin"),
+                         QUrl(QString("http://127.0.0.1:%1/file").arg(server.serverPort())),
+                         -1, 0, false, "直接链接"};
+        DownloadTransferSession session(&network, job, job.destination + ".part", job.destination + ".etag");
+        QSignalSpy completed(&session, &DownloadTransferSession::completed);
+        QVERIFY(session.start("Bearer session-token"));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
+        const auto result = qvariant_cast<DownloadTransferResult>(completed.takeFirst().at(0));
+        QCOMPARE(result.httpStatus, 302);
+        QCOMPARE(session.reply()->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl().path(), QString("/next"));
+    }
+
     void singleConnectionResponseClassification() {
         QCOMPARE(classifyDownloadResponse(0, false, 0, 100, QString()), DownloadResponseAction::Ignore);
         QCOMPARE(classifyDownloadResponse(302, false, 0, 100, QString()), DownloadResponseAction::Ignore);

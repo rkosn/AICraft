@@ -15,6 +15,7 @@
 #include <QNetworkReply>
 #include "download_job.h"
 #include "download_task_controller.h"
+#include "download_transfer_session.h"
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QSpinBox; class QStackedWidget; class QPushButton; class QComboBox;
@@ -30,12 +31,15 @@ class MainWindow : public QMainWindow {
 public:
     MainWindow();
     ~MainWindow() override {
+        shuttingDown_ = true;
         if (historySaveTimer_) historySaveTimer_->stop();
         if (columnWidthSaveTimer_) columnWidthSaveTimer_->stop();
         if (taskUiRefreshTimer_) taskUiRefreshTimer_->stop();
 
         // Prevent queued network/downloader callbacks from touching the UI while it is being destroyed.
         if (network_) disconnect(network_, nullptr, this, nullptr);
+        for (auto *session : singleTransferSessions_)
+            if (session) disconnect(session, nullptr, this, nullptr);
         for (auto *worker : rangeDownloads_.values())
             if (worker) disconnect(worker, nullptr, this, nullptr);
 
@@ -134,6 +138,8 @@ private:
     void restoreTaskHistory();
     void persistTaskHistory() const;
     void startRangeDownload(const DownloadJob &job);
+    void handleSingleTransferCompleted(DownloadTransferSession *session,
+                                       const DownloadTransferResult &result);
     void verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
                             const QStringList &metadataFiles);
     bool writeReplyData(QNetworkReply *reply);
@@ -172,6 +178,8 @@ private:
     QSet<int> selectedRemoteFileIndexes_;
     QSet<int> canceledVerificationRows_;
     QHash<QNetworkReply*, QFile*> activeFiles_;
+    QHash<int, DownloadTransferSession*> singleTransferSessions_;
+    bool shuttingDown_ = false;
     QSet<QNetworkReply*> canceledDownloadReplies_;
     QSet<QNetworkReply*> invalidRangeReplies_;
     QSet<QNetworkReply*> writeFailedReplies_;

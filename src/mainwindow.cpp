@@ -507,7 +507,7 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  taskUiRefreshTimer_->setInterval(250);
  connect(taskUiRefreshTimer_, &QTimer::timeout, this, &MainWindow::flushTaskProgress);
  connect(parse,&QPushButton::clicked,this,&MainWindow::resolve); connect(input_,&QLineEdit::returnPressed,this,&MainWindow::resolve); connect(start,&QPushButton::clicked,this,[this]{const int previousTaskCount=tasks_->rowCount();download();if(tasks_->rowCount()>previousTaskCount)pages_->setCurrentIndex(1);}); connect(search_,&QLineEdit::textChanged,this,&MainWindow::filterFiles); connect(all,&QPushButton::clicked,this,[this]{if(source_=="ModelScope"&&!modelScopeListingComplete_){status_->setText("ModelScope 清单尚未确认完整，无法全选；可手动选择当前已加载的文件。");return;}for(int i=0;i<files_->rowCount();++i)if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(i,0)))check->setChecked(true);}); connect(none,&QPushButton::clicked,this,[this]{selectedRemoteFileIndexes_.clear();for(int i=0;i<files_->rowCount();++i)if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(i,0)))check->setChecked(false);updateSelectionSummary();}); if(auto *header=static_cast<FileSelectionHeader*>(files_->horizontalHeader()))header->toggleRequested=[this,header]{if(source_=="ModelScope"&&!modelScopeListingComplete_){status_->setText("ModelScope 清单尚未确认完整，无法全选；可手动选择当前已加载的文件。");return;}const bool select=header->checkState()!=Qt::Checked;for(int i=0;i<files_->rowCount();++i)if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(i,0)))check->setChecked(select);updateSelectionSummary();}; connect(browse,&QPushButton::clicked,this,[this]{const auto d=QFileDialog::getExistingDirectory(this,"选择保存目录",folder_->text());if(!d.isEmpty()){folder_->setText(d);QSettings settings("AICraft","Downloader");saveDownloadDirectory(settings,d);}}); connect(folder_,&QLineEdit::textChanged,this,[this](const QString &path){QSettings settings("AICraft","Downloader");saveDownloadDirectory(settings,path);}); connect(concurrency_,qOverload<int>(&QSpinBox::valueChanged),this,[](int n){QSettings("AICraft","Downloader").setValue("fileConcurrency",n);});
- connect(cancel,&QPushButton::clicked,this,[this,pause]{taskController_.setGloballyPaused(false);pause->setText("暂停全部下载");while(taskController_.hasPending()){const auto job=taskController_.takeNext();tasks_->item(job.row,3)->setText("已取消");tasks_->item(job.row,2)->setText("—");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text().startsWith("等待自动重试")){tasks_->item(row,2)->setText("—");tasks_->item(row,3)->setText("已取消");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text()=="校验中"){canceledVerificationRows_.insert(row);tasks_->item(row,3)->setText("取消中");}const auto rangeWorkers=rangeDownloads_.values();for(auto *worker:rangeWorkers)worker->cancel();for(auto *reply:activeFiles_.keys()){canceledDownloadReplies_.insert(reply);reply->abort();}status_->setText("已取消下载任务。");persistTaskHistory();}); connect(pause,&QPushButton::clicked,this,[this,pause]{taskController_.toggleGlobalPause();for(auto *worker:rangeDownloads_)worker->setPaused(taskController_.isGloballyPaused());for(auto *reply:activeFiles_.keys()){if(taskController_.isGloballyPaused())reply->setReadBufferSize(1);else{reply->setReadBufferSize(DownloadResourcePolicy::replyBufferBytes);if(activeFiles_.contains(reply))writeReplyData(reply);}}for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state!="下载中"&&state!="已暂停")continue;const bool rowPaused=taskController_.isTaskPaused(row);tasks_->item(row,3)->setText(rowPaused?"已暂停":"下载中");if(rowPaused){tasks_->item(row,6)->setText("—");tasks_->item(row,8)->setText("—");}}pause->setText(taskController_.isGloballyPaused()?"继续全部下载":"暂停全部下载");status_->setText(taskController_.isGloballyPaused()?"所有下载已暂停。":"所有下载已继续。");if(!taskController_.isGloballyPaused())startQueuedDownloads();persistTaskHistory();}); connect(clearFinished,&QPushButton::clicked,this,[this]{bool hasUnsettled=false;for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state=="下载中"||state=="校验中"||state=="取消中"||state=="排队中"||state=="已暂停"||state.startsWith("等待自动重试")){hasUnsettled=true;break;}}if(hasUnsettled){status_->setText("请等待活动任务结束后再清理已完成任务。");return;}int removableCount=0;for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state=="完成"||state=="已取消")++removableCount;}if(!removableCount){status_->setText("没有已完成或已取消的任务。");return;}if(QMessageBox::question(this,"清除已完成任务",QString("将删除 %1 条已完成或已取消记录；失败任务会保留。是否继续？").arg(removableCount),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){status_->setText("已取消清理。");return;}pendingTaskProgress_.clear();if(taskUiRefreshTimer_)taskUiRefreshTimer_->stop();const auto oldJobs=downloadJobs_;QVector<bool> removed(tasks_->rowCount(),false);for(int row=tasks_->rowCount()-1;row>=0;--row){const QString state=tasks_->item(row,3)->text();if(state=="完成"||state=="已取消"){removed[row]=true;tasks_->removeRow(row);}}QHash<int,DownloadJob> remapped;QVector<int> oldToNew(removed.size(),-1);int newRow=0;for(int oldRow=0;oldRow<removed.size();++oldRow){if(removed[oldRow])continue;oldToNew[oldRow]=newRow;if(oldJobs.contains(oldRow)){auto job=oldJobs.value(oldRow);job.row=newRow;remapped.insert(newRow,job);}++newRow;}downloadJobs_=remapped;rangeDisabledRows_=remapRowSet(rangeDisabledRows_,oldToNew);taskController_.remapRows(oldToNew);status_->setText("已清除完成和已取消的任务。");persistTaskHistory();});
+ connect(cancel,&QPushButton::clicked,this,[this,pause]{taskController_.setGloballyPaused(false);pause->setText("暂停全部下载");while(taskController_.hasPending()){const auto job=taskController_.takeNext();tasks_->item(job.row,3)->setText("已取消");tasks_->item(job.row,2)->setText("—");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text().startsWith("等待自动重试")){tasks_->item(row,2)->setText("—");tasks_->item(row,3)->setText("已取消");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text()=="校验中"){canceledVerificationRows_.insert(row);tasks_->item(row,3)->setText("取消中");}const auto rangeWorkers=rangeDownloads_.values();for(auto *worker:rangeWorkers)worker->cancel();for(auto *session:singleTransferSessions_)session->cancel(false);for(auto *reply:activeFiles_.keys()){canceledDownloadReplies_.insert(reply);reply->abort();}status_->setText("已取消下载任务。");persistTaskHistory();}); connect(pause,&QPushButton::clicked,this,[this,pause]{taskController_.toggleGlobalPause();for(auto *worker:rangeDownloads_)worker->setPaused(taskController_.isGloballyPaused());for(auto it=singleTransferSessions_.cbegin();it!=singleTransferSessions_.cend();++it)it.value()->setPaused(taskController_.isTaskPaused(it.key()));for(auto *reply:activeFiles_.keys())if(!singleTransferSessions_.contains(reply->property("taskRow").toInt())){if(taskController_.isGloballyPaused())reply->setReadBufferSize(1);else{reply->setReadBufferSize(DownloadResourcePolicy::replyBufferBytes);if(activeFiles_.contains(reply))writeReplyData(reply);}}for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state!="下载中"&&state!="已暂停")continue;const bool rowPaused=taskController_.isTaskPaused(row);tasks_->item(row,3)->setText(rowPaused?"已暂停":"下载中");if(rowPaused){tasks_->item(row,6)->setText("—");tasks_->item(row,8)->setText("—");}}pause->setText(taskController_.isGloballyPaused()?"继续全部下载":"暂停全部下载");status_->setText(taskController_.isGloballyPaused()?"所有下载已暂停。":"所有下载已继续。");if(!taskController_.isGloballyPaused())startQueuedDownloads();persistTaskHistory();}); connect(clearFinished,&QPushButton::clicked,this,[this]{bool hasUnsettled=false;for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state=="下载中"||state=="校验中"||state=="取消中"||state=="排队中"||state=="已暂停"||state.startsWith("等待自动重试")){hasUnsettled=true;break;}}if(hasUnsettled){status_->setText("请等待活动任务结束后再清理已完成任务。");return;}int removableCount=0;for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state=="完成"||state=="已取消")++removableCount;}if(!removableCount){status_->setText("没有已完成或已取消的任务。");return;}if(QMessageBox::question(this,"清除已完成任务",QString("将删除 %1 条已完成或已取消记录；失败任务会保留。是否继续？").arg(removableCount),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){status_->setText("已取消清理。");return;}pendingTaskProgress_.clear();if(taskUiRefreshTimer_)taskUiRefreshTimer_->stop();const auto oldJobs=downloadJobs_;QVector<bool> removed(tasks_->rowCount(),false);for(int row=tasks_->rowCount()-1;row>=0;--row){const QString state=tasks_->item(row,3)->text();if(state=="完成"||state=="已取消"){removed[row]=true;tasks_->removeRow(row);}}QHash<int,DownloadJob> remapped;QVector<int> oldToNew(removed.size(),-1);int newRow=0;for(int oldRow=0;oldRow<removed.size();++oldRow){if(removed[oldRow])continue;oldToNew[oldRow]=newRow;if(oldJobs.contains(oldRow)){auto job=oldJobs.value(oldRow);job.row=newRow;remapped.insert(newRow,job);}++newRow;}downloadJobs_=remapped;rangeDisabledRows_=remapRowSet(rangeDisabledRows_,oldToNew);taskController_.remapRows(oldToNew);status_->setText("已清除完成和已取消的任务。");persistTaskHistory();});
   theme->setObjectName("themeToggle");for(auto *field:{token_,civitaiKey_,modelScopeToken_,folder_})field->setMinimumHeight(40);endpoint_->setMinimumHeight(40);for(auto *field:{concurrency_,chunkThreads_})field->setMinimumHeight(40);theme->setMinimumHeight(40);QSettings uiSettings(QSettings::IniFormat,QSettings::UserScope,"AICraft","Downloader");darkTheme_=uiSettings.value("darkTheme",false).toBool();theme->setText(darkTheme_?"切换浅色主题":"切换深色主题");applyTheme();restoreTaskHistory();
 }
 void MainWindow::searchComfyPlugins() {
@@ -1413,6 +1413,19 @@ void MainWindow::pauseTask(int row) {
         });
     }
     taskController_.pauseTask(row);
+    if (singleTransferSessions_.contains(row)) {
+        auto *session = singleTransferSessions_.value(row);
+        const qint64 received = session->bytesWritten();
+        session->pauseForResume();
+        tasks_->item(row, 5)->setText(formatTransferProgress(received, downloadJobs_.value(row).size));
+        taskController_.removeQueuedRow(row);
+        tasks_->item(row, 3)->setText("已暂停");
+        tasks_->item(row, 6)->setText("—");
+        tasks_->item(row, 8)->setText("—");
+        status_->setText(QString("已暂停：%1").arg(tasks_->item(row, 0)->text()));
+        persistTaskHistory();
+        return;
+    }
     if (rangeDownloads_.contains(row)) {
         auto *worker = rangeDownloads_.take(row);
         disconnect(worker, nullptr, this, nullptr);
@@ -1694,6 +1707,14 @@ void MainWindow::removeSelectedTasks() {
             worker->shutdown(false);
             taskController_.releaseActiveSlot(row);
         }
+        if (singleTransferSessions_.contains(row)) {
+            auto *session = singleTransferSessions_.take(row);
+            disconnect(session, nullptr, this, nullptr);
+            activeFiles_.remove(session->reply());
+            session->cancel(false);
+            session->deleteLater();
+            taskController_.releaseActiveSlot(row);
+        }
         for (auto it = activeFiles_.begin(); it != activeFiles_.end(); ++it) {
             if (!sameWindowsPath(it.value()->fileName(), partialPath)) continue;
             auto *reply = it.key();
@@ -1851,230 +1872,79 @@ void MainWindow::startQueuedDownloads() {
         }
         QFile::remove(temp + ".chunks.json");
         const QString etagPath = temp + ".etag";
-        auto *file = new QFile(temp, this);
-        if (!file->open(QIODevice::ReadWrite)) {
+        const QByteArray authorization = providerAuthorizationHeader(job.source, job.url,
+            QUrl(endpoint_->currentData().toString()).host(), token_->text(), civitaiKey_->text());
+        if (job.source == "ModelScope" && authorization.isEmpty()) applyModelScopeToken();
+        auto *session = new DownloadTransferSession(network_, job, temp, etagPath, this);
+        if (!session->start(authorization)) {
             tasks_->item(job.row, 3)->setText("失败：无法创建临时文件");
-            appendAppLogEntry(appLogFilePath(), "download", job.source + " | " +
-                              QFileInfo(job.destination).fileName() + " | 失败：无法创建临时文件");
-            file->deleteLater();
-            taskController_.releaseActiveSlot(job.row);
-            persistTaskHistory();
-            continue;
+            session->deleteLater(); taskController_.releaseActiveSlot(job.row); persistTaskHistory(); continue;
         }
-        qint64 offset = file->size();
-        QString savedEtag;
-        QFile etagFile(etagPath);
-        if (offset > 0 && etagFile.open(QIODevice::ReadOnly))
-            savedEtag = QString::fromUtf8(etagFile.readAll()).trimmed();
-        const bool resume = offset > 0 && !savedEtag.isEmpty() && (job.size < 0 || offset < job.size);
-        if (!resume) {
-            file->resize(0);
-            offset = 0;
-            QFile::remove(etagPath);
-        }
-        file->seek(offset);
-
-        const auto timer = QSharedPointer<QElapsedTimer>::create();
-        const auto previousNetworkBytes = QSharedPointer<qint64>::create(0);
-        const auto previousDiskBytes = QSharedPointer<qint64>::create(offset);
-        const auto smoothedNetworkSpeed = QSharedPointer<double>::create(0.0);
-        const auto smoothedDiskSpeed = QSharedPointer<double>::create(0.0);
-        timer->start();
-        QNetworkRequest request(job.url);
-        configureDownloadRequest(request);
-        if (resume) {
-            request.setRawHeader("Range", QByteArray("bytes=") + QByteArray::number(offset) + "-");
-            request.setRawHeader("If-Range", savedEtag.toUtf8());
-        }
-        if (job.source == "Civitai") {
-            request.setHeader(QNetworkRequest::UserAgentHeader, "AICraft/0.1");
-            request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-            request.setRawHeader("Accept", "application/octet-stream");
-        }
-        const QByteArray authorization = providerAuthorizationHeader(
-            job.source, job.url, QUrl(endpoint_->currentData().toString()).host(),
-            token_->text(), civitaiKey_->text());
-        if (!authorization.isEmpty()) {
-            request.setRawHeader("Authorization", authorization);
-            request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        }
-        else if (job.source == "ModelScope") {
-            applyModelScopeToken();
-        }
-
-        auto *reply = network_->get(request);
-        reply->setReadBufferSize(DownloadResourcePolicy::replyBufferBytes);
-        reply->setProperty("diskBytesWritten", offset);
-        activeFiles_.insert(reply, file);
-        if (taskController_.isGloballyPaused() || taskController_.isTaskPaused(job.row)) reply->setReadBufferSize(1);
-        auto responseOffset = QSharedPointer<qint64>::create(offset);
-        auto rangeValidated = QSharedPointer<bool>::create(!resume);
-        auto discardBody = QSharedPointer<bool>::create(false);
-        connect(reply, &QNetworkReply::metaDataChanged, this,
-                [this, reply, file, etagPath, job, resume, savedEtag, responseOffset, rangeValidated,
-                 discardBody, previousDiskBytes] {
-            const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            const QString contentRange = QString::fromLatin1(reply->rawHeader("Content-Range"));
-            const DownloadResponseAction action = classifyDownloadResponse(
-                code, resume, *responseOffset, job.size, contentRange);
-            if (action == DownloadResponseAction::Ignore) return;
-            if (action == DownloadResponseAction::Discard) {
-                *discardBody = true;
-                *rangeValidated = true;
-                file->resize(0);
-                file->seek(0);
-                QFile::remove(etagPath);
-                return;
-            }
-            if (action == DownloadResponseAction::RestartFromBeginning) {
-                file->resize(0);
-                file->seek(0);
-                *responseOffset = 0;
-                *previousDiskBytes = 0;
-                reply->setProperty("diskBytesWritten", 0);
-                *rangeValidated = true;
-                QFile::remove(etagPath);
-            } else if (action == DownloadResponseAction::InvalidRange) {
-                    *discardBody = true;
-                    invalidRangeReplies_.insert(reply);
-                    reply->abort();
-                    return;
-            } else if (action == DownloadResponseAction::Accept && code == 206) {
-                *rangeValidated = true;
-                file->seek(*responseOffset);
-            } else if (action == DownloadResponseAction::Accept) {
-                *rangeValidated = true;
-            }
-            const QByteArray etag = reply->rawHeader("ETag");
-            if (!etag.isEmpty()) {
-                QFile metadata(etagPath);
-                if (metadata.open(QIODevice::WriteOnly | QIODevice::Truncate)) metadata.write(etag);
-            }
-        });
-        connect(reply, &QNetworkReply::readyRead, this,
-                [this, reply, file, rangeValidated, discardBody, row = job.row] {
-            if (taskController_.isTaskPaused(row) || !*rangeValidated || *discardBody ||
-                canceledDownloadReplies_.contains(reply)) return;
-            writeReplyData(reply);
-        });
-        connect(reply, &QNetworkReply::downloadProgress, this,
-                [this, reply, row = job.row, timer, expected = job.size, responseOffset,
-                 previousNetworkBytes, previousDiskBytes, smoothedNetworkSpeed, smoothedDiskSpeed]
-                (qint64 received, qint64 total) {
-            const qint64 downloaded = *responseOffset + received;
-            const qint64 elapsed = timer->restart();
-            const qint64 diskBytes = reply->property("diskBytesWritten").toLongLong();
-            const qint64 networkDelta = qMax<qint64>(0, received - *previousNetworkBytes);
-            const qint64 diskDelta = qMax<qint64>(0, diskBytes - *previousDiskBytes);
-            const double networkSample = elapsed > 0 ? double(networkDelta) * 1000.0 / double(elapsed) : 0.0;
-            const double diskSample = elapsed > 0 ? double(diskDelta) * 1000.0 / double(elapsed) : 0.0;
-            *smoothedNetworkSpeed = DownloadResourcePolicy::smoothDownloadSpeed(*smoothedNetworkSpeed, networkSample);
-            *smoothedDiskSpeed = DownloadResourcePolicy::smoothDownloadSpeed(*smoothedDiskSpeed, diskSample);
-            *previousNetworkBytes = received;
-            *previousDiskBytes = diskBytes;
-            const qint64 totalBytes = total > 0 ? total + *responseOffset : expected;
-            queueTaskProgress(row, diskBytes, totalBytes, *smoothedNetworkSpeed, *smoothedDiskSpeed);
-        });
-        connect(reply, &QNetworkReply::finished, this,
-                [this, reply, file, job, temp, etagPath, timer, rangeValidated, discardBody, responseOffset] {
-            const bool canceled = canceledDownloadReplies_.remove(reply) > 0;
-            const bool invalidRange = invalidRangeReplies_.remove(reply) > 0;
-            const int responseStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (!canceled && !invalidRange && responseStatus >= 300 && responseStatus < 400 &&
-                reply->request().attribute(QNetworkRequest::RedirectPolicyAttribute).toInt() == int(QNetworkRequest::ManualRedirectPolicy)) {
-                const QUrl location = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
-                const QUrl target = reply->url().resolved(location);
-                DownloadJob redirected = job;
-                const auto redirectDecision = advanceSafeDownloadRedirect(
-                    redirected.url, redirected.redirectCount, responseStatus, target);
-                const bool rewindSucceeded = file->resize(*responseOffset) && file->flush();
-                file->close();
-                activeFiles_.remove(reply);
-                file->deleteLater();
-                reply->deleteLater();
-                if (!rewindSucceeded || location.isEmpty() ||
-                    redirectDecision != DownloadRedirectDecision::Follow) {
-                    QFile::remove(temp);
-                    QFile::remove(etagPath);
-                    tasks_->item(job.row, 3)->setText(rewindSucceeded
-                        ? "失败：下载重定向地址不安全、无效或超过 5 次。"
-                        : "失败：无法回退重定向响应数据，临时文件已丢弃。");
-                    appendAppLogEntry(appLogFilePath(), "download", job.source + " | " + QFileInfo(job.destination).fileName() + " | 重定向失败");
-                    taskController_.releaseActiveSlot(job.row);
-                    persistTaskHistory();
-                    startQueuedDownloads();
-                    return;
-                }
-                taskController_.prepend(redirected);
-                tasks_->item(job.row, 3)->setText("正在跟随安全重定向…");
-                taskController_.releaseActiveSlot(job.row);
-                persistTaskHistory();
-                startQueuedDownloads();
-                return;
-            }
-            tasks_->item(job.row, 6)->setText("—");
-        
-            tasks_->item(job.row, 8)->setText("—");
-            if (!canceled && *rangeValidated && !*discardBody) writeReplyData(reply);
-            bool writeFailed = writeFailedReplies_.remove(reply) > 0;
-            if (!file->flush()) writeFailed = true;
-            const qint64 size = file->size();
-            file->close();
-            const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
-            const bool isWebPage = contentType.contains("text/html") || contentType.contains("application/json");
-            if (canceled) {
-                QFile::remove(temp); QFile::remove(etagPath);
-                tasks_->item(job.row, 2)->setText("—");
-                tasks_->item(job.row, 3)->setText("已取消");
-            } else if (invalidRange) {
-                QFile::remove(temp); QFile::remove(etagPath);
-                tasks_->item(job.row, 3)->setText("失败：服务器返回的 Content-Range 与请求区间不匹配，临时文件已丢弃。");
-            } else if (writeFailed) {
-                QFile::remove(temp); QFile::remove(etagPath);
-                tasks_->item(job.row, 3)->setText("失败：写入下载文件失败，请检查磁盘空间和目录权限。");
-            } else if (reply->error() != QNetworkReply::NoError) {
-                const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                const int retryDelay = taskController_.retryDelay(job.row, reply->error(), httpStatus);
-                if (retryDelay > 0) {
-                    const int attempt = taskController_.retryCount(job.row);
-                    tasks_->item(job.row, 3)->setText(QString("等待自动重试（%1/3）").arg(attempt));
-                    QTimer::singleShot(retryDelay, this, [this, job] {
-                        if (job.row < 0 || job.row >= tasks_->rowCount() || tasks_->item(job.row, 3)->text() == "已取消") return;
-                        taskController_.enqueue(job); persistTaskHistory(); startQueuedDownloads();
-                    });
-                } else {
-                    QFile::remove(temp); QFile::remove(etagPath);
-                    const QString networkFailure = networkFailureMessage("下载失败", reply->url(),
-                                                                           httpStatus, reply->errorString());
-                    const QString failure = job.source == "Civitai" && isCivitaiAuthenticationFailure(reply->error(), httpStatus)
-                        ? "失败：Civitai 要求认证，请填写有效 API Key 并确认账号有权访问此模型。"
-                        : job.source == "ModelScope"
-                            ? "失败：" + modelScopeDownloadFailureMessage(httpStatus, networkFailure)
-                            : networkFailure;
-                    const int retried = taskController_.clearRetryCount(job.row);
-                    tasks_->item(job.row, 3)->setText(retried ? QString("失败（已自动重试 %1 次）：%2").arg(retried).arg(failure) : failure);
-                }
-            } else if (isWebPage) {
-                QFile::remove(temp); QFile::remove(etagPath);
-                const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                const QString hint = job.source == "Civitai" ? "请检查 Civitai API Key、模型访问权限及镜像下载状态。" : "请检查下载链接和服务器响应。";
-                tasks_->item(job.row, 3)->setText(QString("失败：服务器返回网页或 API 数据（HTTP %1，%2），不是模型文件；%3").arg(httpStatus).arg(contentType).arg(hint));
-            } else if (job.size >= 0 && size != job.size) {
-                QFile::remove(temp); QFile::remove(etagPath);
-                tasks_->item(job.row, 3)->setText("失败：文件大小校验不匹配");
-            } else {
-                verifyAndPlaceFile(job, temp, {etagPath});
-            }
-            appendAppLogEntry(appLogFilePath(), "download", job.source + " | " + QFileInfo(job.destination).fileName() + " | " + tasks_->item(job.row, 3)->text());
-            activeFiles_.remove(reply);
-            file->deleteLater();
-            reply->deleteLater();
-            taskController_.releaseActiveSlot(job.row);
-            persistTaskHistory();
-            startQueuedDownloads();
-        });
+        singleTransferSessions_.insert(job.row, session);
+        session->reply()->setProperty("taskRow", job.row);
+        activeFiles_.insert(session->reply(), session->file());
+        session->setPaused(taskController_.isTaskPaused(job.row));
+        connect(session, &DownloadTransferSession::progress, this,
+            [this](int row, qint64 received, qint64 total, double net, double disk) { queueTaskProgress(row, received, total, net, disk); });
+        connect(session, &DownloadTransferSession::completed, this,
+            [this, session](const DownloadTransferResult &result) { handleSingleTransferCompleted(session, result); });
     }
 }
+void MainWindow::handleSingleTransferCompleted(DownloadTransferSession *session,
+                                               const DownloadTransferResult &result) {
+    if (shuttingDown_) return;
+    const DownloadJob &job = result.job;
+    const QString temp = result.temporaryPath;
+    const QString etagPath = result.etagPath;
+    QNetworkReply *reply = session->reply();
+    if (result.httpStatus >= 300 && result.httpStatus < 400 &&
+        result.redirectPolicy == int(QNetworkRequest::ManualRedirectPolicy) && !result.canceled) {
+        DownloadJob redirected = job;
+        const auto decision = advanceSafeDownloadRedirect(redirected.url, redirected.redirectCount,
+            result.httpStatus, result.replyUrl.resolved(result.redirectTarget));
+        QFile partial(temp);
+        const bool rewound = partial.open(QIODevice::ReadWrite) && partial.resize(result.responseOffset) && partial.flush();
+        partial.close();
+        if (rewound && !result.redirectTarget.isEmpty() && decision == DownloadRedirectDecision::Follow) {
+            taskController_.prepend(redirected);
+            tasks_->item(job.row, 3)->setText("正在跟随安全重定向…");
+        } else {
+            QFile::remove(temp); QFile::remove(etagPath);
+            tasks_->item(job.row, 3)->setText("失败：下载重定向地址不安全、无效或超过 5 次。");
+        }
+    } else if (result.paused) {
+        tasks_->item(job.row, 5)->setText(formatTransferProgress(QFileInfo(temp).size(), job.size));
+        tasks_->item(job.row, 3)->setText("已暂停");
+    } else if (result.invalidRange || result.writeFailed) {
+        QFile::remove(temp); QFile::remove(etagPath);
+        tasks_->item(job.row, 3)->setText(result.invalidRange ? "失败：服务器返回的 Content-Range 与请求区间不匹配，临时文件已丢弃。"
+                                                              : "失败：写入下载文件失败，请检查磁盘空间和目录权限。");
+    } else if (result.canceled) {
+        tasks_->item(job.row, 2)->setText("—"); tasks_->item(job.row, 3)->setText("已取消");
+    } else if (result.networkError != QNetworkReply::NoError) {
+        const int delay = taskController_.retryDelay(job.row, result.networkError, result.httpStatus);
+        if (delay > 0) {
+            const int attempt = taskController_.retryCount(job.row);
+            tasks_->item(job.row, 3)->setText(QString("等待自动重试（%1/3）").arg(attempt));
+            QTimer::singleShot(delay, this, [this, job] {
+                if (job.row < 0 || job.row >= tasks_->rowCount() || tasks_->item(job.row, 3)->text() == "已取消") return;
+                taskController_.enqueue(job); persistTaskHistory(); startQueuedDownloads();
+            });
+        } else {
+            QFile::remove(temp); QFile::remove(etagPath);
+            tasks_->item(job.row, 3)->setText(networkFailureMessage("下载失败", result.replyUrl, result.httpStatus, result.errorString));
+        }
+    } else if (result.contentType.contains("text/html") || result.contentType.contains("application/json")) {
+        QFile::remove(temp); QFile::remove(etagPath); tasks_->item(job.row, 3)->setText("失败：服务器返回网页或 API 数据，不是模型文件");
+    } else if (job.size >= 0 && QFileInfo(temp).size() != job.size) {
+        QFile::remove(temp); QFile::remove(etagPath); tasks_->item(job.row, 3)->setText("失败：文件大小校验不匹配");
+    } else verifyAndPlaceFile(job, temp, {etagPath});
+    tasks_->item(job.row, 6)->setText("—"); tasks_->item(job.row, 8)->setText("—");
+    activeFiles_.remove(reply); singleTransferSessions_.remove(job.row);
+    reply->deleteLater(); session->deleteLater(); taskController_.releaseActiveSlot(job.row);
+    persistTaskHistory(); startQueuedDownloads();
+}
+
 bool MainWindow::writeReplyData(QNetworkReply *reply) {
     if (!activeFiles_.contains(reply)) return false;
     const QByteArray bytes = reply->readAll();
