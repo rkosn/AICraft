@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QHash>
 #include <QSet>
+#include <QStandardPaths>
 #include <QVector>
 #include <algorithm>
 
@@ -31,6 +32,17 @@ inline QHash<int, int> remapRowCounts(const QHash<int, int> &values,
 
 inline void saveDownloadDirectory(QSettings &settings, const QString &directory) {
     settings.setValue(QStringLiteral("downloadDirectory"), directory.trimmed());
+}
+
+inline QString defaultDownloadDirectory() {
+    const QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    return downloads.isEmpty() ? QDir::home().filePath(QStringLiteral("Downloads"))
+                               : QDir::cleanPath(downloads);
+}
+
+inline QString effectiveDownloadDirectory(const QString &configuredDirectory) {
+    const QString configured = configuredDirectory.trimmed();
+    return configured.isEmpty() ? defaultDownloadDirectory() : configured;
 }
 
 inline bool hasEnoughAvailableSpace(qint64 availableBytes, qint64 requiredBytes) {
