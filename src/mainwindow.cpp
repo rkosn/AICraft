@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "comfy_dependency_installer.h"
 #include "model_link.h"
 #include "modelscope_tree.h"
 #include "civitai.h"
@@ -443,6 +444,9 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  pluginInstallProgress_=new QProgressBar(pluginProgressRow); pluginInstallProgress_->setObjectName("comfyPluginInstallProgress"); pluginInstallProgress_->setRange(0,100); pluginInstallProgress_->setValue(0); pluginInstallProgress_->setFormat("%p%  正在安装插件"); pluginInstallProgress_->setTextVisible(true); pluginInstallProgress_->hide(); pluginProgressLayout->addWidget(pluginInstallProgress_,1);
  cancelPluginDependenciesButton_=new QPushButton("取消依赖安装",pluginProgressRow); cancelPluginDependenciesButton_->setObjectName("cancelComfyDependencyInstall"); cancelPluginDependenciesButton_->hide(); pluginProgressLayout->addWidget(cancelPluginDependenciesButton_); connect(cancelPluginDependenciesButton_,&QPushButton::clicked,this,&MainWindow::cancelComfyPluginDependencies); cpl->addWidget(pluginProgressRow);
  pluginDependencyOutput_=new QPlainTextEdit(pluginPage); pluginDependencyOutput_->setObjectName("comfyDependencyOutput"); pluginDependencyOutput_->setReadOnly(true); pluginDependencyOutput_->setPlaceholderText("pip 安装输出会显示在这里"); pluginDependencyOutput_->setMaximumBlockCount(120); pluginDependencyOutput_->setMaximumHeight(140); pluginDependencyOutput_->hide(); cpl->addWidget(pluginDependencyOutput_);
+ dependencyInstaller_=new ComfyDependencyInstaller(this);
+ connect(dependencyInstaller_,&ComfyDependencyInstaller::outputAvailable,this,&MainWindow::showComfyDependencyOutput);
+ connect(dependencyInstaller_,&ComfyDependencyInstaller::processFinished,this,&MainWindow::finishComfyDependencyUi);
  comfyPluginViews_=new QStackedWidget(pluginPage); comfyPluginViews_->setObjectName("comfyPluginViews"); cpl->addWidget(comfyPluginViews_,1);
  auto *searchView=new QWidget; auto *searchLayout=new QVBoxLayout(searchView); searchLayout->setContentsMargins(0,0,0,0); searchLayout->setSpacing(10);
  auto *searchRow=new QHBoxLayout; pluginSearch_=new QLineEdit; pluginSearch_->setObjectName("comfyPluginSearch"); pluginSearch_->setPlaceholderText("搜索关键词，或粘贴 GitHub / GitLab 仓库地址或 git clone 命令"); auto *searchPlugins=new QPushButton("搜索 / 安装"); searchPlugins->setObjectName("searchComfyPlugins"); searchRow->addWidget(pluginSearch_,1); searchRow->addWidget(searchPlugins); searchLayout->addLayout(searchRow);
@@ -718,7 +722,7 @@ void MainWindow::refreshComfyPlugins() {
         const QStringList requirementFiles=QDir(path).entryList({"requirements.txt","requirements*.txt"},QDir::Files,QDir::Name);
         open->setFixedSize(90,36); update->setFixedSize(58,36); dependencies->setFixedSize(58,36); remove->setFixedSize(58,36); update->setEnabled(QFileInfo(QDir(path).filePath(".git")).exists()&&!updatingComfyPlugins_.contains(name));
         dependencies->setStyleSheet("QPushButton:disabled{color:#849197;background:#e5e9eb;border-color:#d1d8db;}");
-        dependencies->setEnabled(!requirementFiles.isEmpty()&&!installingComfyDependencies_.contains(name)); dependencies->setToolTip(requirementFiles.isEmpty()?"该插件没有 requirements.txt 或 requirements*.txt":"使用设置中指定的 ComfyUI Python 安装插件依赖");
+        dependencies->setEnabled(!requirementFiles.isEmpty()&&!dependencyInstaller_->isRunning(name)); dependencies->setToolTip(requirementFiles.isEmpty()?"该插件没有 requirements.txt 或 requirements*.txt":"使用设置中指定的 ComfyUI Python 安装插件依赖");
         layout->addWidget(open); layout->addWidget(update); layout->addWidget(dependencies); layout->addWidget(remove);
         connect(open,&QPushButton::clicked,this,[path]{QDesktopServices::openUrl(QUrl::fromLocalFile(path));});
         connect(update,&QPushButton::clicked,this,[this,name]{updateComfyPlugin(name);});
@@ -731,120 +735,68 @@ void MainWindow::refreshComfyPlugins() {
 }
 
 void MainWindow::installComfyPluginDependencies(const QString &name) {
-    if(name.isEmpty()||safeLeafName(name)!=name||installingComfyDependencies_.contains(name))return;
+    if(name.isEmpty()||safeLeafName(name)!=name||dependencyInstaller_->isRunning(name))return;
     const QString pluginPath=QDir(QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes")).filePath(name);
     const QStringList requirementFiles=QDir(pluginPath).entryList({"requirements.txt","requirements*.txt"},QDir::Files,QDir::Name);
     const QString python=comfyPython_->text().trimmed();
     if(requirementFiles.isEmpty()){status_->setText("该插件没有 requirements.txt 或 requirements*.txt，无需安装依赖。");if(openInstallDialogAfterDependencies_.remove(name))showInstalledPluginDialog(name,pluginPath);return;}
     if(python.isEmpty()||!QFileInfo(python).isFile()){openInstallDialogAfterDependencies_.remove(name);promptForComfyPythonPath();return;}
-    installingComfyDependencies_.insert(name);
-    status_->setText("正在为插件安装 Python 依赖："+name+"…");
-    pluginInstallProgress_->setRange(0,0); pluginInstallProgress_->setFormat("正在安装依赖："+name); pluginInstallProgress_->show();
-    pluginDependencyOutput_->clear(); pluginDependencyOutput_->show();
-    cancelPluginDependenciesButton_->setText("取消依赖安装"); cancelPluginDependenciesButton_->setEnabled(true); cancelPluginDependenciesButton_->show();
-    refreshComfyPlugins();
     QStringList pipArguments{"-m","pip","--disable-pip-version-check","--no-input","install"};
     for(const QString &file:requirementFiles)pipArguments<<"-r"<<QDir(pluginPath).filePath(file);
-    auto *process=new QProcess(this);
-    process->setProgram(python);
-    process->setArguments(pipArguments);
-    process->setWorkingDirectory(pluginPath);
-    process->setProcessChannelMode(QProcess::SeparateChannels);
-    comfyDependencyProcesses_.insert(name,process);
-
-    const auto capturedOutput=QSharedPointer<QString>::create();
-    auto displayOutput=[this,process,name,capturedOutput](bool standardError) {
-        const QByteArray bytes=standardError?process->readAllStandardError():process->readAllStandardOutput();
-        if(bytes.isEmpty())return;
-        QString text=QString::fromLocal8Bit(bytes);
-        text.remove(QRegularExpression("\\x1b\\[[0-?]*[ -/]*[@-~]"));
-        *capturedOutput+=text;
-        if(capturedOutput->size()>16384)capturedOutput->remove(0,capturedOutput->size()-16384);
-        text.replace('\r','\n');
-        const QStringList lines=text.split(QRegularExpression("[\\r\\n]+"),Qt::SkipEmptyParts);
-        for(const QString &line:lines)pluginDependencyOutput_->appendPlainText(line.left(512));
-        if(!lines.isEmpty())status_->setText(QString("依赖安装（%1）：%2").arg(name,lines.last().trimmed().left(140)));
-    };
-    connect(process,&QProcess::readyReadStandardOutput,this,[displayOutput]{displayOutput(false);});
-    connect(process,&QProcess::readyReadStandardError,this,[displayOutput]{displayOutput(true);});
-
-    const auto finishProcess=[this,process,name,pluginPath,capturedOutput,displayOutput](int code,QProcess::ExitStatus exitStatus,bool failedToStart=false) {
-        if(process->property("completionHandled").toBool())return;
-        process->setProperty("completionHandled",true);
-        displayOutput(false);
-        displayOutput(true);
-        const bool canceled=process->property("cancelRequested").toBool();
-        const bool success=!failedToStart&&!canceled&&exitStatus==QProcess::NormalExit&&code==0;
-        installingComfyDependencies_.remove(name);
-        if(comfyDependencyProcesses_.value(name)==process)comfyDependencyProcesses_.remove(name);
-        const QString output=capturedOutput->trimmed();
-        if(failedToStart)
-            status_->setText("无法启动指定的 ComfyUI Python，请确认路径有效且该环境可以运行。 ");
-        else if(canceled)
-            status_->setText("已取消插件依赖安装："+name);
-        else if(success)
-            status_->setText("插件依赖安装完成："+name);
-        else
-            status_->setText("插件依赖安装失败："+name+"。"+classifyComfyDependencyFailure(output));
-
-        if(comfyDependencyProcesses_.isEmpty()) {
-            pluginInstallProgress_->setRange(0,100);
-            pluginInstallProgress_->setValue(success?100:0);
-            pluginInstallProgress_->setFormat(canceled?"依赖安装已取消":success?"依赖安装完成":"依赖安装失败");
-            cancelPluginDependenciesButton_->hide();
-            cancelPluginDependenciesButton_->setEnabled(true);
-        } else {
-            pluginInstallProgress_->setRange(0,0);
-            pluginInstallProgress_->setFormat(QString("仍有 %1 项依赖安装运行中").arg(comfyDependencyProcesses_.size()));
-            cancelPluginDependenciesButton_->setText("取消全部依赖安装");
-            cancelPluginDependenciesButton_->setEnabled(true);
-        }
-        const bool openAfter=openInstallDialogAfterDependencies_.remove(name);
-        process->deleteLater();
-        refreshComfyPlugins();
-        if(openAfter&&success)showInstalledPluginDialog(name,pluginPath);
-    };
-    connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,
-            [finishProcess](int code,QProcess::ExitStatus status){finishProcess(code,status);});
-    connect(process,&QProcess::errorOccurred,this,[finishProcess](QProcess::ProcessError error){
-        if(error==QProcess::FailedToStart)finishProcess(-1,QProcess::CrashExit,true);
-    });
-    process->start();
+    pluginDependencyOutput_->clear(); pluginDependencyOutput_->show();
+    pluginInstallProgress_->setRange(0,0); pluginInstallProgress_->setFormat("正在安装依赖："+name); pluginInstallProgress_->show();
+    cancelPluginDependenciesButton_->setText("取消依赖安装"); cancelPluginDependenciesButton_->setEnabled(true); cancelPluginDependenciesButton_->show();
+    status_->setText("正在为插件安装 Python 依赖："+name+"…");
+    if(!dependencyInstaller_->start(name,python,pipArguments,pluginPath)) {
+        status_->setText("该插件的依赖安装任务已在运行。 ");
+        return;
+    }
+    refreshComfyPlugins();
 }
 
 void MainWindow::cancelComfyPluginDependencies() {
-    QStringList stopping;
-    for(auto it=comfyDependencyProcesses_.cbegin();it!=comfyDependencyProcesses_.cend();++it) {
-        QProcess *process=it.value();
-        if(!process||process->state()==QProcess::NotRunning)continue;
-        process->setProperty("cancelRequested",true);
-        process->terminate();
-        stopping.append(it.key());
-        QTimer::singleShot(1500,process,[process]{
-            if(process->state()!=QProcess::NotRunning)process->kill();
-        });
-    }
-    if(stopping.isEmpty())return;
+    if(!dependencyInstaller_||dependencyInstaller_->activeCount()==0)return;
+    dependencyInstaller_->cancelAll();
     cancelPluginDependenciesButton_->setEnabled(false);
     pluginInstallProgress_->setFormat("正在取消依赖安装…");
-    status_->setText("正在取消插件依赖安装："+stopping.join("、"));
+    status_->setText("正在取消插件依赖安装…");
 }
 
-QString MainWindow::classifyComfyDependencyFailure(const QString &output) {
-    const QString lower=output.toLower();
-    if(lower.contains("no module named pip")||lower.contains("no module named 'pip'")||lower.contains("no module named \"pip\""))
-        return "此 Python 环境未安装 pip，请先修复 pip 后重试。";
-    if(lower.contains("no matching distribution found")||lower.contains("could not find a version that satisfies")||lower.contains("requires-python"))
-        return "依赖版本与当前 Python 不兼容，或包源没有可用版本；请查看上方 pip 输出。";
-    if(lower.contains("proxyerror")||lower.contains("name resolution")||lower.contains("temporary failure in name resolution")||
-       lower.contains("readtimeout")||lower.contains("connecttimeout")||lower.contains("connectionerror")||
-       lower.contains("sslerror")||lower.contains("connection reset")||lower.contains("network is unreachable"))
-        return "无法连接 Python 包源，请检查网络、代理或包源地址。";
-    if(lower.contains("winerror 5")||lower.contains("permissionerror")||lower.contains("access is denied")||lower.contains("permission denied"))
-        return "当前权限不足，无法写入 ComfyUI Python 环境。";
-    if(lower.contains("failed building wheel")||lower.contains("subprocess-exited-with-error")||lower.contains("microsoft visual c++"))
-        return "依赖需要本地构建但构建失败，请查看上方 pip 输出中的缺失组件。";
-    return "请查看上方 pip 输出和指定 Python 环境。";
+void MainWindow::showComfyDependencyOutput(const QString &name,const QString &text) {
+    QString visibleText=text;
+    visibleText.replace('\r','\n');
+    const QStringList lines=visibleText.split(QRegularExpression("[\\r\\n]+"),Qt::SkipEmptyParts);
+    for(const QString &line:lines)pluginDependencyOutput_->appendPlainText(line.left(512));
+    if(!lines.isEmpty())status_->setText(QString("依赖安装（%1）：%2").arg(name,lines.last().trimmed().left(140)));
+}
+
+void MainWindow::finishComfyDependencyUi(const QString &name,bool success,bool canceled,
+                                         bool failedToStart,const QString &failureSummary) {
+    const QString pluginPath=QDir(QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes")).filePath(name);
+    if(failedToStart)
+        status_->setText("无法启动指定的 ComfyUI Python，请确认路径有效且该环境可以运行。 ");
+    else if(canceled)
+        status_->setText("已取消插件依赖安装："+name);
+    else if(success)
+        status_->setText("插件依赖安装完成："+name);
+    else
+        status_->setText("插件依赖安装失败："+name+"。"+failureSummary);
+
+    if(dependencyInstaller_->activeCount()==0) {
+        pluginInstallProgress_->setRange(0,100);
+        pluginInstallProgress_->setValue(success?100:0);
+        pluginInstallProgress_->setFormat(canceled?"依赖安装已取消":success?"依赖安装完成":"依赖安装失败");
+        cancelPluginDependenciesButton_->hide();
+        cancelPluginDependenciesButton_->setEnabled(true);
+    } else {
+        pluginInstallProgress_->setRange(0,0);
+        pluginInstallProgress_->setFormat(QString("仍有 %1 项依赖安装运行中").arg(dependencyInstaller_->activeCount()));
+        cancelPluginDependenciesButton_->setText("取消全部依赖安装");
+        cancelPluginDependenciesButton_->setEnabled(true);
+    }
+    const bool openAfter=openInstallDialogAfterDependencies_.remove(name);
+    refreshComfyPlugins();
+    if(openAfter&&success)showInstalledPluginDialog(name,pluginPath);
 }
 
 void MainWindow::showInstalledPluginDialog(const QString &name,const QString &path) {

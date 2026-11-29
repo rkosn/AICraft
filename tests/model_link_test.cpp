@@ -13,6 +13,7 @@
 #include "../src/file_integrity.h"
 #include "../src/file_io.h"
 #include "../src/sparse_file.h"
+#include "../src/comfy_dependency_installer.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -33,7 +34,6 @@
 #include <QTabBar>
 #include <QProgressBar>
 #include <QPlainTextEdit>
-#include <QProcess>
 #include <QStandardPaths>
 #include <QStyledItemDelegate>
 #include <QNetworkAccessManager>
@@ -4481,35 +4481,37 @@ private slots:
         QVERIFY(window.status_->text().contains("请输入插件名称或关键词"));
     }
     void comfyDependencyFailureMessagesIdentifyCommonCauses() {
-        QVERIFY(MainWindow::classifyComfyDependencyFailure("ModuleNotFoundError: No module named pip").contains("未安装 pip"));
-        QVERIFY(MainWindow::classifyComfyDependencyFailure("ERROR: No matching distribution found for sample").contains("Python 不兼容"));
-        QVERIFY(MainWindow::classifyComfyDependencyFailure("HTTPSConnectionPool: ReadTimeout").contains("检查网络、代理"));
-        QVERIFY(MainWindow::classifyComfyDependencyFailure("PermissionError: [WinError 5]").contains("权限不足"));
-        QVERIFY(MainWindow::classifyComfyDependencyFailure("Failed building wheel for sample").contains("本地构建"));
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("ModuleNotFoundError: No module named pip").contains("未安装 pip"));
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("ERROR: No matching distribution found for sample").contains("Python 不兼容"));
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("HTTPSConnectionPool: ReadTimeout").contains("检查网络、代理"));
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("PermissionError: [WinError 5]").contains("权限不足"));
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("Failed building wheel for sample").contains("本地构建"));
     }
     void comfyDependencyInstallCanBeCanceled() {
+        ComfyDependencyInstaller installer;
 #ifdef Q_OS_WIN
-        MainWindow window;
-        const QString ping=QStandardPaths::findExecutable("ping.exe");
-        QVERIFY(!ping.isEmpty());
-        auto *process=new QProcess(&window);
-        process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *arguments){arguments->flags|=CREATE_NO_WINDOW;});
-        process->start(ping,{"-n","30","127.0.0.1"});
-        QTRY_VERIFY_WITH_TIMEOUT(process->state()!=QProcess::NotRunning,3000);
-        window.comfyDependencyProcesses_.insert("test-plugin",process);
-        window.installingComfyDependencies_.insert("test-plugin");
-        auto *cancel=window.findChild<QPushButton*>("cancelComfyDependencyInstall");
-        QVERIFY(cancel);
-        cancel->show();
-        cancel->setEnabled(true);
-        cancel->click();
-        QVERIFY(process->property("cancelRequested").toBool());
-        QTRY_COMPARE_WITH_TIMEOUT(process->state(),QProcess::NotRunning,5000);
-        window.comfyDependencyProcesses_.remove("test-plugin");
-        window.installingComfyDependencies_.remove("test-plugin");
+        const QString program=QStandardPaths::findExecutable("ping.exe");
+        const QStringList arguments{"-n","30","127.0.0.1"};
 #else
-        QSKIP("依赖安装取消的外部进程测试仅在 Windows 上运行。");
+        const QString program=QStandardPaths::findExecutable("sleep");
+        const QStringList arguments{"30"};
 #endif
+        QVERIFY(!program.isEmpty());
+        QSignalSpy output(&installer,&ComfyDependencyInstaller::outputAvailable);
+        QSignalSpy finished(&installer,&ComfyDependencyInstaller::processFinished);
+        QVERIFY(installer.start("test-plugin",program,arguments,QDir::tempPath()));
+        QTRY_VERIFY_WITH_TIMEOUT(installer.isRunning("test-plugin"),3000);
+#ifdef Q_OS_WIN
+        QTRY_VERIFY_WITH_TIMEOUT(!output.isEmpty(),3000);
+#endif
+        installer.cancelAll();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(),1,5000);
+        const auto result=finished.takeFirst();
+        QCOMPARE(result[0].toString(),QString("test-plugin"));
+        QVERIFY(!result[1].toBool());
+        QVERIFY(result[2].toBool());
+        QVERIFY(!result[3].toBool());
+        QCOMPARE(installer.activeCount(),0);
     }
     void installedComfyPluginsLoadWhenTabOpensAndUseReadableRows() {
         QTemporaryDir temporary;
@@ -4618,7 +4620,16 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(installed->horizontalHeader(), "sectionClicked", Qt::DirectConnection, Q_ARG(int, 1)));
         QCOMPARE(installed->horizontalHeader()->sortIndicatorOrder(), Qt::DescendingOrder);
         QCOMPARE(installed->item(0, 0)->text(), QString("beta"));
-        window.installingComfyDependencies_.insert("example");
+#ifdef Q_OS_WIN
+        const QString ping=QStandardPaths::findExecutable("ping.exe");
+        QVERIFY(!ping.isEmpty());
+        QVERIFY(window.dependencyInstaller_->start("example",ping,{"-n","30","127.0.0.1"},temporary.path()));
+#else
+        const QString sleep=QStandardPaths::findExecutable("sleep");
+        QVERIFY(!sleep.isEmpty());
+        QVERIFY(window.dependencyInstaller_->start("example",sleep,{"30"},temporary.path()));
+#endif
+        QTRY_VERIFY_WITH_TIMEOUT(window.dependencyInstaller_->isRunning("example"),3000);
         auto *globalProgress=window.findChild<QProgressBar*>("comfyPluginInstallProgress");
         QVERIFY(globalProgress);
         globalProgress->setRange(0,0);
@@ -4635,6 +4646,8 @@ private slots:
         QVERIFY(!globalProgress->isHidden());
         QCOMPARE(globalProgress->minimum(),0);
         QCOMPARE(globalProgress->maximum(),0);
+        window.dependencyInstaller_->cancelAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.dependencyInstaller_->isRunning("example"),5000);
     }
     void comfyPluginInstallRejectsUnsupportedOrUnsafeRepositoryUrls() {
         MainWindow window;

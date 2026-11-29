@@ -20,7 +20,7 @@ class QTimer;
 class QTabBar;
 class QProgressBar;
 class QPlainTextEdit;
-class QProcess;
+class ComfyDependencyInstaller;
 #include "hf_tree.h"
 #include "range_downloader.h"
 struct DownloadJob { QString path, destination; QUrl url; qint64 size = -1; int row = -1; bool overwrite = false; QString source; QString repository; QString revision; QString sha256; int redirectCount = 0; };
@@ -94,7 +94,6 @@ private slots:
     void updateComfyPlugin(const QString &name);
     void installComfyPluginDependencies(const QString &name);
     void cancelComfyPluginDependencies();
-    static QString classifyComfyDependencyFailure(const QString &output);
     void showInstalledPluginDialog(const QString &name, const QString &path);
     void promptForComfyPythonPath();
     QStringList gitArguments(const QStringList &arguments) const;
@@ -112,6 +111,9 @@ private:
     void fetchModelScopeTree(const QString &root, bool recursive, int retryCount = 0);
     void finishModelScopeTree(const QString &failure = {});
     void applyTheme();
+    void showComfyDependencyOutput(const QString &name, const QString &text);
+    void finishComfyDependencyUi(const QString &name, bool success, bool canceled,
+                                 bool failedToStart, const QString &failureSummary);
     void saveTaskTableColumnWidths() const;
     bool sortTasksByColumn(int column, Qt::SortOrder order);
     QUrl refreshedTaskDownloadUrl(const DownloadJob &job) const;
@@ -148,6 +150,7 @@ private:
     QProgressBar *pluginInstallProgress_ = nullptr;
     QPushButton *cancelPluginDependenciesButton_ = nullptr;
     QPlainTextEdit *pluginDependencyOutput_ = nullptr;
+    ComfyDependencyInstaller *dependencyInstaller_ = nullptr;
     QNetworkAccessManager *network_;
     QStackedWidget *pages_;
     QVector<QPushButton*> navButtons_;
@@ -158,8 +161,6 @@ private:
     QTimer *taskUiRefreshTimer_ = nullptr;
     QHash<int, TaskProgressUpdate> pendingTaskProgress_;
     QSet<QString> updatingComfyPlugins_;
-    QSet<QString> installingComfyDependencies_;
-    QHash<QString, QProcess*> comfyDependencyProcesses_;
     QSet<QString> openInstallDialogAfterDependencies_;
     int comfyPluginSortColumn_ = 0;
     Qt::SortOrder comfyPluginSortOrder_ = Qt::AscendingOrder;
