@@ -2041,10 +2041,11 @@ void MainWindow::startQueuedDownloads() {
                 tasks_->item(job.row, 3)->setText("失败：写入下载文件失败，请检查磁盘空间和目录权限。");
             } else if (reply->error() != QNetworkReply::NoError) {
                 const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                if (shouldRetryDownload(reply->error(), httpStatus, taskController_.retryCount(job.row))) {
-                    const int attempt = taskController_.recordRetry(job.row);
+                const int retryDelay = taskController_.retryDelay(job.row, reply->error(), httpStatus);
+                if (retryDelay > 0) {
+                    const int attempt = taskController_.retryCount(job.row);
                     tasks_->item(job.row, 3)->setText(QString("等待自动重试（%1/3）").arg(attempt));
-                    QTimer::singleShot(500 * attempt, this, [this, job] {
+                    QTimer::singleShot(retryDelay, this, [this, job] {
                         if (job.row < 0 || job.row >= tasks_->rowCount() || tasks_->item(job.row, 3)->text() == "已取消") return;
                         taskController_.enqueue(job); persistTaskHistory(); startQueuedDownloads();
                     });

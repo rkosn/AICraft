@@ -3233,6 +3233,16 @@ private slots:
         QCOMPARE(controller.clearRetryCount(1), 1);
         QCOMPARE(controller.retryCount(1), 0);
     }
+    void downloadTaskControllerSchedulesBoundedRetries() {
+        DownloadTaskController controller;
+        QCOMPARE(controller.retryDelay(0, QNetworkReply::TemporaryNetworkFailureError, 0), 500);
+        QCOMPARE(controller.retryDelay(0, QNetworkReply::TemporaryNetworkFailureError, 0), 1000);
+        QCOMPARE(controller.retryDelay(0, QNetworkReply::TemporaryNetworkFailureError, 0), 1500);
+        QCOMPARE(controller.retryDelay(0, QNetworkReply::TemporaryNetworkFailureError, 0), 0);
+        QCOMPARE(controller.retryCount(0), 3);
+        QCOMPARE(controller.retryDelay(1, QNetworkReply::UnknownNetworkError, 401), 0);
+        QCOMPARE(controller.retryCount(1), 0);
+    }
     void mouseClicksDoNotLeaveFocusFramesOnButtonsOrTables() {
         MainWindow window;
         for (auto *button : window.findChildren<QPushButton*>())

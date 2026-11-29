@@ -3,6 +3,7 @@
 #include "download_job.h"
 
 #include <QHash>
+#include <QNetworkReply>
 #include <QQueue>
 #include <QSet>
 #include <QVector>
@@ -24,6 +25,7 @@ public:
     int activeCount() const { return activeRows_.size(); }
     int retryCount(int row) const { return retryCounts_.value(row); }
     int recordRetry(int row);
+    int retryDelay(int row, QNetworkReply::NetworkError error, int httpStatus);
     int clearRetryCount(int row) { return retryCounts_.take(row); }
     bool hasPending() const { return !pending_.isEmpty(); }
     int pendingCount() const { return pending_.size(); }

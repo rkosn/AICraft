@@ -1,4 +1,5 @@
 #include "download_task_controller.h"
+#include "network_error.h"
 
 #include <utility>
 
@@ -76,6 +77,11 @@ int DownloadTaskController::recordRetry(int row) {
     const int attempt = retryCounts_.value(row) + 1;
     retryCounts_.insert(row, attempt);
     return attempt;
+}
+
+int DownloadTaskController::retryDelay(int row, QNetworkReply::NetworkError error, int httpStatus) {
+    if (!shouldRetryDownload(error, httpStatus, retryCount(row))) return 0;
+    return 500 * recordRetry(row);
 }
 
 bool DownloadTaskController::containsQueuedRow(int row) const {
