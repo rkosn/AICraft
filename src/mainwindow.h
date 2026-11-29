@@ -25,7 +25,7 @@ class QProgressBar;
 class QPlainTextEdit;
 class ComfyDependencyInstaller;
 #include "hf_tree.h"
-#include "range_downloader.h"
+#include "range_transfer_session.h"
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -173,7 +173,7 @@ private:
     Qt::SortOrder comfyPluginSortOrder_ = Qt::AscendingOrder;
     DownloadTaskController taskController_;
     QHash<int, DownloadJob> downloadJobs_;
-    QHash<int, RangeDownloader*> rangeDownloads_;
+    QHash<int, RangeTransferSession*> rangeDownloads_;
     QSet<int> rangeDisabledRows_;
     QSet<int> selectedRemoteFileIndexes_;
     QSet<int> canceledVerificationRows_;

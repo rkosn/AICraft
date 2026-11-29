@@ -1431,7 +1431,7 @@ void MainWindow::pauseTask(int row) {
         disconnect(worker, nullptr, this, nullptr);
         tasks_->item(row, 5)->setText(formatTransferProgress(worker->receivedBytes(),
                                                             downloadJobs_.value(row).size));
-        connect(worker, &RangeDownloader::shutdownComplete, worker, &QObject::deleteLater);
+        connect(worker, &RangeTransferSession::shutdownComplete, worker, &QObject::deleteLater);
         worker->shutdown(false);
         taskController_.releaseActiveSlot(row);
     }
@@ -1703,7 +1703,7 @@ void MainWindow::removeSelectedTasks() {
         if (rangeDownloads_.contains(row)) {
             auto *worker = rangeDownloads_.take(row);
             disconnect(worker, nullptr, this, nullptr);
-            connect(worker, &RangeDownloader::shutdownComplete, worker, &QObject::deleteLater);
+            connect(worker, &RangeTransferSession::shutdownComplete, worker, &QObject::deleteLater);
             worker->shutdown(false);
             taskController_.releaseActiveSlot(row);
         }
@@ -1967,98 +1967,73 @@ void MainWindow::startRangeDownload(const DownloadJob &job) {
     const QByteArray authorization = providerAuthorizationHeader(
         job.source, job.url, QUrl(endpoint_->currentData().toString()).host(),
         token_->text(), civitaiKey_->text());
-    if (!authorization.isEmpty()) {
-        headers.insert("Authorization", authorization);
-    } else if (job.source == "ModelScope") {
-        applyModelScopeToken();
-    }
-
+    if (!authorization.isEmpty()) headers.insert("Authorization", authorization);
+    else if (job.source == "ModelScope") applyModelScopeToken();
     const int rangeThreads = effectiveRangeThreadCount(QThread::idealThreadCount(), job.size);
     bool knownHostProfile = false;
     const QString downloadHost = job.url.host().toLower();
     const int hostRequestLimit = savedHostRangeThreadLimit(downloadHost, rangeThreads, &knownHostProfile);
-    auto *worker = new RangeDownloader(network_, job.url, job.destination + ".part",
-                                       job.size, rangeThreads, headers, this,
-                                       hostRequestLimit, knownHostProfile);
-    rangeDownloads_.insert(job.row, worker);
-    const auto ioTimer = QSharedPointer<QElapsedTimer>::create();
-    const auto previousNetworkBytes = QSharedPointer<qint64>::create(0);
-    const auto smoothedNetworkSpeed = QSharedPointer<double>::create(0.0);
-    const auto throttled = QSharedPointer<bool>::create(false);
-    ioTimer->start();
-    connect(worker, &RangeDownloader::ioMetrics, this,
-        [this, row = job.row, ioTimer, previousNetworkBytes, smoothedNetworkSpeed]
-        (qint64 networkReceived, qint64 diskWritten, double diskWriteSpeed) {
-        const qint64 elapsed = ioTimer->restart();
-        const qint64 delta = qMax<qint64>(0, networkReceived - *previousNetworkBytes);
-        const double sampleSpeed = elapsed > 0 ? double(delta) * 1000.0 / double(elapsed) : 0.0;
-        *smoothedNetworkSpeed = DownloadResourcePolicy::smoothDownloadSpeed(*smoothedNetworkSpeed, sampleSpeed);
-        *previousNetworkBytes = networkReceived;
-        const auto job = downloadJobs_.value(row);
-        queueTaskProgress(row, diskWritten, job.size, *smoothedNetworkSpeed, diskWriteSpeed);
-    });
-    connect(worker, &RangeDownloader::throttled, this,
-        [this, downloadHost, smoothedNetworkSpeed, throttled]
-        (int, int recommendedLimit, const QString &responseHost) {
-        *throttled = true;
-        const QString normalizedResponseHost = responseHost.trimmed().toLower();
-        saveHostRangeProfile(normalizedResponseHost, recommendedLimit, *smoothedNetworkSpeed, true);
-        if (normalizedResponseHost != downloadHost)
-            saveHostRangeProfile(downloadHost, recommendedLimit, *smoothedNetworkSpeed, true);
-    });
-    connect(worker, &RangeDownloader::finished, this,
-            [this, worker, job, downloadHost, smoothedNetworkSpeed, throttled]
-            (bool success, bool unsupported, bool canceled, const QString &error) {
-        if (success && !unsupported && !canceled && !*throttled) {
-            const QString responseHost = worker->connectionHost().toLower();
-            const int observedLimit = worker->maximumObservedActiveRequestCount();
-            saveHostRangeProfile(responseHost, observedLimit, *smoothedNetworkSpeed, false);
-            if (responseHost != downloadHost)
-                saveHostRangeProfile(downloadHost, observedLimit, *smoothedNetworkSpeed, false);
+    auto *session = new RangeTransferSession(network_, job, job.destination + ".part", rangeThreads,
+                                             headers, hostRequestLimit, knownHostProfile, this);
+    rangeDownloads_.insert(job.row, session);
+    connect(session, &RangeTransferSession::ioMetrics, this,
+        [this](int row, qint64, qint64 written, double networkSpeed, double diskSpeed) {
+            const auto job = downloadJobs_.value(row);
+            queueTaskProgress(row, written, job.size, networkSpeed, diskSpeed);
+        });
+    connect(session, &RangeTransferSession::throttled, this,
+        [this, downloadHost](int, int, int limit, const QString &host, double networkSpeed) {
+            const QString normalizedHost = host.trimmed().toLower();
+            saveHostRangeProfile(normalizedHost, limit, networkSpeed, true);
+            if (normalizedHost != downloadHost) saveHostRangeProfile(downloadHost, limit, networkSpeed, true);
+        });
+    connect(session, &RangeTransferSession::finished, this,
+        [this, session, job, downloadHost](int row, bool success, bool unsupported, bool canceled,
+                                          const QString &error, const QString &responseHost,
+                                          int observedLimit, bool throttled, double networkSpeed) {
+        if (success && !unsupported && !canceled && !throttled) {
+            const QString host = responseHost.toLower();
+            saveHostRangeProfile(host, observedLimit, networkSpeed, false);
+            if (host != downloadHost) saveHostRangeProfile(downloadHost, observedLimit, networkSpeed, false);
         }
-        rangeDownloads_.remove(job.row);
-        worker->deleteLater();
-        tasks_->item(job.row, 6)->setText("—");
-        
-        tasks_->item(job.row, 8)->setText("—");
+        rangeDownloads_.remove(row);
+        session->deleteLater();
+        tasks_->item(row, 6)->setText("—");
+        tasks_->item(row, 8)->setText("—");
         const QString temp = job.destination + ".part";
         if (unsupported) {
-            rangeDisabledRows_.insert(job.row);
+            rangeDisabledRows_.insert(row);
             QFile::remove(temp + ".chunks.json");
-            tasks_->item(job.row, 2)->setText("排队中");
-            tasks_->item(job.row, 3)->setText("服务器不支持分块，改用单连接下载");
+            tasks_->item(row, 2)->setText("排队中");
+            tasks_->item(row, 3)->setText("服务器不支持分块，改用单连接下载");
             taskController_.enqueue(job);
         } else if (canceled) {
             QFile::remove(temp);
             QFile::remove(temp + ".chunks.json");
-            tasks_->item(job.row, 2)->setText("—");
-            tasks_->item(job.row, 3)->setText("已取消");
+            tasks_->item(row, 2)->setText("—");
+            tasks_->item(row, 3)->setText("已取消");
         } else if (!success) {
             QString failure = error;
             if (job.source == "ModelScope") {
                 static const QRegularExpression statusPattern("HTTP (\\d{3})");
                 const auto match = statusPattern.match(error);
-                if (match.hasMatch())
-                    failure = modelScopeDownloadFailureMessage(match.captured(1).toInt(), error);
+                if (match.hasMatch()) failure = modelScopeDownloadFailureMessage(match.captured(1).toInt(), error);
             }
-            tasks_->item(job.row, 3)->setText("失败：" + failure);
+            tasks_->item(row, 3)->setText("失败：" + failure);
         } else if (QFileInfo(temp).size() != job.size) {
             QFile::remove(temp);
             QFile::remove(temp + ".chunks.json");
-            tasks_->item(job.row, 3)->setText("失败：分块文件大小校验不匹配");
-        } else {
-            verifyAndPlaceFile(job, temp, {temp + ".chunks.json"});
-        }
+            tasks_->item(row, 3)->setText("失败：分块文件大小校验不匹配");
+        } else verifyAndPlaceFile(job, temp, {temp + ".chunks.json"});
         appendAppLogEntry(appLogFilePath(), "download", job.source + " | " +
-                          QFileInfo(job.destination).fileName() + " | " + tasks_->item(job.row, 3)->text());
-        taskController_.releaseActiveSlot(job.row);
+                          QFileInfo(job.destination).fileName() + " | " + tasks_->item(row, 3)->text());
+        taskController_.releaseActiveSlot(row);
         persistTaskHistory();
         startQueuedDownloads();
     });
-    worker->setPaused(taskController_.isGloballyPaused());
-    worker->start();
+    session->setPaused(taskController_.isTaskPaused(job.row));
+    session->start();
 }
-
 void MainWindow::verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
                                    const QStringList &metadataFiles) {
     if (startsWithHtmlDocument(temp)) {
