@@ -1,0 +1,36 @@
+#pragma once
+
+#include "download_job.h"
+
+#include <QQueue>
+#include <QSet>
+#include <QVector>
+
+class DownloadTaskController final {
+public:
+    bool isGloballyPaused() const { return globallyPaused_; }
+    void setGloballyPaused(bool paused);
+    void toggleGlobalPause();
+    void clearGlobalResumeExceptions() { resumedDuringGlobalPause_.clear(); }
+    bool isTaskPaused(int row) const;
+    void pauseTask(int row);
+    void resumeTask(int row, bool activeTransfer);
+    void remapRows(const QVector<int> &oldToNew);
+
+    bool canStart(int activeCount, int maximumCount) const;
+    bool hasPending() const { return !pending_.isEmpty(); }
+    int pendingCount() const { return pending_.size(); }
+    const DownloadJob &firstPending() const { return pending_.head(); }
+    void enqueue(const DownloadJob &job) { pending_.enqueue(job); }
+    void prepend(const DownloadJob &job) { pending_.prepend(job); }
+    DownloadJob takeNext() { return pending_.dequeue(); }
+    bool containsQueuedRow(int row) const;
+    void removeQueuedRow(int row);
+    void removeQueuedRows(const QSet<int> &rows);
+
+private:
+    QQueue<DownloadJob> pending_;
+    QSet<int> resumedDuringGlobalPause_;
+    QSet<int> individuallyPaused_;
+    bool globallyPaused_ = false;
+};

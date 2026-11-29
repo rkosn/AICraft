@@ -18,6 +18,7 @@
 #include "../src/download_task_page.h"
 #include "../src/download_task_widgets.h"
 #include "../src/download_task_history.h"
+#include "../src/download_task_controller.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -3176,6 +3177,40 @@ private slots:
         for (const QString &key : settings.allKeys())
             QVERIFY(!settings.value(key).toString().contains("secret"));
     }
+    void downloadTaskControllerOwnsQueueAndPauseOverrides() {
+        DownloadTaskController controller;
+        DownloadJob first{"first.bin", "D:/models/first.bin", QUrl("https://example.com/first"), 10, 3};
+        DownloadJob second{"second.bin", "D:/models/second.bin", QUrl("https://example.com/second"), 20, 4};
+        QVERIFY(!controller.canStart(0, 2));
+        controller.enqueue(first);
+        controller.enqueue(second);
+        QCOMPARE(controller.pendingCount(), 2);
+        QVERIFY(controller.canStart(1, 2));
+        QCOMPARE(controller.takeNext().row, 3);
+        controller.prepend(first);
+        QCOMPARE(controller.firstPending().row, 3);
+        controller.removeQueuedRows(QSet<int>{4});
+        QCOMPARE(controller.pendingCount(), 1);
+
+        controller.setGloballyPaused(true);
+        QVERIFY(controller.isTaskPaused(3));
+        QVERIFY(controller.isTaskPaused(4));
+        controller.resumeTask(3, true);
+        QVERIFY(!controller.isTaskPaused(3));
+        controller.pauseTask(3);
+        QVERIFY(controller.isTaskPaused(3));
+        controller.setGloballyPaused(false);
+        QVERIFY(controller.isTaskPaused(3));
+        controller.resumeTask(3, false);
+        QVERIFY(!controller.isTaskPaused(3));
+
+        controller.setGloballyPaused(true);
+        controller.resumeTask(3, true);
+        controller.remapRows(QVector<int>{-1, -1, -1, 0, 1});
+        QCOMPARE(controller.firstPending().row, 0);
+        QVERIFY(!controller.isTaskPaused(0));
+        QVERIFY(controller.isTaskPaused(1));
+    }
     void mouseClicksDoNotLeaveFocusFramesOnButtonsOrTables() {
         MainWindow window;
         for (auto *button : window.findChildren<QPushButton*>())
@@ -3815,7 +3850,7 @@ private slots:
         settings.sync();
         {
             MainWindow window;
-            window.downloadsPaused_ = true;
+            window.taskController_.setGloballyPaused(true);
             window.show();
             window.findChildren<QPushButton*>("nav")[1]->click();
             auto *tasks = window.findChild<QTableWidget*>("taskTable");
@@ -3955,7 +3990,7 @@ private slots:
         QCOMPARE(window.tasks_->item(2, 3)->text(), QString("下载中"));
         QVERIFY(QMetaObject::invokeMethod(&window, "continueTask", Qt::DirectConnection, Q_ARG(int, 0)));
         QCOMPARE(window.tasks_->item(0, 3)->text(), QString("排队中"));
-        QCOMPARE(window.pendingDownloads_.head().row, 0);
+        QCOMPARE(window.taskController_.firstPending().row, 0);
     }
     void deletingPausedTaskAsksAndCleansPartialDownload() {
         QTemporaryDir temporary;
@@ -4074,7 +4109,7 @@ private slots:
         settings.sync();
         {
             MainWindow window;
-            window.downloadsPaused_ = true;
+            window.taskController_.setGloballyPaused(true);
             auto *tasks = window.findChild<QTableWidget*>("taskTable");
             auto *resume = window.findChild<QPushButton*>("resumeSelectedTasks");
             auto *filter = window.findChild<QComboBox*>("taskStatusFilter");
@@ -4086,7 +4121,7 @@ private slots:
             QCOMPARE(tasks->item(0, 3)->text(), QString("排队中"));
             QCOMPARE(tasks->item(0, 6)->text(), QString("—"));
             QCOMPARE(tasks->item(0, 8)->text(), QString("—"));
-            QCOMPARE(window.pendingDownloads_.size(), 1);
+            QCOMPARE(window.taskController_.pendingCount(), 1);
         }
         settings.remove("downloadTasks");
         settings.sync();
@@ -4115,14 +4150,14 @@ private slots:
         settings.sync();
         {
             MainWindow window;
-            window.downloadsPaused_ = true;
+            window.taskController_.setGloballyPaused(true);
             auto *tasks = window.findChild<QTableWidget*>("taskTable");
             auto *startAll = window.findChild<QPushButton*>("allStartDownloads");
             QVERIFY(tasks && startAll);
             startAll->click();
             QCOMPARE(tasks->item(0, 3)->text(), QString("下载中"));
             QCOMPARE(tasks->item(1, 3)->text(), QString("下载中"));
-            QVERIFY(!window.downloadsPaused_);
+            QVERIFY(!window.taskController_.isGloballyPaused());
         }
         settings.remove("downloadTasks");
         settings.sync();
@@ -4184,15 +4219,15 @@ private slots:
         settings.sync();
         {
             MainWindow window;
-            window.downloadsPaused_ = true;
+            window.taskController_.setGloballyPaused(true);
             auto *tasks = window.findChild<QTableWidget*>("taskTable");
             auto *resume = window.findChild<QPushButton*>("resumeSelectedTasks");
             QVERIFY(tasks && resume);
             tasks->selectRow(0);
             resume->click();
             QCOMPARE(tasks->item(0, 3)->text(), QString("排队中"));
-            QCOMPARE(window.pendingDownloads_.size(), 1);
-            QCOMPARE(window.pendingDownloads_.head().url,
+            QCOMPARE(window.taskController_.pendingCount(), 1);
+            QCOMPARE(window.taskController_.firstPending().url,
                      QUrl("https://huggingface.co/org/model/resolve/main/model.bin?download=true"));
             QVERIFY(!QFileInfo::exists(destination + ".part"));
         }
@@ -4504,20 +4539,20 @@ private slots:
         DownloadJob job{"oversized.bin", destination, QUrl("http://127.0.0.1:1/oversized.bin"),
                         storage.bytesAvailable() + 1, 0, false, "直接链接"};
         window.downloadJobs_.insert(0, job);
-        window.pendingDownloads_.enqueue(job);
+        window.taskController_.enqueue(job);
 
         QVERIFY(QMetaObject::invokeMethod(&window, "startQueuedDownloads", Qt::DirectConnection));
 
         QVERIFY(window.tasks_->item(0, 3)->text().startsWith("失败：磁盘空间不足"));
         QCOMPARE(window.activeDownloads_, 0);
-        QVERIFY(window.pendingDownloads_.isEmpty());
+        QVERIFY(!window.taskController_.hasPending());
         QVERIFY(!QFileInfo::exists(destination + ".part"));
     }
     void resumingGlobalDownloadsStartsQueuedWork() {
         QTemporaryDir temporary;
         QVERIFY(temporary.isValid());
         MainWindow window;
-        window.downloadsPaused_ = true;
+        window.taskController_.setGloballyPaused(true);
         window.concurrency_->setValue(1);
         window.folder_->setText(temporary.path());
         window.tasks_->insertRow(0);
@@ -4527,13 +4562,13 @@ private slots:
                         QUrl("http://127.0.0.1:1/queued.bin"),
                         4, 0, false, "直接链接"};
         window.downloadJobs_.insert(0, job);
-        window.pendingDownloads_.enqueue(job);
+        window.taskController_.enqueue(job);
         auto *toggle = window.findChild<QPushButton*>("pauseDownloads");
         QVERIFY(toggle);
         QVERIFY(toggle->isEnabled());
         toggle->setText("继续全部下载");
         toggle->click();
-        QVERIFY(!window.downloadsPaused_);
+        QVERIFY(!window.taskController_.isGloballyPaused());
         QCOMPARE(toggle->text(), QString("暂停全部下载"));
         QCOMPARE(window.tasks_->item(0, 3)->text(), QString("下载中"));
         QCOMPARE(window.activeDownloads_, 1);

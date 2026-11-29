@@ -1,0 +1,75 @@
+#include "download_task_controller.h"
+
+#include <utility>
+
+void DownloadTaskController::setGloballyPaused(bool paused) {
+    globallyPaused_ = paused;
+}
+
+void DownloadTaskController::toggleGlobalPause() {
+    globallyPaused_ = !globallyPaused_;
+    if (globallyPaused_) resumedDuringGlobalPause_.clear();
+}
+
+bool DownloadTaskController::isTaskPaused(int row) const {
+    return individuallyPaused_.contains(row) ||
+           (globallyPaused_ && !resumedDuringGlobalPause_.contains(row));
+}
+
+void DownloadTaskController::pauseTask(int row) {
+    individuallyPaused_.insert(row);
+}
+
+void DownloadTaskController::resumeTask(int row, bool activeTransfer) {
+    individuallyPaused_.remove(row);
+    if (globallyPaused_ && activeTransfer) resumedDuringGlobalPause_.insert(row);
+}
+
+void DownloadTaskController::remapRows(const QVector<int> &oldToNew) {
+    QSet<int> remappedIndividual;
+    for (const int oldRow : individuallyPaused_) {
+        if (oldRow >= 0 && oldRow < oldToNew.size() && oldToNew[oldRow] >= 0)
+            remappedIndividual.insert(oldToNew[oldRow]);
+    }
+    individuallyPaused_ = remappedIndividual;
+
+    QSet<int> remappedGlobalResume;
+    for (const int oldRow : resumedDuringGlobalPause_) {
+        if (oldRow >= 0 && oldRow < oldToNew.size() && oldToNew[oldRow] >= 0)
+            remappedGlobalResume.insert(oldToNew[oldRow]);
+    }
+    resumedDuringGlobalPause_ = remappedGlobalResume;
+
+    QQueue<DownloadJob> remappedQueue;
+    while (!pending_.isEmpty()) {
+        DownloadJob job = pending_.dequeue();
+        if (job.row < 0 || job.row >= oldToNew.size() || oldToNew[job.row] < 0) continue;
+        job.row = oldToNew[job.row];
+        remappedQueue.enqueue(std::move(job));
+    }
+    pending_ = std::move(remappedQueue);
+}
+
+bool DownloadTaskController::canStart(int activeCount, int maximumCount) const {
+    return !globallyPaused_ && activeCount < maximumCount && !pending_.isEmpty();
+}
+
+bool DownloadTaskController::containsQueuedRow(int row) const {
+    for (const DownloadJob &job : pending_)
+        if (job.row == row) return true;
+    return false;
+}
+
+void DownloadTaskController::removeQueuedRow(int row) {
+    QSet<int> rows{row};
+    removeQueuedRows(rows);
+}
+
+void DownloadTaskController::removeQueuedRows(const QSet<int> &rows) {
+    QQueue<DownloadJob> remaining;
+    while (!pending_.isEmpty()) {
+        DownloadJob job = pending_.dequeue();
+        if (!rows.contains(job.row)) remaining.enqueue(std::move(job));
+    }
+    pending_ = std::move(remaining);
+}

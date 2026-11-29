@@ -14,6 +14,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include "download_job.h"
+#include "download_task_controller.h"
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QSpinBox; class QStackedWidget; class QPushButton; class QComboBox;
@@ -164,7 +165,7 @@ private:
     QSet<QString> openInstallDialogAfterDependencies_;
     int comfyPluginSortColumn_ = 0;
     Qt::SortOrder comfyPluginSortOrder_ = Qt::AscendingOrder;
-    QQueue<DownloadJob> pendingDownloads_;
+    DownloadTaskController taskController_;
     QHash<int, DownloadJob> downloadJobs_;
     QHash<int, RangeDownloader*> rangeDownloads_;
     QSet<int> rangeDisabledRows_;
@@ -175,10 +176,7 @@ private:
     QSet<QNetworkReply*> canceledDownloadReplies_;
     QSet<QNetworkReply*> invalidRangeReplies_;
     QSet<QNetworkReply*> writeFailedReplies_;
-    QSet<int> resumedWhileGloballyPausedRows_;
-    QSet<int> individuallyPausedRows_;
     int activeDownloads_ = 0;
-    bool downloadsPaused_ = false;
     bool darkTheme_ = false;
     int lastSortedTaskColumn_ = -1;
     Qt::SortOrder lastTaskSortOrder_ = Qt::DescendingOrder;
