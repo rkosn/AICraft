@@ -29,9 +29,18 @@ RangeTransferSession::RangeTransferSession(QNetworkAccessManager *network, Downl
     });
     connect(worker_, &RangeDownloader::finished, this,
             [this](bool success, bool unsupported, bool canceled, const QString &error) {
-        emit finished(job_.row, success, unsupported, canceled, error,
-                      worker_->connectionHost(), worker_->maximumObservedActiveRequestCount(),
-                      throttled_, smoothedNetworkSpeed_);
+        RangeTransferResult result;
+        result.job = job_;
+        result.temporaryPath = job_.destination + ".part";
+        result.success = success;
+        result.unsupportedRange = unsupported;
+        result.canceled = canceled;
+        result.error = error;
+        result.connectionHost = worker_->connectionHost();
+        result.maximumObservedRequests = worker_->maximumObservedActiveRequestCount();
+        result.throttled = throttled_;
+        result.networkBytesPerSecond = smoothedNetworkSpeed_;
+        emit finished(result);
     });
     connect(worker_, &RangeDownloader::shutdownComplete, this, &RangeTransferSession::shutdownComplete);
 }

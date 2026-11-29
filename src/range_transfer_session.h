@@ -7,6 +7,19 @@
 #include <QElapsedTimer>
 #include <QSharedPointer>
 
+struct RangeTransferResult {
+    DownloadJob job;
+    QString temporaryPath;
+    bool success = false;
+    bool unsupportedRange = false;
+    bool canceled = false;
+    QString error;
+    QString connectionHost;
+    int maximumObservedRequests = 0;
+    bool throttled = false;
+    double networkBytesPerSecond = 0.0;
+};
+
 class RangeTransferSession final : public QObject {
     Q_OBJECT
 public:
@@ -26,10 +39,7 @@ signals:
                    double networkBytesPerSecond, double diskWriteBytesPerSecond);
     void throttled(int row, int httpStatus, int recommendedRequestLimit,
                    const QString &host, double networkBytesPerSecond);
-    void finished(int row, bool success, bool unsupportedRange, bool canceled,
-                  const QString &error, const QString &connectionHost,
-                  int maximumObservedRequests, bool throttled,
-                  double networkBytesPerSecond);
+    void finished(const RangeTransferResult &result);
     void shutdownComplete();
 
 private:

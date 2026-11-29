@@ -1,0 +1,324 @@
+#include "model_link_test_support.h"
+
+void ModelLinkTest::missingComfyUiPathShowsModalBeforeOpeningSettings() {
+        MainWindow window;
+        window.comfyRoot_->clear();
+        auto *pages=window.findChild<QStackedWidget*>();
+        auto *pluginNav=window.findChildren<QPushButton*>("nav").value(2);
+        QVERIFY(pages&&pluginNav);
+        QTimer::singleShot(0,&window,[]{
+            auto *dialog=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if(dialog&&dialog->text().contains("ComfyUI 根目录"))dialog->button(QMessageBox::Ok)->click();
+        });
+        pluginNav->click();
+        QCOMPARE(pages->currentIndex(),3);
+        QVERIFY(window.status_->text().contains("请在设置页配置 ComfyUI 目录"));
+    }
+void ModelLinkTest::comfyPluginUtilitiesParseRepositoriesAndGitCloneCommands() {
+        ComfyPluginUtils::Repository repository;
+        QVERIFY(ComfyPluginUtils::parseRepository(
+            "https://github.com/Graphify-Labs/graphify.git", repository));
+        QCOMPARE(repository.name, QString("graphify"));
+        QCOMPARE(repository.cloneUrl, QString("https://github.com/Graphify-Labs/graphify.git"));
+        QVERIFY(ComfyPluginUtils::parseRepository(
+            "  git clone https://gitlab.com/group/nodes.git  ", repository));
+        QCOMPARE(repository.name, QString("nodes"));
+        QCOMPARE(repository.cloneUrl, QString("https://gitlab.com/group/nodes.git"));
+
+        QVERIFY(!ComfyPluginUtils::parseRepository("http://github.com/group/nodes", repository));
+        QVERIFY(!repository.error.isEmpty());
+        QVERIFY(!ComfyPluginUtils::parseRepository("https://evil.example/group/nodes", repository));
+        QVERIFY(!ComfyPluginUtils::parseRepository("https://user@github.com/group/nodes", repository));
+        QVERIFY(!ComfyPluginUtils::parseRepository("https://github.com/group/nodes?tab=readme", repository));
+    }
+void ModelLinkTest::comfyPluginUtilitiesScopeProxyArgumentsAndFindRequirements() {
+        const QStringList command{"clone", "https://github.com/group/plugin.git"};
+        QCOMPARE(ComfyPluginUtils::gitArguments(command, false, "http://127.0.0.1:7897"), command);
+        QCOMPARE(ComfyPluginUtils::gitArguments(command, true, "http://127.0.0.1:7897/"),
+                 QStringList({"-c", "http.proxy=http://127.0.0.1:7897", "clone",
+                              "https://github.com/group/plugin.git"}));
+        QCOMPARE(ComfyPluginUtils::gitArguments(command, true, "socks5://127.0.0.1:7897"), command);
+
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QVERIFY(QDir().mkpath(temporary.filePath("plugin/.git")));
+        QFile requirements(temporary.filePath("plugin/requirements.txt"));
+        QVERIFY(requirements.open(QIODevice::WriteOnly));
+        requirements.close();
+        QFile additional(temporary.filePath("plugin/requirements-extra.txt"));
+        QVERIFY(additional.open(QIODevice::WriteOnly));
+        additional.close();
+        QFile unrelated(temporary.filePath("plugin/not-requirements.txt"));
+        QVERIFY(unrelated.open(QIODevice::WriteOnly));
+        unrelated.close();
+        const QString pluginPath = temporary.filePath("plugin");
+        QCOMPARE(ComfyPluginUtils::requirementFiles(pluginPath),
+                 QStringList({"requirements-extra.txt", "requirements.txt"}));
+        QVERIFY(ComfyPluginUtils::isGitRepository(pluginPath));
+        QVERIFY(!ComfyPluginUtils::isGitRepository(temporary.filePath("missing")));
+    }
+void ModelLinkTest::comfyPluginPageOffersSearchManualRootAndInstalledList() {
+        MainWindow window;
+        QVERIFY(window.findChild<QLineEdit*>("comfyPluginSearch"));
+        QVERIFY(window.findChild<QPushButton*>("searchComfyPlugins"));
+        QVERIFY(!window.findChild<QPushButton*>("addComfyRepository"));
+        QVERIFY(!window.findChild<QWidget*>("comfyPluginPage")->findChild<QLineEdit*>("comfyRootDirectory"));
+        QVERIFY(window.findChild<QTableWidget*>("comfyPluginResults"));
+        QVERIFY(window.findChild<QTableWidget*>("installedComfyPlugins"));
+        auto *tabs = window.findChild<QTabBar*>("comfyPluginTabs");
+        auto *views = window.findChild<QStackedWidget*>("comfyPluginViews");
+        QVERIFY(tabs && views);
+        auto *progress = window.findChild<QProgressBar*>("comfyPluginInstallProgress");
+        auto *cancelDependencies=window.findChild<QPushButton*>("cancelComfyDependencyInstall");
+        auto *dependencyOutput=window.findChild<QPlainTextEdit*>("comfyDependencyOutput");
+        QVERIFY(progress);
+        QVERIFY(cancelDependencies&&dependencyOutput);
+        QVERIFY(cancelDependencies->isHidden());
+        QVERIFY(dependencyOutput->isReadOnly());
+        QCOMPARE(progress->minimum(), 0);
+        QCOMPARE(progress->maximum(), 100);
+        QVERIFY(!progress->isVisible());
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->tabText(0), QString("插件"));
+        QCOMPARE(tabs->tabText(1), QString("已安装插件"));
+        QVERIFY(tabs->styleSheet().contains("QTabBar::tab:selected"));
+        QVERIFY(tabs->styleSheet().contains("font-size:15px"));
+        QCOMPARE(views->currentIndex(), 0);
+        tabs->setCurrentIndex(1);
+        QCOMPARE(views->currentIndex(), 1);
+        tabs->setCurrentIndex(0);
+        QCOMPARE(views->currentIndex(), 0);
+        window.comfyRoot_->clear();
+        QTimer::singleShot(0,&window,[] {
+            auto *dialog=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if(dialog&&dialog->text().contains("ComfyUI 根目录"))
+                dialog->button(QMessageBox::Ok)->click();
+        });
+        window.navButtons_[2]->click();
+        QCOMPARE(window.pages_->currentIndex(), 3);
+        QVERIFY(window.status_->text().contains("请在设置页配置 ComfyUI 目录"));
+        QVERIFY(!window.findChild<QPushButton*>("addComfyRepository"));
+        auto *installed = window.findChild<QTableWidget*>("installedComfyPlugins");
+        QCOMPARE(installed->columnCount(), 3);
+        QCOMPARE(installed->horizontalHeaderItem(0)->text(), QString("名称"));
+        QCOMPARE(installed->horizontalHeaderItem(1)->text(), QString("修改时间"));
+        QCOMPARE(installed->horizontalHeaderItem(2)->text(), QString("操作"));
+        window.findChild<QPushButton*>("searchComfyPlugins")->click();
+        QVERIFY(window.status_->text().contains("请输入插件名称或关键词"));
+    }
+void ModelLinkTest::comfyDependencyFailureMessagesIdentifyCommonCauses() {
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("ModuleNotFoundError: No module named pip").contains("未安装 pip"));
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("ERROR: No matching distribution found for sample").contains("Python 不兼容"));
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("HTTPSConnectionPool: ReadTimeout").contains("检查网络、代理"));
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("PermissionError: [WinError 5]").contains("权限不足"));
+        QVERIFY(ComfyDependencyInstaller::classifyFailure("Failed building wheel for sample").contains("本地构建"));
+    }
+void ModelLinkTest::comfyDependencyInstallCanBeCanceled() {
+        ComfyDependencyInstaller installer;
+#ifdef Q_OS_WIN
+        const QString program=QStandardPaths::findExecutable("ping.exe");
+        const QStringList arguments{"-n","30","127.0.0.1"};
+#else
+        const QString program=QStandardPaths::findExecutable("sleep");
+        const QStringList arguments{"30"};
+#endif
+        QVERIFY(!program.isEmpty());
+        QSignalSpy output(&installer,&ComfyDependencyInstaller::outputAvailable);
+        QSignalSpy finished(&installer,&ComfyDependencyInstaller::processFinished);
+        QVERIFY(installer.start("test-plugin",program,arguments,QDir::tempPath()));
+        QTRY_VERIFY_WITH_TIMEOUT(installer.isRunning("test-plugin"),3000);
+#ifdef Q_OS_WIN
+        QTRY_VERIFY_WITH_TIMEOUT(!output.isEmpty(),3000);
+#endif
+        installer.cancelAll();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(),1,5000);
+        const auto result=finished.takeFirst();
+        QCOMPARE(result[0].toString(),QString("test-plugin"));
+        QVERIFY(!result[1].toBool());
+        QVERIFY(result[2].toBool());
+        QVERIFY(!result[3].toBool());
+        QCOMPARE(installer.activeCount(),0);
+    }
+void ModelLinkTest::installedComfyPluginsLoadWhenTabOpensAndUseReadableRows() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QVERIFY(QDir().mkpath(temporary.filePath("custom_nodes/example")));
+        QVERIFY(QDir().mkpath(temporary.filePath("custom_nodes/alpha")));
+        QVERIFY(QDir().mkpath(temporary.filePath("custom_nodes/beta")));
+        QFile requirements(temporary.filePath("custom_nodes/example/requirements.txt"));
+        QVERIFY(requirements.open(QIODevice::WriteOnly));
+        requirements.write("sample-package\n");
+        requirements.close();
+        QFile alphaRequirements(temporary.filePath("custom_nodes/alpha/requirements-extra.txt"));
+        QVERIFY(alphaRequirements.open(QIODevice::WriteOnly));
+        alphaRequirements.close();
+        QFile mainPy(temporary.filePath("main.py"));
+        QVERIFY(mainPy.open(QIODevice::WriteOnly));
+        mainPy.close();
+
+        MainWindow window;
+        window.comfyRoot_->setText(temporary.path());
+        auto *tabs = window.findChild<QTabBar*>("comfyPluginTabs");
+        auto *installed = window.findChild<QTableWidget*>("installedComfyPlugins");
+        QVERIFY(tabs && installed);
+        QCOMPARE(installed->rowCount(), 0);
+        QVERIFY(installed->alternatingRowColors());
+        tabs->setCurrentIndex(1);
+        QCOMPARE(installed->rowCount(), 3);
+        QCOMPARE(installed->item(0, 0)->text(), QString("alpha"));
+        QCOMPARE(installed->columnWidth(2), 360);
+        QCOMPARE(installed->horizontalHeader()->sectionResizeMode(0), QHeaderView::Stretch);
+        QCOMPARE(installed->horizontalHeader()->sectionResizeMode(1), QHeaderView::Fixed);
+        QCOMPARE(installed->horizontalHeader()->sectionResizeMode(2), QHeaderView::Fixed);
+        QCOMPARE(installed->horizontalHeaderItem(0)->text(), QString("名称"));
+        QCOMPARE(installed->horizontalHeaderItem(1)->text(), QString("修改时间"));
+        QCOMPARE(installed->horizontalHeaderItem(2)->text(), QString("操作"));
+        QVERIFY(installed->rowHeight(0) >= 56);
+        auto *actions = installed->cellWidget(0, 2);
+        QVERIFY(actions);
+        const auto buttons = actions->findChildren<QPushButton*>();
+        QCOMPARE(buttons.size(), 4);
+        QCOMPARE(buttons[0]->text(), QString("打开目录"));
+        QCOMPARE(buttons[1]->text(), QString("更新"));
+        QCOMPARE(buttons[2]->text(), QString("依赖"));
+        QCOMPARE(buttons[3]->text(), QString("卸载"));
+        QCOMPARE(buttons[0]->width(), 90);
+        QCOMPARE(buttons[1]->width(), 58);
+        QCOMPARE(buttons[2]->width(), 58);
+        QCOMPARE(buttons[3]->width(), 58);
+        QVERIFY(!buttons[1]->isEnabled());
+        QVERIFY(buttons[2]->isEnabled());
+        auto *betaActions=installed->cellWidget(1,2);
+        QVERIFY(betaActions);
+        const auto betaButtons=betaActions->findChildren<QPushButton*>();
+        QCOMPARE(betaButtons.size(),4);
+        QCOMPARE(installed->item(1,0)->text(),QString("beta"));
+        QVERIFY(!betaButtons[2]->isEnabled());
+        QVERIFY(betaButtons[2]->styleSheet().contains("QPushButton:disabled"));
+        window.comfyPython_->clear();
+        bool manualPromptShown = false;
+        QTimer::singleShot(0, &window, [&manualPromptShown] {
+            auto *dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            manualPromptShown = dialog->text().contains("Python") && dialog->text().contains("路径");
+            for (auto *button : dialog->buttons()) {
+                if (button->text().contains("前往设置")) {
+                    button->click();
+                    return;
+                }
+            }
+            dialog->button(QMessageBox::Ok)->click();
+        });
+        buttons[2]->click();
+        QVERIFY(manualPromptShown);
+        QVERIFY(window.status_->text().contains("需要先配置 ComfyUI Python 路径"));
+        QCOMPARE(window.pages_->currentIndex(), 3);
+        bool automaticPromptShown = false;
+        window.openInstallDialogAfterDependencies_.insert("example");
+        QTimer::singleShot(0, &window, [&automaticPromptShown] {
+            auto *dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            automaticPromptShown = dialog->text().contains("Python") && dialog->text().contains("路径");
+            for (auto *button : dialog->buttons()) {
+                if (button->text().contains("前往设置")) {
+                    button->click();
+                    return;
+                }
+            }
+            dialog->button(QMessageBox::Ok)->click();
+        });
+        window.installComfyPluginDependencies("example");
+        QVERIFY(automaticPromptShown);
+        QCOMPARE(window.pages_->currentIndex(), 3);
+        QVERIFY(installed->horizontalHeader()->isSortIndicatorShown());
+        QVERIFY(QMetaObject::invokeMethod(installed->horizontalHeader(), "sectionClicked", Qt::DirectConnection, Q_ARG(int, 0)));
+        QCOMPARE(installed->horizontalHeader()->sortIndicatorOrder(), Qt::DescendingOrder);
+        QCOMPARE(installed->item(0, 0)->text(), QString("example"));
+        QVERIFY(QMetaObject::invokeMethod(installed->horizontalHeader(), "sectionClicked", Qt::DirectConnection, Q_ARG(int, 0)));
+        QCOMPARE(installed->horizontalHeader()->sortIndicatorOrder(), Qt::AscendingOrder);
+        QCOMPARE(installed->item(0, 0)->text(), QString("alpha"));
+        installed->item(0, 1)->setText("2000-01-01 00:00:00");
+        installed->item(1, 1)->setText("2030-01-01 00:00:00");
+        QVERIFY(QMetaObject::invokeMethod(installed->horizontalHeader(), "sectionClicked", Qt::DirectConnection, Q_ARG(int, 1)));
+        QCOMPARE(installed->horizontalHeader()->sortIndicatorSection(), 1);
+        QCOMPARE(installed->horizontalHeader()->sortIndicatorOrder(), Qt::AscendingOrder);
+        QCOMPARE(installed->item(0, 0)->text(), QString("alpha"));
+        QVERIFY(QMetaObject::invokeMethod(installed->horizontalHeader(), "sectionClicked", Qt::DirectConnection, Q_ARG(int, 1)));
+        QCOMPARE(installed->horizontalHeader()->sortIndicatorOrder(), Qt::DescendingOrder);
+        QCOMPARE(installed->item(0, 0)->text(), QString("beta"));
+#ifdef Q_OS_WIN
+        const QString ping=QStandardPaths::findExecutable("ping.exe");
+        QVERIFY(!ping.isEmpty());
+        QVERIFY(window.dependencyInstaller_->start("example",ping,{"-n","30","127.0.0.1"},temporary.path()));
+#else
+        const QString sleep=QStandardPaths::findExecutable("sleep");
+        QVERIFY(!sleep.isEmpty());
+        QVERIFY(window.dependencyInstaller_->start("example",sleep,{"30"},temporary.path()));
+#endif
+        QTRY_VERIFY_WITH_TIMEOUT(window.dependencyInstaller_->isRunning("example"),3000);
+        auto *globalProgress=window.findChild<QProgressBar*>("comfyPluginInstallProgress");
+        QVERIFY(globalProgress);
+        globalProgress->setRange(0,0);
+        globalProgress->show();
+        window.refreshComfyPlugins();
+        auto *installingActions=installed->cellWidget(2,2);
+        QVERIFY(installingActions);
+        QPushButton *installingButton=nullptr;
+        for(auto *button:installingActions->findChildren<QPushButton*>())if(button->text()=="依赖")installingButton=button;
+        QVERIFY(installingButton);
+        QCOMPARE(installingButton->text(),QString("依赖"));
+        QVERIFY(!installingButton->isEnabled());
+        QVERIFY(!installingButton->isHidden());
+        QVERIFY(!globalProgress->isHidden());
+        QCOMPARE(globalProgress->minimum(),0);
+        QCOMPARE(globalProgress->maximum(),0);
+        window.dependencyInstaller_->cancelAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.dependencyInstaller_->isRunning("example"),5000);
+    }
+void ModelLinkTest::comfyPluginInstallRejectsUnsupportedOrUnsafeRepositoryUrls() {
+        MainWindow window;
+        window.comfyRoot_->clear();
+        window.installComfyPlugin("http://github.com/example/plugin");
+        QVERIFY(window.status_->text().contains("只支持 HTTPS"));
+        window.installComfyPlugin("https://evil.example/example/plugin");
+        QVERIFY(window.status_->text().contains("只支持 HTTPS"));
+        window.installComfyPlugin("https://github.com/example/../escape");
+        QVERIFY(window.status_->text().contains("仓库地址格式不正确"));
+        window.installComfyPlugin("https://github.com/Graphify-Labs/graphify.git");
+        QVERIFY(window.status_->text().contains("请选择 ComfyUI 根目录"));
+        window.installComfyPlugin("git clone https://github.com/Graphify-Labs/graphify.git");
+        QVERIFY(window.status_->text().contains("请选择 ComfyUI 根目录"));
+    }
+void ModelLinkTest::comfyPluginAutoDependenciesRequirePythonBeforeCloning() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QFile mainPy(temporary.filePath("main.py"));
+        QVERIFY(mainPy.open(QIODevice::WriteOnly));
+        mainPy.close();
+        QVERIFY(QDir().mkpath(temporary.filePath("custom_nodes")));
+        QSettings settings("AICraft","Downloader");
+        const bool hadValue=settings.contains("autoInstallComfyDependencies");
+        const QVariant previousValue=settings.value("autoInstallComfyDependencies");
+        settings.setValue("autoInstallComfyDependencies",true);
+        settings.sync();
+        MainWindow window;
+        window.comfyRoot_->setText(temporary.path());
+        window.comfyPython_->clear();
+        auto *autoInstall=window.findChild<QCheckBox*>("autoInstallComfyDependencies");
+        QVERIFY(autoInstall);
+        autoInstall->setChecked(true);
+        bool sawSingleConfirm=false;
+        QTimer::singleShot(0,&window,[&sawSingleConfirm]{
+            auto *dialog=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            sawSingleConfirm=dialog->buttons().size()==1&&dialog->text().contains("Python");
+            if(dialog->button(QMessageBox::Ok))dialog->button(QMessageBox::Ok)->click();
+        });
+        window.installComfyPlugin("https://github.com/example/plugin.git");
+        QVERIFY(sawSingleConfirm);
+        QCOMPARE(window.pages_->currentIndex(),3);
+        QVERIFY(!QFileInfo::exists(temporary.filePath("custom_nodes/plugin")));
+        if(hadValue)settings.setValue("autoInstallComfyDependencies",previousValue);
+        else settings.remove("autoInstallComfyDependencies");
+        settings.sync();
+    }

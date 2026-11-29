@@ -5,6 +5,7 @@
 #include "download_task_page.h"
 #include "download_task_history.h"
 #include "download_task_controller.h"
+#include "download_completion_processor.h"
 #include "download_response.h"
 #include "download_file_writer.h"
 #include "download_task_widgets.h"
@@ -1747,52 +1748,39 @@ void MainWindow::startQueuedDownloads() {
 void MainWindow::handleSingleTransferCompleted(DownloadTransferSession *session,
                                                const DownloadTransferResult &result) {
     if (shuttingDown_) return;
-    const DownloadJob &job = result.job;
-    const QString temp = result.temporaryPath;
-    const QString etagPath = result.etagPath;
+    const DownloadCompletionDecision decision =
+        DownloadCompletionProcessor::processSingle(result, taskController_);
+    const DownloadJob &job = decision.job;
     QNetworkReply *reply = session->reply();
-    if (result.httpStatus >= 300 && result.httpStatus < 400 &&
-        result.redirectPolicy == int(QNetworkRequest::ManualRedirectPolicy) && !result.canceled) {
-        DownloadJob redirected = job;
-        const auto decision = advanceSafeDownloadRedirect(redirected.url, redirected.redirectCount,
-            result.httpStatus, result.replyUrl.resolved(result.redirectTarget));
-        QFile partial(temp);
-        const bool rewound = partial.open(QIODevice::ReadWrite) && partial.resize(result.responseOffset) && partial.flush();
-        partial.close();
-        if (rewound && !result.redirectTarget.isEmpty() && decision == DownloadRedirectDecision::Follow) {
-            taskController_.prepend(redirected);
-            tasks_->item(job.row, 3)->setText("正在跟随安全重定向…");
-        } else {
-            QFile::remove(temp); QFile::remove(etagPath);
-            tasks_->item(job.row, 3)->setText("失败：下载重定向地址不安全、无效或超过 5 次。");
-        }
-    } else if (result.paused) {
-        tasks_->item(job.row, 5)->setText(formatTransferProgress(QFileInfo(temp).size(), job.size));
-        tasks_->item(job.row, 3)->setText("已暂停");
-    } else if (result.invalidRange || result.writeFailed) {
-        QFile::remove(temp); QFile::remove(etagPath);
-        tasks_->item(job.row, 3)->setText(result.invalidRange ? "失败：服务器返回的 Content-Range 与请求区间不匹配，临时文件已丢弃。"
-                                                              : "失败：写入下载文件失败，请检查磁盘空间和目录权限。");
-    } else if (result.canceled) {
-        tasks_->item(job.row, 2)->setText("—"); tasks_->item(job.row, 3)->setText("已取消");
-    } else if (result.networkError != QNetworkReply::NoError) {
-        const int delay = taskController_.retryDelay(job.row, result.networkError, result.httpStatus);
-        if (delay > 0) {
-            const int attempt = taskController_.retryCount(job.row);
-            tasks_->item(job.row, 3)->setText(QString("等待自动重试（%1/3）").arg(attempt));
-            QTimer::singleShot(delay, this, [this, job] {
+    switch (decision.action) {
+    case DownloadCompletionAction::Requeue:
+        taskController_.prepend(job);
+        tasks_->item(job.row, 3)->setText(decision.status);
+        break;
+    case DownloadCompletionAction::Paused:
+        tasks_->item(job.row, 5)->setText(decision.progress);
+        tasks_->item(job.row, 3)->setText(decision.status);
+        break;
+    case DownloadCompletionAction::Canceled:
+        tasks_->item(job.row, 2)->setText("—");
+        tasks_->item(job.row, 3)->setText(decision.status);
+        break;
+    case DownloadCompletionAction::Retry:
+        tasks_->item(job.row, 3)->setText(decision.status);
+        QTimer::singleShot(decision.retryDelayMs, this, [this, job] {
                 if (job.row < 0 || job.row >= tasks_->rowCount() || tasks_->item(job.row, 3)->text() == "已取消") return;
                 taskController_.enqueue(job); persistTaskHistory(); startQueuedDownloads();
             });
-        } else {
-            QFile::remove(temp); QFile::remove(etagPath);
-            tasks_->item(job.row, 3)->setText(networkFailureMessage("下载失败", result.replyUrl, result.httpStatus, result.errorString));
-        }
-    } else if (result.contentType.contains("text/html") || result.contentType.contains("application/json")) {
-        QFile::remove(temp); QFile::remove(etagPath); tasks_->item(job.row, 3)->setText("失败：服务器返回网页或 API 数据，不是模型文件");
-    } else if (job.size >= 0 && QFileInfo(temp).size() != job.size) {
-        QFile::remove(temp); QFile::remove(etagPath); tasks_->item(job.row, 3)->setText("失败：文件大小校验不匹配");
-    } else verifyAndPlaceFile(job, temp, {etagPath});
+        break;
+    case DownloadCompletionAction::Failed:
+        tasks_->item(job.row, 3)->setText(decision.status);
+        break;
+    case DownloadCompletionAction::Verify:
+        verifyAndPlaceFile(job, decision.temporaryPath, decision.metadataFiles);
+        break;
+    case DownloadCompletionAction::FallbackToSingle:
+        break;
+    }
     tasks_->item(job.row, 6)->setText("—"); tasks_->item(job.row, 8)->setText("—");
     activeFiles_.remove(reply); singleTransferSessions_.remove(job.row);
     reply->deleteLater(); session->deleteLater(); taskController_.releaseActiveSlot(job.row);
@@ -1842,45 +1830,33 @@ void MainWindow::startRangeDownload(const DownloadJob &job) {
             if (normalizedHost != downloadHost) saveHostRangeProfile(downloadHost, limit, networkSpeed, true);
         });
     connect(session, &RangeTransferSession::finished, this,
-        [this, session, job, downloadHost](int row, bool success, bool unsupported, bool canceled,
-                                          const QString &error, const QString &responseHost,
-                                          int observedLimit, bool throttled, double networkSpeed) {
-        if (success && !unsupported && !canceled && !throttled) {
-            const QString host = responseHost.toLower();
-            saveHostRangeProfile(host, observedLimit, networkSpeed, false);
-            if (host != downloadHost) saveHostRangeProfile(downloadHost, observedLimit, networkSpeed, false);
+        [this, session, downloadHost](const RangeTransferResult &result) {
+        const int row = result.job.row;
+        const DownloadCompletionDecision decision = DownloadCompletionProcessor::processRange(result);
+        if (result.success && !result.unsupportedRange && !result.canceled && !result.throttled) {
+            const QString host = result.connectionHost.toLower();
+            saveHostRangeProfile(host, result.maximumObservedRequests, result.networkBytesPerSecond, false);
+            if (host != downloadHost) saveHostRangeProfile(downloadHost, result.maximumObservedRequests, result.networkBytesPerSecond, false);
         }
         rangeDownloads_.remove(row);
         session->deleteLater();
         tasks_->item(row, 6)->setText("—");
         tasks_->item(row, 8)->setText("—");
-        const QString temp = job.destination + ".part";
-        if (unsupported) {
+        if (decision.action == DownloadCompletionAction::FallbackToSingle) {
             rangeDisabledRows_.insert(row);
-            QFile::remove(temp + ".chunks.json");
             tasks_->item(row, 2)->setText("排队中");
-            tasks_->item(row, 3)->setText("服务器不支持分块，改用单连接下载");
-            taskController_.enqueue(job);
-        } else if (canceled) {
-            QFile::remove(temp);
-            QFile::remove(temp + ".chunks.json");
+            tasks_->item(row, 3)->setText(decision.status);
+            taskController_.enqueue(decision.job);
+        } else if (decision.action == DownloadCompletionAction::Canceled) {
             tasks_->item(row, 2)->setText("—");
-            tasks_->item(row, 3)->setText("已取消");
-        } else if (!success) {
-            QString failure = error;
-            if (job.source == "ModelScope") {
-                static const QRegularExpression statusPattern("HTTP (\\d{3})");
-                const auto match = statusPattern.match(error);
-                if (match.hasMatch()) failure = modelScopeDownloadFailureMessage(match.captured(1).toInt(), error);
-            }
-            tasks_->item(row, 3)->setText("失败：" + failure);
-        } else if (QFileInfo(temp).size() != job.size) {
-            QFile::remove(temp);
-            QFile::remove(temp + ".chunks.json");
-            tasks_->item(row, 3)->setText("失败：分块文件大小校验不匹配");
-        } else verifyAndPlaceFile(job, temp, {temp + ".chunks.json"});
-        appendAppLogEntry(appLogFilePath(), "download", job.source + " | " +
-                          QFileInfo(job.destination).fileName() + " | " + tasks_->item(row, 3)->text());
+            tasks_->item(row, 3)->setText(decision.status);
+        } else if (decision.action == DownloadCompletionAction::Failed) {
+            tasks_->item(row, 3)->setText(decision.status);
+        } else if (decision.action == DownloadCompletionAction::Verify) {
+            verifyAndPlaceFile(decision.job, decision.temporaryPath, decision.metadataFiles);
+        }
+        appendAppLogEntry(appLogFilePath(), "download", result.job.source + " | " +
+                          QFileInfo(result.job.destination).fileName() + " | " + tasks_->item(row, 3)->text());
         taskController_.releaseActiveSlot(row);
         persistTaskHistory();
         startQueuedDownloads();
