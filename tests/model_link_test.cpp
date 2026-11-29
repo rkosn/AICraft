@@ -2485,6 +2485,20 @@ private slots:
         QVERIFY(!QFileInfo::exists(temporary.filePath("corrupt.bin.part")));
     }
     void mainWindowHasSeparatedNavigationPages() { QTemporaryDir temporary; QVERIFY(temporary.isValid()); QFile mainPy(temporary.filePath("main.py")); QVERIFY(mainPy.open(QIODevice::WriteOnly)); mainPy.close(); MainWindow window; window.comfyRoot_->setText(temporary.path()); auto *pages=window.findChild<QStackedWidget*>(); QVERIFY(pages); QCOMPARE(pages->count(),4); const auto nav=window.findChildren<QPushButton*>("nav"); QCOMPARE(nav.size(),4); nav[1]->click(); QCOMPARE(pages->currentIndex(),1); nav[2]->click(); QCOMPARE(pages->currentIndex(),2); QCOMPARE(window.findChild<QLabel*>("heading")->text(),QString("ComfyUI 插件")); nav[3]->click(); QCOMPARE(pages->currentIndex(),3); QCOMPARE(window.findChild<QLabel*>("heading")->text(),QString("设置")); }
+    void missingComfyUiPathShowsModalBeforeOpeningSettings() {
+        MainWindow window;
+        window.comfyRoot_->clear();
+        auto *pages=window.findChild<QStackedWidget*>();
+        auto *pluginNav=window.findChildren<QPushButton*>("nav").value(2);
+        QVERIFY(pages&&pluginNav);
+        QVERIFY(QTimer::singleShot(0,&window,[]{
+            auto *dialog=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if(dialog&&dialog->text().contains("ComfyUI 根目录"))dialog->button(QMessageBox::Ok)->click();
+        }));
+        pluginNav->click();
+        QCOMPARE(pages->currentIndex(),3);
+        QVERIFY(window.status_->text().contains("请在设置页配置 ComfyUI 目录"));
+    }
     void taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() {
         MainWindow window;
         window.resize(1280, 760);
