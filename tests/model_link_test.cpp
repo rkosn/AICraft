@@ -3280,6 +3280,32 @@ private slots:
         QCOMPARE(session.reply()->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl().path(), QString("/next"));
     }
 
+    void downloadTransferSessionCancelRemovesTemporaryState() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: keep-alive\r\n\r\n");
+            });
+        });
+        QTemporaryDir temporary;
+        QNetworkAccessManager network;
+        DownloadJob job{"cancel.bin", temporary.filePath("cancel.bin"),
+                         QUrl(QString("http://127.0.0.1:%1/file").arg(server.serverPort())),
+                         -1, 5, false, "直接链接"};
+        DownloadTransferSession session(&network, job, job.destination + ".part", job.destination + ".etag");
+        QSignalSpy completed(&session, &DownloadTransferSession::completed);
+        QVERIFY(session.start({}));
+        session.cancel(false);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
+        const auto result = qvariant_cast<DownloadTransferResult>(completed.takeFirst().at(0));
+        QVERIFY(result.canceled);
+        QVERIFY(!QFileInfo::exists(job.destination + ".part"));
+        QVERIFY(!QFileInfo::exists(job.destination + ".etag"));
+    }
+
     void singleConnectionResponseClassification() {
         QCOMPARE(classifyDownloadResponse(0, false, 0, 100, QString()), DownloadResponseAction::Ignore);
         QCOMPARE(classifyDownloadResponse(302, false, 0, 100, QString()), DownloadResponseAction::Ignore);
