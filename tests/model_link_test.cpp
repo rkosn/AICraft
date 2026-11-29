@@ -37,6 +37,7 @@
 #include <QStandardPaths>
 #include <QStyledItemDelegate>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkCookie>
 #include <QNetworkCookieJar>
 #include <QNetworkProxyFactory>
@@ -1537,6 +1538,77 @@ private slots:
         QCOMPARE(attempts.value("3-7"), 1);
         QCOMPARE(attempts.value("8-15"), 1);
         QFile downloaded(temporary.filePath("model.part"));
+        QVERIFY(downloaded.open(QIODevice::ReadOnly));
+        QCOMPARE(downloaded.readAll(), payload);
+    }
+    void rangeDownloaderRetriesThroughProxyAfterProxySwitch() {
+        const QByteArray payload("proxy-switch-ok");
+        QTcpServer firstProxy;
+        QTcpServer secondProxy;
+        QVERIFY(firstProxy.listen(QHostAddress::LocalHost, 0));
+        QVERIFY(secondProxy.listen(QHostAddress::LocalHost, 0));
+        QNetworkAccessManager network;
+        network.setProxy(QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"),
+                                       firstProxy.serverPort()));
+        int firstProxyRequests = 0;
+        int secondProxyRequests = 0;
+        connect(&firstProxy, &QTcpServer::newConnection, &firstProxy,
+                [&firstProxy, &network, &secondProxy, &firstProxyRequests] {
+            while (auto *socket = firstProxy.nextPendingConnection()) {
+                auto request = std::make_shared<QByteArray>();
+                connect(socket, &QTcpSocket::readyRead, socket,
+                        [socket, request, &network, &secondProxy, &firstProxyRequests] {
+                    *request += socket->readAll();
+                    if (!request->contains("\r\n\r\n") || socket->property("answered").toBool()) return;
+                    socket->setProperty("answered", true);
+                    ++firstProxyRequests;
+                    network.setProxy(QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"),
+                                                   secondProxy.serverPort()));
+                    socket->write("HTTP/1.1 206 Partial Content\r\nContent-Length: 15\r\n"
+                                  "Content-Range: bytes 0-14/15\r\nETag: \"proxy-v1\"\r\n"
+                                  "Connection: close\r\n\r\nproxy");
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        connect(&secondProxy, &QTcpServer::newConnection, &secondProxy,
+                [&secondProxy, payload, &secondProxyRequests] {
+            while (auto *socket = secondProxy.nextPendingConnection()) {
+                auto request = std::make_shared<QByteArray>();
+                connect(socket, &QTcpSocket::readyRead, socket,
+                        [socket, request, payload, &secondProxyRequests] {
+                    *request += socket->readAll();
+                    if (!request->contains("\r\n\r\n") || socket->property("answered").toBool()) return;
+                    socket->setProperty("answered", true);
+                    ++secondProxyRequests;
+                    const QRegularExpression rangePattern("Range: bytes=(\\d+)-(\\d+)",
+                                                          QRegularExpression::CaseInsensitiveOption);
+                    const auto match = rangePattern.match(QString::fromLatin1(*request));
+                    if (!match.hasMatch()) return;
+                    const int start = match.captured(1).toInt();
+                    const int end = match.captured(2).toInt();
+                    const QByteArray body = payload.mid(start, end - start + 1);
+                    socket->write("HTTP/1.1 206 Partial Content\r\nContent-Length: " +
+                                  QByteArray::number(body.size()) + "\r\nContent-Range: bytes " +
+                                  QByteArray::number(start) + "-" + QByteArray::number(end) +
+                                  "/15\r\nETag: \"proxy-v1\"\r\nConnection: close\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        RangeDownloader downloader(&network, QUrl("http://origin.example/model.bin"),
+                                   temporary.filePath("proxy-switch.part"), payload.size(), 1, {});
+        QSignalSpy finished(&downloader, &RangeDownloader::finished);
+        downloader.start();
+        QVERIFY(finished.wait(5000));
+        const auto result = finished.takeFirst();
+        QVERIFY2(result[0].toBool(), qPrintable(result[3].toString()));
+        QCOMPARE(firstProxyRequests, 1);
+        QCOMPARE(secondProxyRequests, 1);
+        QFile downloaded(temporary.filePath("proxy-switch.part"));
         QVERIFY(downloaded.open(QIODevice::ReadOnly));
         QCOMPARE(downloaded.readAll(), payload);
     }
