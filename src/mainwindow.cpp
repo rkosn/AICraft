@@ -6,6 +6,7 @@
 #include "download_task_history.h"
 #include "download_task_controller.h"
 #include "download_response.h"
+#include "download_file_writer.h"
 #include "download_task_widgets.h"
 #include "model_link.h"
 #include "modelscope_tree.h"
@@ -2077,9 +2078,9 @@ void MainWindow::startQueuedDownloads() {
 bool MainWindow::writeReplyData(QNetworkReply *reply) {
     if (!activeFiles_.contains(reply)) return false;
     const QByteArray bytes = reply->readAll();
-    if (writeAll(*activeFiles_.value(reply), bytes)) {
-        if (!bytes.isEmpty())
-            reply->setProperty("diskBytesWritten", reply->property("diskBytesWritten").toLongLong() + bytes.size());
+    qint64 writtenBytes = reply->property("diskBytesWritten").toLongLong();
+    if (writeDownloadBytes(*activeFiles_.value(reply), bytes, writtenBytes)) {
+        reply->setProperty("diskBytesWritten", writtenBytes);
         return true;
     }
     writeFailedReplies_.insert(reply);

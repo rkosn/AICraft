@@ -20,6 +20,7 @@
 #include "../src/download_task_history.h"
 #include "../src/download_task_controller.h"
 #include "../src/download_response.h"
+#include "../src/download_file_writer.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -3189,6 +3190,20 @@ private slots:
         QCOMPARE(classifyDownloadResponse(206, true, 32, 100, "bytes 32-99/101"), DownloadResponseAction::InvalidRange);
         QCOMPARE(classifyDownloadResponse(206, true, 32, -1, "bytes 32-99/*"), DownloadResponseAction::Accept);
         QCOMPARE(classifyDownloadResponse(204, false, 0, 100, QString()), DownloadResponseAction::Discard);
+    }
+
+    void downloadFileWriterTracksOnlySuccessfulWrites() {
+        QByteArray bytes;
+        QBuffer output(&bytes);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        qint64 written = 7;
+        QVERIFY(writeDownloadBytes(output, QByteArray("payload"), written));
+        QCOMPARE(bytes, QByteArray("payload"));
+        QCOMPARE(written, qint64(14));
+
+        output.close();
+        QVERIFY(!writeDownloadBytes(output, QByteArray("lost"), written));
+        QCOMPARE(written, qint64(14));
     }
 
     void downloadTaskControllerOwnsQueueAndPauseOverrides() {
