@@ -50,8 +50,19 @@ void DownloadTaskController::remapRows(const QVector<int> &oldToNew) {
     pending_ = std::move(remappedQueue);
 }
 
-bool DownloadTaskController::canStart(int activeCount, int maximumCount) const {
-    return !globallyPaused_ && activeCount < maximumCount && !pending_.isEmpty();
+bool DownloadTaskController::canStart(int maximumCount) const {
+    return !globallyPaused_ && activeCount() < maximumCount && !pending_.isEmpty();
+}
+
+bool DownloadTaskController::takeNextForStart(int maximumCount, DownloadJob &job) {
+    if (!canStart(maximumCount)) return false;
+    job = pending_.dequeue();
+    activeRows_.insert(job.row);
+    return true;
+}
+
+void DownloadTaskController::releaseActiveSlot(int row) {
+    activeRows_.remove(row);
 }
 
 bool DownloadTaskController::containsQueuedRow(int row) const {

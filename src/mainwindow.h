@@ -176,7 +176,6 @@ private:
     QSet<QNetworkReply*> canceledDownloadReplies_;
     QSet<QNetworkReply*> invalidRangeReplies_;
     QSet<QNetworkReply*> writeFailedReplies_;
-    int activeDownloads_ = 0;
     bool darkTheme_ = false;
     int lastSortedTaskColumn_ = -1;
     Qt::SortOrder lastTaskSortOrder_ = Qt::DescendingOrder;

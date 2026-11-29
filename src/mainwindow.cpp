@@ -817,7 +817,7 @@ void MainWindow::saveTaskTableColumnWidths() const {
 
 bool MainWindow::sortTasksByColumn(int column, Qt::SortOrder order) {
     if (column < 0 || column >= tasks_->columnCount() || column == 4 || tasks_->isColumnHidden(column)) return false;
-    if (activeDownloads_ > 0 || taskController_.hasPending() ||
+    if (taskController_.activeCount() > 0 || taskController_.hasPending() ||
         !activeFiles_.isEmpty() || !rangeDownloads_.isEmpty()) return false;
     for (int row = 0; row < tasks_->rowCount(); ++row)
         if (isActiveDownloadState(tasks_->item(row, 3)->text())) return false;
@@ -1414,11 +1414,12 @@ void MainWindow::pauseTask(int row) {
     taskController_.pauseTask(row);
     if (rangeDownloads_.contains(row)) {
         auto *worker = rangeDownloads_.take(row);
+        disconnect(worker, nullptr, this, nullptr);
         tasks_->item(row, 5)->setText(formatTransferProgress(worker->receivedBytes(),
                                                             downloadJobs_.value(row).size));
         connect(worker, &RangeDownloader::shutdownComplete, worker, &QObject::deleteLater);
         worker->shutdown(false);
-        activeDownloads_ = qMax(0, activeDownloads_ - 1);
+        taskController_.releaseActiveSlot(row);
     }
     if (downloadJobs_.contains(row)) {
         const QString partialPath = downloadJobs_.value(row).destination + ".part";
@@ -1438,7 +1439,7 @@ void MainWindow::pauseTask(int row) {
             }
             file->deleteLater();
             reply->deleteLater();
-            activeDownloads_ = qMax(0, activeDownloads_ - 1);
+            taskController_.releaseActiveSlot(row);
             tasks_->item(row, 5)->setText(formatTransferProgress(QFileInfo(partialPath).size(), downloadJobs_.value(row).size));
             break;
         }
@@ -1687,9 +1688,10 @@ void MainWindow::removeSelectedTasks() {
             ++stoppedTasks;
         if (rangeDownloads_.contains(row)) {
             auto *worker = rangeDownloads_.take(row);
+            disconnect(worker, nullptr, this, nullptr);
             connect(worker, &RangeDownloader::shutdownComplete, worker, &QObject::deleteLater);
             worker->shutdown(false);
-            activeDownloads_ = qMax(0, activeDownloads_ - 1);
+            taskController_.releaseActiveSlot(row);
         }
         for (auto it = activeFiles_.begin(); it != activeFiles_.end(); ++it) {
             if (!sameWindowsPath(it.value()->fileName(), partialPath)) continue;
@@ -1701,7 +1703,7 @@ void MainWindow::removeSelectedTasks() {
             file->close();
             file->deleteLater();
             reply->deleteLater();
-            activeDownloads_ = qMax(0, activeDownloads_ - 1);
+            taskController_.releaseActiveSlot(row);
             break;
         }
         auto removeIfPresent = [&localFileRemovalFailed](const QString &path) {
@@ -1782,11 +1784,12 @@ void MainWindow::deleteAllTasks() {
 void MainWindow::startQueuedDownloads() {
     const int requestBudget = effectiveRequestLimit(QThread::idealThreadCount());
     const int maximumFiles = qMin(concurrency_->value(), requestBudget);
-    while (taskController_.canStart(activeDownloads_, maximumFiles)) {
-        const DownloadJob job = taskController_.takeNext();
-        if (job.row < 0 || job.row >= tasks_->rowCount() || tasks_->item(job.row, 3)->text() == "已暂停")
+    DownloadJob job;
+    while (taskController_.takeNextForStart(maximumFiles, job)) {
+        if (job.row < 0 || job.row >= tasks_->rowCount() || tasks_->item(job.row, 3)->text() == "已暂停") {
+            taskController_.releaseActiveSlot(job.row);
             continue;
-        ++activeDownloads_;
+        }
         const QString temp = job.destination + ".part";
         if (!QFileInfo::exists(temp)) {
             tasks_->item(job.row, 2)->setText(job.size >= 0 ? "0%" : "—");
@@ -1799,7 +1802,7 @@ void MainWindow::startQueuedDownloads() {
 
         if (!QDir().mkpath(QFileInfo(job.destination).absolutePath())) {
             tasks_->item(job.row, 3)->setText("失败：无法创建保存目录");
-            --activeDownloads_;
+            taskController_.releaseActiveSlot(job.row);
             persistTaskHistory();
             continue;
         }
@@ -1833,7 +1836,7 @@ void MainWindow::startQueuedDownloads() {
                 !DownloadResourcePolicy::hasEnoughDiskSpace(destinationStorage.bytesAvailable(), job.size, downloadedBytes)) {
                 tasks_->item(job.row, 3)->setText(QString("失败：磁盘空间不足，还需 %1 可用空间")
                     .arg(formatFileSize(DownloadResourcePolicy::remainingDownloadBytes(job.size, downloadedBytes))));
-                --activeDownloads_;
+                taskController_.releaseActiveSlot(job.row);
                 persistTaskHistory();
                 continue;
             }
@@ -1854,7 +1857,7 @@ void MainWindow::startQueuedDownloads() {
             appendAppLogEntry(appLogFilePath(), "download", job.source + " | " +
                               QFileInfo(job.destination).fileName() + " | 失败：无法创建临时文件");
             file->deleteLater();
-            --activeDownloads_;
+            taskController_.releaseActiveSlot(job.row);
             persistTaskHistory();
             continue;
         }
@@ -2006,14 +2009,14 @@ void MainWindow::startQueuedDownloads() {
                         ? "失败：下载重定向地址不安全、无效或超过 5 次。"
                         : "失败：无法回退重定向响应数据，临时文件已丢弃。");
                     appendAppLogEntry(appLogFilePath(), "download", job.source + " | " + QFileInfo(job.destination).fileName() + " | 重定向失败");
-                    --activeDownloads_;
+                    taskController_.releaseActiveSlot(job.row);
                     persistTaskHistory();
                     startQueuedDownloads();
                     return;
                 }
                 taskController_.prepend(redirected);
                 tasks_->item(job.row, 3)->setText("正在跟随安全重定向…");
-                --activeDownloads_;
+                taskController_.releaseActiveSlot(job.row);
                 persistTaskHistory();
                 startQueuedDownloads();
                 return;
@@ -2075,7 +2078,7 @@ void MainWindow::startQueuedDownloads() {
             activeFiles_.remove(reply);
             file->deleteLater();
             reply->deleteLater();
-            --activeDownloads_;
+            taskController_.releaseActiveSlot(job.row);
             persistTaskHistory();
             startQueuedDownloads();
         });
@@ -2187,7 +2190,7 @@ void MainWindow::startRangeDownload(const DownloadJob &job) {
         }
         appendAppLogEntry(appLogFilePath(), "download", job.source + " | " +
                           QFileInfo(job.destination).fileName() + " | " + tasks_->item(job.row, 3)->text());
-        --activeDownloads_;
+        taskController_.releaseActiveSlot(job.row);
         persistTaskHistory();
         startQueuedDownloads();
     });

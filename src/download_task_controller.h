@@ -17,7 +17,10 @@ public:
     void resumeTask(int row, bool activeTransfer);
     void remapRows(const QVector<int> &oldToNew);
 
-    bool canStart(int activeCount, int maximumCount) const;
+    bool canStart(int maximumCount) const;
+    bool takeNextForStart(int maximumCount, DownloadJob &job);
+    void releaseActiveSlot(int row);
+    int activeCount() const { return activeRows_.size(); }
     bool hasPending() const { return !pending_.isEmpty(); }
     int pendingCount() const { return pending_.size(); }
     const DownloadJob &firstPending() const { return pending_.head(); }
@@ -30,6 +33,7 @@ public:
 
 private:
     QQueue<DownloadJob> pending_;
+    QSet<int> activeRows_;
     QSet<int> resumedDuringGlobalPause_;
     QSet<int> individuallyPaused_;
     bool globallyPaused_ = false;

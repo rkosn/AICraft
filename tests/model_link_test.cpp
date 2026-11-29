@@ -3181,18 +3181,32 @@ private slots:
         DownloadTaskController controller;
         DownloadJob first{"first.bin", "D:/models/first.bin", QUrl("https://example.com/first"), 10, 3};
         DownloadJob second{"second.bin", "D:/models/second.bin", QUrl("https://example.com/second"), 20, 4};
-        QVERIFY(!controller.canStart(0, 2));
+        QVERIFY(!controller.canStart(2));
         controller.enqueue(first);
         controller.enqueue(second);
         QCOMPARE(controller.pendingCount(), 2);
-        QVERIFY(controller.canStart(1, 2));
-        QCOMPARE(controller.takeNext().row, 3);
+        QVERIFY(controller.canStart(2));
+        DownloadJob scheduled;
+        QVERIFY(controller.takeNextForStart(1, scheduled));
+        QCOMPARE(scheduled.row, 3);
+        QCOMPARE(controller.activeCount(), 1);
+        QVERIFY(!controller.canStart(1));
+        QVERIFY(controller.takeNextForStart(2, scheduled));
+        QCOMPARE(scheduled.row, 4);
+        QCOMPARE(controller.activeCount(), 2);
+        controller.releaseActiveSlot(3);
+        controller.releaseActiveSlot(3);
+        QCOMPARE(controller.activeCount(), 1);
+        controller.releaseActiveSlot(4);
+        QCOMPARE(controller.activeCount(), 0);
         controller.prepend(first);
         QCOMPARE(controller.firstPending().row, 3);
         controller.removeQueuedRows(QSet<int>{4});
         QCOMPARE(controller.pendingCount(), 1);
 
         controller.setGloballyPaused(true);
+        QVERIFY(!controller.canStart(2));
+        QVERIFY(!controller.takeNextForStart(2, scheduled));
         QVERIFY(controller.isTaskPaused(3));
         QVERIFY(controller.isTaskPaused(4));
         controller.resumeTask(3, true);
@@ -3725,7 +3739,9 @@ private slots:
         QCOMPARE(partial->write("abcd"), qint64(4));
         partial->flush();
         window.activeFiles_.insert(reply, partial);
-        ++window.activeDownloads_;
+        window.taskController_.enqueue(job);
+        DownloadJob scheduled;
+        QVERIFY(window.taskController_.takeNextForStart(1, scheduled));
         QTRY_VERIFY_WITH_TIMEOUT(acceptedConnections > 0, 3000);
         tasks->selectRow(row);
         QVERIFY(remove->isEnabled());
@@ -3740,7 +3756,7 @@ private slots:
         QVERIFY(promptExplainsStop);
         QCOMPARE(tasks->rowCount(), row);
         QVERIFY(window.activeFiles_.isEmpty());
-        QCOMPARE(window.activeDownloads_, 0);
+        QCOMPARE(window.taskController_.activeCount(), 0);
         QVERIFY(!QFileInfo::exists(destination + ".part"));
     }
     void deleteAllTasksRemovesRecordsAndPartialFilesOnly() {
@@ -4544,7 +4560,7 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(&window, "startQueuedDownloads", Qt::DirectConnection));
 
         QVERIFY(window.tasks_->item(0, 3)->text().startsWith("失败：磁盘空间不足"));
-        QCOMPARE(window.activeDownloads_, 0);
+        QCOMPARE(window.taskController_.activeCount(), 0);
         QVERIFY(!window.taskController_.hasPending());
         QVERIFY(!QFileInfo::exists(destination + ".part"));
     }
@@ -4571,7 +4587,7 @@ private slots:
         QVERIFY(!window.taskController_.isGloballyPaused());
         QCOMPARE(toggle->text(), QString("暂停全部下载"));
         QCOMPARE(window.tasks_->item(0, 3)->text(), QString("下载中"));
-        QCOMPARE(window.activeDownloads_, 1);
+        QCOMPARE(window.taskController_.activeCount(), 1);
     }
     void downloadControlsExplainSelectedAndGlobalActions() {
         MainWindow window;
