@@ -30,6 +30,24 @@ void ModelLinkTest::pluginDependencyCoordinatorPreparesSafePythonPipCommand() {
              ComfyPluginDependencyInstall::Status::MissingPython);
 }
 
+void ModelLinkTest::pluginDependencyCoordinatorBuildsCompletionOutcome() {
+    const QString customNodes = "C:/Comfy/custom_nodes";
+    const auto success = ComfyPluginDependencyCoordinator::complete(
+        "node-a", customNodes, true, false, false, {}, true);
+    QCOMPARE(success.pluginPath, QDir(customNodes).filePath("node-a"));
+    QVERIFY(success.shouldOfferDirectory);
+    QVERIFY(success.statusMessage.contains("完成"));
+
+    const auto failure = ComfyPluginDependencyCoordinator::complete(
+        "node-a", customNodes, false, false, false, "pip failed", true);
+    QVERIFY(!failure.shouldOfferDirectory);
+    QVERIFY(failure.statusMessage.contains("pip failed"));
+
+    const auto canceled = ComfyPluginDependencyCoordinator::complete(
+        "node-a", customNodes, false, true, false, {}, false);
+    QVERIFY(canceled.statusMessage.contains("取消"));
+}
+
 void ModelLinkTest::pluginSearchResultRowsEmitInstallRequest() {
     ComfyPluginPage page;
     QSignalSpy install(&page, &ComfyPluginPage::installRepositoryRequested);

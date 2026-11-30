@@ -666,20 +666,15 @@ void MainWindow::showComfyDependencyOutput(const QString &name,const QString &te
 
 void MainWindow::finishComfyDependencyUi(const QString &name,bool success,bool canceled,
                                          bool failedToStart,const QString &failureSummary) {
-    const QString pluginPath=QDir(QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes")).filePath(name);
-    if(failedToStart)
-        status_->setText("无法启动指定的 ComfyUI Python，请确认路径有效且该环境可以运行。 ");
-    else if(canceled)
-        status_->setText("已取消插件依赖安装："+name);
-    else if(success)
-        status_->setText("插件依赖安装完成："+name);
-    else
-        status_->setText("插件依赖安装失败："+name+"。"+failureSummary);
-
+    const auto completion = ComfyPluginDependencyCoordinator::complete(
+        name, QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes"),
+        success, canceled, failedToStart, failureSummary,
+        openInstallDialogAfterDependencies_.remove(name) > 0);
+    status_->setText(completion.statusMessage);
     comfyPluginPage_->finishDependencyInstall(success, canceled, dependencyInstaller_->activeCount());
-    const bool openAfter=openInstallDialogAfterDependencies_.remove(name);
     refreshComfyPlugins();
-    if(openAfter&&success)showInstalledPluginDialog(name,pluginPath);
+    if(completion.shouldOfferDirectory)
+        showInstalledPluginDialog(name, completion.pluginPath);
 }
 
 void MainWindow::showInstalledPluginDialog(const QString &name,const QString &path) {

@@ -14,6 +14,12 @@ struct ComfyPluginDependencyInstall {
     QStringList arguments;
 };
 
+struct ComfyPluginDependencyCompletion {
+    QString pluginPath;
+    QString statusMessage;
+    bool shouldOfferDirectory = false;
+};
+
 class ComfyPluginDependencyCoordinator final {
 public:
     static ComfyPluginDependencyInstall prepare(const QString &name,
@@ -22,4 +28,7 @@ public:
                                                 const ComfyDependencyInstaller *installer);
     static bool start(const ComfyPluginDependencyInstall &install,
                       ComfyDependencyInstaller *installer);
+    static ComfyPluginDependencyCompletion complete(const QString &name,
+        const QString &customNodesPath, bool success, bool canceled, bool failedToStart,
+        const QString &failureSummary, bool offerDirectory);
 };

@@ -40,3 +40,20 @@ bool ComfyPluginDependencyCoordinator::start(const ComfyPluginDependencyInstall 
     return install.status == ComfyPluginDependencyInstall::Status::Ready && installer &&
            installer->start(install.name, install.pythonPath, install.arguments, install.pluginPath);
 }
+
+ComfyPluginDependencyCompletion ComfyPluginDependencyCoordinator::complete(
+    const QString &name, const QString &customNodesPath, bool success, bool canceled,
+    bool failedToStart, const QString &failureSummary, bool offerDirectory) {
+    ComfyPluginDependencyCompletion result;
+    result.pluginPath = QDir(customNodesPath).filePath(name);
+    result.shouldOfferDirectory = offerDirectory && success;
+    if (failedToStart)
+        result.statusMessage = "无法启动指定的 ComfyUI Python，请确认路径有效且该环境可以运行。 ";
+    else if (canceled)
+        result.statusMessage = "已取消插件依赖安装：" + name;
+    else if (success)
+        result.statusMessage = "插件依赖安装完成：" + name;
+    else
+        result.statusMessage = "插件依赖安装失败：" + name + "。" + failureSummary;
+    return result;
+}
