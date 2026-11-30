@@ -6,10 +6,18 @@
 #include <QNetworkReply>
 #include <QQueue>
 #include <QSet>
+#include <QStringList>
 #include <QVector>
+
+struct DownloadTaskSelectionActions {
+    bool canPause = false;
+    bool canContinue = false;
+    bool canRemove = false;
+};
 
 class DownloadTaskController final {
 public:
+    static DownloadTaskSelectionActions selectionActions(const QStringList &states);
     bool isGloballyPaused() const { return globallyPaused_; }
     void setGloballyPaused(bool paused);
     void toggleGlobalPause();

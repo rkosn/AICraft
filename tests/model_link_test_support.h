@@ -384,6 +384,7 @@ private slots:
     void pluginDependencyCoordinatorPreparesSafePythonPipCommand();
     void pluginDependencyCoordinatorBuildsCompletionOutcome();
     void downloadTaskPageEmitsActionRequests();
+    void downloadTaskControllerCalculatesSelectedActionAvailability();
     void downloadCompletionProcessorRequeuesSafeRedirectAndRewindsPartial();
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();

@@ -1,5 +1,26 @@
 #include "model_link_test_support.h"
 
+void ModelLinkTest::downloadTaskControllerCalculatesSelectedActionAvailability() {
+    const auto none = DownloadTaskController::selectionActions({});
+    QVERIFY(!none.canPause);
+    QVERIFY(!none.canContinue);
+    QVERIFY(!none.canRemove);
+
+    const auto active = DownloadTaskController::selectionActions({"下载中", "失败：网络错误"});
+    QVERIFY(active.canPause);
+    QVERIFY(active.canContinue);
+    QVERIFY(active.canRemove);
+
+    const auto verifying = DownloadTaskController::selectionActions({"已暂停", "校验中"});
+    QVERIFY(verifying.canContinue);
+    QVERIFY(!verifying.canRemove);
+
+    const auto retrying = DownloadTaskController::selectionActions({"等待自动重试（1/3）"});
+    QVERIFY(retrying.canPause);
+    QVERIFY(!retrying.canContinue);
+    QVERIFY(retrying.canRemove);
+}
+
 void ModelLinkTest::largeRangeTemporaryFilesUseSparseAllocation() {
 #ifdef Q_OS_WIN
         QTemporaryDir temporary;

@@ -3,6 +3,18 @@
 
 #include <utility>
 
+DownloadTaskSelectionActions DownloadTaskController::selectionActions(const QStringList &states) {
+    DownloadTaskSelectionActions actions;
+    actions.canRemove = !states.isEmpty();
+    for (const QString &state : states) {
+        actions.canPause |= state == "下载中" || state == "排队中" || state.startsWith("等待自动重试");
+        actions.canContinue |= state == "已暂停" || state == "已取消" ||
+                               state.startsWith("失败") || state.startsWith("上次运行中断");
+        actions.canRemove &= state != "校验中" && state != "取消中";
+    }
+    return actions;
+}
+
 void DownloadTaskController::setGloballyPaused(bool paused) {
     globallyPaused_ = paused;
 }

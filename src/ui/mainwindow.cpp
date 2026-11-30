@@ -854,18 +854,16 @@ void MainWindow::updateTaskSelectionActions() {
     if (!tasks_ || !taskSelectionSummary_) return;
     const auto selected = tasks_->selectionModel()->selectedRows();
     taskSelectionSummary_->setText(QString("已选 %1 项").arg(selected.size()));
-    bool canPause = false, canContinue = false, canRemove = !selected.isEmpty();
+    QStringList states;
     for (const auto &index : selected) {
         const auto *statusItem = tasks_->item(index.row(), 3);
         if (!statusItem) continue;
-        const QString state = statusItem->text();
-        canPause |= state == "下载中" || state == "排队中" || state.startsWith("等待自动重试");
-        canContinue |= state == "已暂停" || state == "已取消" || state.startsWith("失败") || state.startsWith("上次运行中断");
-        canRemove &= state != "校验中" && state != "取消中";
+        states.append(statusItem->text());
     }
-    if (auto *button = findChild<QPushButton*>("pauseSelectedTasks")) button->setEnabled(canPause);
-    if (auto *button = findChild<QPushButton*>("resumeSelectedTasks")) button->setEnabled(canContinue);
-    if (auto *button = findChild<QPushButton*>("removeSelectedTasks")) button->setEnabled(canRemove);
+    const auto actions = DownloadTaskController::selectionActions(states);
+    if (auto *button = findChild<QPushButton*>("pauseSelectedTasks")) button->setEnabled(actions.canPause);
+    if (auto *button = findChild<QPushButton*>("resumeSelectedTasks")) button->setEnabled(actions.canContinue);
+    if (auto *button = findChild<QPushButton*>("removeSelectedTasks")) button->setEnabled(actions.canRemove);
 }
 
 void MainWindow::queueTaskProgress(int row, qint64 received, qint64 total,
