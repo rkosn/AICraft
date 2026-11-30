@@ -1,5 +1,35 @@
 #include "model_link_test_support.h"
 
+void ModelLinkTest::pluginDependencyCoordinatorPreparesSafePythonPipCommand() {
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString customNodes = temporary.filePath("custom_nodes");
+    const QString plugin = QDir(customNodes).filePath("sample-node");
+    QVERIFY(QDir().mkpath(plugin));
+    QFile requirements(QDir(plugin).filePath("requirements-extra.txt"));
+    QVERIFY(requirements.open(QIODevice::WriteOnly));
+    requirements.write("sample-package\n");
+    requirements.close();
+    const QString python = temporary.filePath("python.exe");
+    QFile pythonFile(python);
+    QVERIFY(pythonFile.open(QIODevice::WriteOnly));
+    pythonFile.write("test stub");
+    pythonFile.close();
+    ComfyDependencyInstaller installer;
+
+    const auto prepared = ComfyPluginDependencyCoordinator::prepare(
+        "sample-node", customNodes, python, &installer);
+    QCOMPARE(prepared.status, ComfyPluginDependencyInstall::Status::Ready);
+    QCOMPARE(prepared.pythonPath, python);
+    QCOMPARE(prepared.arguments.mid(0, 5),
+             QStringList({"-m", "pip", "--disable-pip-version-check", "--no-input", "install"}));
+    QCOMPARE(prepared.arguments.mid(5), QStringList({"-r", QDir(plugin).filePath("requirements-extra.txt")}));
+    QCOMPARE(ComfyPluginDependencyCoordinator::prepare("../escape", customNodes, python, &installer).status,
+             ComfyPluginDependencyInstall::Status::InvalidPlugin);
+    QCOMPARE(ComfyPluginDependencyCoordinator::prepare("sample-node", customNodes, {}, &installer).status,
+             ComfyPluginDependencyInstall::Status::MissingPython);
+}
+
 void ModelLinkTest::pluginSearchResultRowsEmitInstallRequest() {
     ComfyPluginPage page;
     QSignalSpy install(&page, &ComfyPluginPage::installRepositoryRequested);

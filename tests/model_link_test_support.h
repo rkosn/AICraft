@@ -17,6 +17,7 @@
 #include "../src/comfyui/comfy_plugin_utils.h"
 #include "../src/comfyui/comfy_plugin_search_coordinator.h"
 #include "../src/comfyui/comfy_plugin_page.h"
+#include "../src/comfyui/comfy_plugin_dependency_coordinator.h"
 #include "../src/ui/download_task_page.h"
 #include "../src/ui/download_task_widgets.h"
 #include "../src/download/download_task_history.h"
@@ -380,6 +381,7 @@ private slots:
     void comfyPluginSearchCoordinatorParsesGitHubAndGitLabResults();
     void installedPluginRowsRenderAndEmitActionSignals();
     void pluginSearchResultRowsEmitInstallRequest();
+    void pluginDependencyCoordinatorPreparesSafePythonPipCommand();
     void downloadCompletionProcessorRequeuesSafeRedirectAndRewindsPartial();
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();

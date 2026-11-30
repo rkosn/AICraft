@@ -4,6 +4,7 @@
 #include "comfy_plugin_page.h"
 #include "comfy_plugin_search_coordinator.h"
 #include "comfy_plugin_repository_coordinator.h"
+#include "comfy_plugin_dependency_coordinator.h"
 #include "download_task_page.h"
 #include "download_task_history.h"
 #include "download_task_controller.h"
@@ -623,17 +624,25 @@ void MainWindow::refreshComfyPlugins() {
 }
 
 void MainWindow::installComfyPluginDependencies(const QString &name) {
-    if(name.isEmpty()||safeLeafName(name)!=name||dependencyInstaller_->isRunning(name))return;
-    const QString pluginPath=QDir(QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes")).filePath(name);
-    const QStringList requirementFiles=ComfyPluginUtils::requirementFiles(pluginPath);
-    const QString python=comfyPython_->text().trimmed();
-    if(requirementFiles.isEmpty()){status_->setText("该插件没有 requirements.txt 或 requirements*.txt，无需安装依赖。");if(openInstallDialogAfterDependencies_.remove(name))showInstalledPluginDialog(name,pluginPath);return;}
-    if(python.isEmpty()||!QFileInfo(python).isFile()){openInstallDialogAfterDependencies_.remove(name);promptForComfyPythonPath();return;}
-    QStringList pipArguments{"-m","pip","--disable-pip-version-check","--no-input","install"};
-    for(const QString &file:requirementFiles)pipArguments<<"-r"<<QDir(pluginPath).filePath(file);
+    const QString customNodesPath = QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes");
+    const auto install = ComfyPluginDependencyCoordinator::prepare(
+        name, customNodesPath, comfyPython_->text(), dependencyInstaller_);
+    using Status = ComfyPluginDependencyInstall::Status;
+    if (install.status == Status::InvalidPlugin || install.status == Status::AlreadyRunning) return;
+    if (install.status == Status::NoRequirements) {
+        status_->setText("该插件没有 requirements.txt 或 requirements*.txt，无需安装依赖。");
+        if (openInstallDialogAfterDependencies_.remove(name))
+            showInstalledPluginDialog(name, install.pluginPath);
+        return;
+    }
+    if (install.status == Status::MissingPython) {
+        openInstallDialogAfterDependencies_.remove(name);
+        promptForComfyPythonPath();
+        return;
+    }
     comfyPluginPage_->beginDependencyInstall(name);
     status_->setText("正在为插件安装 Python 依赖："+name+"…");
-    if(!dependencyInstaller_->start(name,python,pipArguments,pluginPath)) {
+    if (!ComfyPluginDependencyCoordinator::start(install, dependencyInstaller_)) {
         status_->setText("该插件的依赖安装任务已在运行。 ");
         return;
     }
