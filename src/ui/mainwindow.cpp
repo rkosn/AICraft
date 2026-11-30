@@ -2,6 +2,7 @@
 #include "comfy_dependency_installer.h"
 #include "comfy_plugin_utils.h"
 #include "comfy_plugin_page.h"
+#include "comfy_plugin_search_coordinator.h"
 #include "download_task_page.h"
 #include "download_task_history.h"
 #include "download_task_controller.h"
@@ -199,6 +200,25 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  network_->setObjectName("networkManager");
  network_->setCookieJar(new ModelScopeCookieJar);
  repositoryResolver_ = new RepositoryResolver(network_, this);
+ pluginSearchCoordinator_ = new ComfyPluginSearchCoordinator(network_, this);
+ connect(pluginSearchCoordinator_, &ComfyPluginSearchCoordinator::repositoryFound, this,
+         [this](const ComfyPluginSearchResult &result) {
+     const int row = pluginResults_->rowCount();
+     pluginResults_->insertRow(row);
+     pluginResults_->setItem(row, 0, new QTableWidgetItem(result.name));
+     pluginResults_->setItem(row, 1, new QTableWidgetItem(result.description));
+     auto *install = new QPushButton("安装");
+     install->setObjectName("installComfyPlugin");
+     pluginResults_->setCellWidget(row, 2, install);
+     connect(install, &QPushButton::clicked, this,
+             [this, url = result.url] { installComfyPlugin(url); });
+ });
+ connect(pluginSearchCoordinator_, &ComfyPluginSearchCoordinator::platformFinished, this,
+         [this](const QString &platform, int resultCount, const QString &error) {
+     if (!error.isEmpty()) status_->setText(platform + " 搜索失败：" + error);
+     else status_->setText(QString("%1 搜索完成，找到 %2 个公开仓库。")
+                               .arg(platform).arg(resultCount));
+ });
  connect(repositoryResolver_, &RepositoryResolver::progress, this, [this](const QString &message) {
      status_->setText(message);
  });
@@ -530,32 +550,7 @@ void MainWindow::searchComfyPlugins() {
     }
     pluginResults_->setRowCount(0);
     status_->setText("正在搜索 GitHub 与 GitLab 公开仓库…");
-    const auto addResults = [this](QNetworkReply *reply, const QString &platform) {
-        const QByteArray payload = reply->readAll();
-        const QJsonDocument doc = QJsonDocument::fromJson(payload);
-        const QJsonArray values = platform == "GitHub" ? doc.object().value("items").toArray() : doc.array();
-        for (const auto &value : values) {
-            const auto object = value.toObject();
-            const QString name = platform == "GitHub" ? object.value("full_name").toString() : object.value("path_with_namespace").toString();
-            const QString url = platform == "GitHub" ? object.value("html_url").toString() : object.value("web_url").toString();
-            if (name.isEmpty() || url.isEmpty()) continue;
-            const int row = pluginResults_->rowCount(); pluginResults_->insertRow(row);
-            pluginResults_->setItem(row,0,new QTableWidgetItem(name));
-            QString description = object.value("description").toString();
-            if (platform == "GitHub") description += QString("  ★ %1").arg(object.value("stargazers_count").toInt());
-            pluginResults_->setItem(row,1,new QTableWidgetItem(description));
-            auto *install = new QPushButton("安装"); install->setObjectName("installComfyPlugin");
-            pluginResults_->setCellWidget(row,2,install);
-            connect(install,&QPushButton::clicked,this,[this,url]{installComfyPlugin(url);});
-        }
-        status_->setText(QString("%1 搜索完成，找到 %2 个公开仓库。").arg(platform).arg(values.size()));
-        reply->deleteLater();
-    };
-    QNetworkRequest github(QUrl("https://api.github.com/search/repositories?q=" + QString::fromLatin1(QUrl::toPercentEncoding(term + " ComfyUI")) + "&per_page=20"));
-    github.setRawHeader("Accept","application/vnd.github+json"); github.setRawHeader("User-Agent","AICraft");
-    auto *gh=network_->get(github); connect(gh,&QNetworkReply::finished,this,[this,gh,addResults]{if(gh->error()==QNetworkReply::NoError)addResults(gh,"GitHub");else{status_->setText("GitHub 搜索失败："+gh->errorString());gh->deleteLater();}});
-    QNetworkRequest gitlab(QUrl("https://gitlab.com/api/v4/projects?simple=true&visibility=public&per_page=20&search=" + QString::fromLatin1(QUrl::toPercentEncoding(term + " ComfyUI"))));
-    auto *gl=network_->get(gitlab); connect(gl,&QNetworkReply::finished,this,[this,gl,addResults]{if(gl->error()==QNetworkReply::NoError)addResults(gl,"GitLab");else{status_->setText("GitLab 搜索失败："+gl->errorString());gl->deleteLater();}});
+    pluginSearchCoordinator_->search(term);
 }
 
 void MainWindow::refreshComfyPlugins() {

@@ -24,6 +24,7 @@ class QTabBar;
 class QProgressBar;
 class QPlainTextEdit;
 class ComfyDependencyInstaller;
+class ComfyPluginSearchCoordinator;
 #include "hf_tree.h"
 #include "range_transfer_session.h"
 class MainWindow : public QMainWindow {
@@ -155,6 +156,7 @@ private:
     QPushButton *cancelPluginDependenciesButton_ = nullptr;
     QPlainTextEdit *pluginDependencyOutput_ = nullptr;
     ComfyDependencyInstaller *dependencyInstaller_ = nullptr;
+    ComfyPluginSearchCoordinator *pluginSearchCoordinator_ = nullptr;
     QNetworkAccessManager *network_;
     RepositoryResolver *repositoryResolver_ = nullptr;
     QStackedWidget *pages_;

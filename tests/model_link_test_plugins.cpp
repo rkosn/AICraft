@@ -1,5 +1,31 @@
 #include "model_link_test_support.h"
 
+void ModelLinkTest::comfyPluginSearchCoordinatorParsesGitHubAndGitLabResults() {
+    FakeNetworkAccessManager network;
+    network.responses = {
+        {200, R"({"items":[{"full_name":"owner/node","html_url":"https://github.com/owner/node","description":"GitHub node","stargazers_count":12}]})"},
+        {200, R"([{"path_with_namespace":"group/node","web_url":"https://gitlab.com/group/node","description":"GitLab node"}])"}
+    };
+    ComfyPluginSearchCoordinator coordinator(&network);
+    QSignalSpy found(&coordinator, &ComfyPluginSearchCoordinator::repositoryFound);
+    QSignalSpy finished(&coordinator, &ComfyPluginSearchCoordinator::platformFinished);
+
+    coordinator.search("  sampler  ");
+
+    QTRY_COMPARE_WITH_TIMEOUT(found.size(), 2, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 3000);
+    const auto first = qvariant_cast<ComfyPluginSearchResult>(found.at(0).at(0));
+    const auto second = qvariant_cast<ComfyPluginSearchResult>(found.at(1).at(0));
+    QCOMPARE(first.platform, QString("GitHub"));
+    QCOMPARE(first.name, QString("owner/node"));
+    QVERIFY(first.description.contains("★ 12"));
+    QCOMPARE(second.platform, QString("GitLab"));
+    QCOMPARE(second.name, QString("group/node"));
+    QCOMPARE(network.requests.size(), 2);
+    QCOMPARE(QUrlQuery(network.requests.at(0).url()).queryItemValue("q"),
+             QString("sampler ComfyUI"));
+}
+
 void ModelLinkTest::missingComfyUiPathShowsModalBeforeOpeningSettings() {
         MainWindow window;
         window.comfyRoot_->clear();

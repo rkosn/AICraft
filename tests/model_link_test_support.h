@@ -15,6 +15,7 @@
 #include "../src/download/sparse_file.h"
 #include "../src/comfyui/comfy_dependency_installer.h"
 #include "../src/comfyui/comfy_plugin_utils.h"
+#include "../src/comfyui/comfy_plugin_search_coordinator.h"
 #include "../src/ui/download_task_page.h"
 #include "../src/ui/download_task_widgets.h"
 #include "../src/download/download_task_history.h"
@@ -375,6 +376,7 @@ private slots:
     void installedComfyPluginsLoadWhenTabOpensAndUseReadableRows();
     void comfyPluginInstallRejectsUnsupportedOrUnsafeRepositoryUrls();
     void comfyPluginAutoDependenciesRequirePythonBeforeCloning();
+    void comfyPluginSearchCoordinatorParsesGitHubAndGitLabResults();
     void downloadCompletionProcessorRequeuesSafeRedirectAndRewindsPartial();
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();
