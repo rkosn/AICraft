@@ -25,6 +25,7 @@ class QProgressBar;
 class QPlainTextEdit;
 class ComfyDependencyInstaller;
 class ComfyPluginSearchCoordinator;
+class ComfyPluginRepositoryCoordinator;
 #include "hf_tree.h"
 #include "range_transfer_session.h"
 class MainWindow : public QMainWindow {
@@ -157,6 +158,7 @@ private:
     QPlainTextEdit *pluginDependencyOutput_ = nullptr;
     ComfyDependencyInstaller *dependencyInstaller_ = nullptr;
     ComfyPluginSearchCoordinator *pluginSearchCoordinator_ = nullptr;
+    ComfyPluginRepositoryCoordinator *pluginRepositoryCoordinator_ = nullptr;
     QNetworkAccessManager *network_;
     RepositoryResolver *repositoryResolver_ = nullptr;
     QStackedWidget *pages_;
@@ -167,7 +169,6 @@ private:
     QTimer *columnWidthSaveTimer_ = nullptr;
     QTimer *taskUiRefreshTimer_ = nullptr;
     QHash<int, TaskProgressUpdate> pendingTaskProgress_;
-    QSet<QString> updatingComfyPlugins_;
     QSet<QString> openInstallDialogAfterDependencies_;
     int comfyPluginSortColumn_ = 0;
     Qt::SortOrder comfyPluginSortOrder_ = Qt::AscendingOrder;

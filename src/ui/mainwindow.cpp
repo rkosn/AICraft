@@ -3,6 +3,7 @@
 #include "comfy_plugin_utils.h"
 #include "comfy_plugin_page.h"
 #include "comfy_plugin_search_coordinator.h"
+#include "comfy_plugin_repository_coordinator.h"
 #include "download_task_page.h"
 #include "download_task_history.h"
 #include "download_task_controller.h"
@@ -201,6 +202,53 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  network_->setCookieJar(new ModelScopeCookieJar);
  repositoryResolver_ = new RepositoryResolver(network_, this);
  pluginSearchCoordinator_ = new ComfyPluginSearchCoordinator(network_, this);
+ pluginRepositoryCoordinator_ = new ComfyPluginRepositoryCoordinator(this);
+ connect(pluginRepositoryCoordinator_, &ComfyPluginRepositoryCoordinator::cloneProgress, this,
+         [this](int percent, const QString &message) {
+     if (percent >= 0) pluginInstallProgress_->setValue(qBound(0, percent, 100));
+     if (!message.isEmpty()) pluginInstallProgress_->setFormat(QString("%p%  %1").arg(message));
+ });
+ connect(pluginRepositoryCoordinator_, &ComfyPluginRepositoryCoordinator::cloneFinished, this,
+         [this](const QString &name, const QString &destination, bool success,
+                bool failedToStart, const QString &output) {
+     if (failedToStart) {
+         pluginInstallProgress_->hide();
+         status_->setText("找不到 Git，请安装 Git for Windows 并确认 git 已加入 PATH。");
+         return;
+     }
+     if (!success) {
+         pluginInstallProgress_->setFormat("安装失败");
+         status_->setText("Git 克隆失败：" + (output.isEmpty()
+             ? QString("请确认仓库公开且网络可访问。 ") : output));
+         return;
+     }
+     pluginInstallProgress_->setValue(100);
+     pluginInstallProgress_->setFormat("安装完成");
+     auto *autoInstallCheck = findChild<QCheckBox*>("autoInstallComfyDependencies");
+     const bool autoInstall = autoInstallCheck ? autoInstallCheck->isChecked()
+         : QSettings("AICraft", "Downloader").value("autoInstallComfyDependencies", false).toBool();
+     status_->setText("插件安装完成：" + name + (autoInstall
+         ? "。正在按设置自动安装依赖。" : "。可在已安装插件页手动安装依赖。"));
+     refreshComfyPlugins();
+     if (autoInstall) {
+         const QString pluginName = QFileInfo(destination).fileName();
+         openInstallDialogAfterDependencies_.insert(pluginName);
+         installComfyPluginDependencies(pluginName);
+     } else {
+         showInstalledPluginDialog(name, destination);
+     }
+ });
+ connect(pluginRepositoryCoordinator_, &ComfyPluginRepositoryCoordinator::updateFinished, this,
+         [this](const QString &name, bool success, bool failedToStart, const QString &output) {
+     if (failedToStart)
+         status_->setText("找不到 Git，请安装 Git for Windows 并确认 git 已加入 PATH。");
+     else if (success)
+         status_->setText("插件已更新：" + name + (output.isEmpty() ? QString() : "。" + output));
+     else
+         status_->setText("插件更新失败：" + name + (output.isEmpty()
+             ? QString("。请检查网络、Git 状态或本地修改。 ") : "。" + output));
+     refreshComfyPlugins();
+ });
  connect(pluginSearchCoordinator_, &ComfyPluginSearchCoordinator::repositoryFound, this,
          [this](const ComfyPluginSearchResult &result) {
      const int row = pluginResults_->rowCount();
@@ -569,7 +617,7 @@ void MainWindow::refreshComfyPlugins() {
         auto *actions=new QWidget; auto *layout=new QHBoxLayout(actions); layout->setContentsMargins(4,4,4,4); layout->setSpacing(8);
         auto *open=new QPushButton("打开目录"); auto *update=new QPushButton("更新"); auto *dependencies=new QPushButton("依赖"); auto *remove=new QPushButton("卸载");
         const QStringList requirementFiles=ComfyPluginUtils::requirementFiles(path);
-        open->setFixedSize(90,36); update->setFixedSize(58,36); dependencies->setFixedSize(58,36); remove->setFixedSize(58,36); update->setEnabled(ComfyPluginUtils::isGitRepository(path)&&!updatingComfyPlugins_.contains(name));
+        open->setFixedSize(90,36); update->setFixedSize(58,36); dependencies->setFixedSize(58,36); remove->setFixedSize(58,36); update->setEnabled(ComfyPluginUtils::isGitRepository(path)&&!pluginRepositoryCoordinator_->isUpdating(name));
         dependencies->setStyleSheet("QPushButton:disabled{color:#849197;background:#e5e9eb;border-color:#d1d8db;}");
         dependencies->setEnabled(!requirementFiles.isEmpty()&&!dependencyInstaller_->isRunning(name)); dependencies->setToolTip(requirementFiles.isEmpty()?"该插件没有 requirements.txt 或 requirements*.txt":"使用设置中指定的 ComfyUI Python 安装插件依赖");
         layout->addWidget(open); layout->addWidget(update); layout->addWidget(dependencies); layout->addWidget(remove);
@@ -675,26 +723,16 @@ QStringList MainWindow::gitArguments(const QStringList &arguments) const {
 }
 
 void MainWindow::updateComfyPlugin(const QString &name) {
-    if(name.isEmpty()||safeLeafName(name)!=name)return;
-    const QString path=QDir(QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes")).filePath(name);
-    if(!ComfyPluginUtils::isGitRepository(path)) { status_->setText("该插件不是 Git 仓库，无法自动更新。 "); return; }
-    if(updatingComfyPlugins_.contains(name))return;
-    updatingComfyPlugins_.insert(name);
-    status_->setText("正在更新插件："+name+"…");
-    auto *process=new QProcess(this); process->setProgram("git"); process->setArguments(gitArguments({"-C",path,"pull","--ff-only"}));
-    connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this,process,name](int code,QProcess::ExitStatus exitStatus){
-        updatingComfyPlugins_.remove(name);
-        const QString output=QString::fromLocal8Bit(process->readAllStandardOutput()+process->readAllStandardError()).trimmed();
-        if(exitStatus==QProcess::NormalExit&&code==0) status_->setText("插件已更新："+name+(output.isEmpty()?QString():"。"+output));
-        else status_->setText("插件更新失败："+name+(output.isEmpty()?QString("。请检查网络、Git 状态或本地修改。 "):"。"+output));
-        process->deleteLater();
-        refreshComfyPlugins();
-    });
-    connect(process,&QProcess::errorOccurred,this,[this,process,name](QProcess::ProcessError error){
-        if(error!=QProcess::FailedToStart)return;
-        updatingComfyPlugins_.remove(name); status_->setText("找不到 Git，请安装 Git for Windows 并确认 git 已加入 PATH。"); process->deleteLater(); refreshComfyPlugins();
-    });
-    process->start();
+    if (name.isEmpty() || safeLeafName(name) != name) return;
+    const QString path = QDir(QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes")).filePath(name);
+    if (!ComfyPluginUtils::isGitRepository(path)) {
+        status_->setText("该插件不是 Git 仓库，无法自动更新。 ");
+        return;
+    }
+    status_->setText("正在更新插件：" + name + "…");
+    pluginRepositoryCoordinator_->update(name, path,
+        gitProxyEnabled_ && gitProxyEnabled_->isChecked(),
+        gitProxyUrl_ ? gitProxyUrl_->text() : QString());
 }
 
 void MainWindow::uninstallComfyPlugin(const QString &name) {
@@ -702,7 +740,7 @@ void MainWindow::uninstallComfyPlugin(const QString &name) {
     const QString target=QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes/"+name);
     const QString base=QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes");
     if (QMessageBox::question(this,"卸载插件",QString("删除插件目录并卸载“%1”？此操作不可撤销。依赖不会自动移除。 ").arg(name),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
-    if (!QDir(target).removeRecursively()) status_->setText("删除插件目录失败，请检查占用或权限。");
+    if (!ComfyPluginRepositoryCoordinator::removeDirectory(target)) status_->setText("删除插件目录失败，请检查占用或权限。");
     else status_->setText("已卸载插件："+name);
     Q_UNUSED(base); refreshComfyPlugins();
 }
@@ -730,47 +768,13 @@ void MainWindow::installComfyPlugin(const QString &repositoryUrl) {
         promptForComfyPythonPath();
         return;
     }
-    auto *process=new QProcess(this); process->setProgram("git");
-    process->setArguments(gitArguments({"clone","--depth","1","--progress","--",parsedRepository.cloneUrl,destination}));
-    process->setProcessChannelMode(QProcess::SeparateChannels);
-    pluginInstallProgress_->setValue(0); pluginInstallProgress_->setFormat("%p%  正在克隆插件仓库"); pluginInstallProgress_->show();
-    const auto cloneOutput=QSharedPointer<QString>::create();
+    pluginInstallProgress_->setValue(0);
+    pluginInstallProgress_->setFormat("%p%  正在克隆插件仓库");
+    pluginInstallProgress_->show();
     status_->setText("正在使用 Git 克隆插件仓库…");
-    connect(process,&QProcess::readyReadStandardError,this,[this,process,cloneOutput]{
-        const QString output=QString::fromLocal8Bit(process->readAllStandardError());
-        *cloneOutput+=output;
-        static const QRegularExpression percentPattern("(\\d{1,3})%");
-        auto match=percentPattern.globalMatch(output);
-        int latest=-1;
-        while(match.hasNext()) latest=match.next().captured(1).toInt();
-        if(latest>=0) pluginInstallProgress_->setValue(qBound(0,latest,100));
-        const QString line=output.section(QRegularExpression("[\\r\\n]"),-1).trimmed();
-        if(!line.isEmpty()) pluginInstallProgress_->setFormat(QString("%p%  %1").arg(line.left(64)));
-    });
-    connect(process,&QProcess::errorOccurred,this,[this,process,destination](QProcess::ProcessError){
-        if(process->error()==QProcess::FailedToStart){pluginInstallProgress_->hide();status_->setText("找不到 Git，请安装 Git for Windows 并确认 git 已加入 PATH。");QDir(destination).removeRecursively();process->deleteLater();}
-    });
-    connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this,process,destination,repository,cloneOutput](int code,QProcess::ExitStatus exitStatus){
-        *cloneOutput+=QString::fromLocal8Bit(process->readAllStandardError());
-        const QString output=cloneOutput->trimmed();
-        if(exitStatus!=QProcess::NormalExit||code!=0){pluginInstallProgress_->setFormat("安装失败");QDir(destination).removeRecursively();status_->setText("Git 克隆失败："+(output.isEmpty()?QString("请确认仓库公开且网络可访问。 "):output));}
-        else {
-            pluginInstallProgress_->setValue(100);pluginInstallProgress_->setFormat("安装完成");
-            auto *autoInstallCheck=findChild<QCheckBox*>("autoInstallComfyDependencies");
-            const bool autoInstall=autoInstallCheck?autoInstallCheck->isChecked():QSettings("AICraft","Downloader").value("autoInstallComfyDependencies",false).toBool();
-            status_->setText("插件安装完成："+repository+(autoInstall?"。正在按设置自动安装依赖。":"。可在已安装插件页手动安装依赖。"));
-            refreshComfyPlugins();
-            if(autoInstall) {
-                const QString pluginName=QFileInfo(destination).fileName();
-                openInstallDialogAfterDependencies_.insert(pluginName);
-                installComfyPluginDependencies(pluginName);
-            } else {
-                showInstalledPluginDialog(repository,destination);
-            }
-        }
-        process->deleteLater();
-    });
-    process->start();
+    pluginRepositoryCoordinator_->clone(parsedRepository.cloneUrl, repository, destination,
+        gitProxyEnabled_ && gitProxyEnabled_->isChecked(),
+        gitProxyUrl_ ? gitProxyUrl_->text() : QString());
 }
 
 void MainWindow::applyTheme() {
