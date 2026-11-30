@@ -6,6 +6,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QTableWidgetItem>
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QTableWidget>
@@ -162,6 +163,24 @@ void ComfyPluginPage::beginDependencyInstall(const QString &name) {
     cancelDependenciesButton_->setText("取消依赖安装");
     cancelDependenciesButton_->setEnabled(true);
     cancelDependenciesButton_->show();
+}
+
+void ComfyPluginPage::clearSearchResults() {
+    searchResults_->setRowCount(0);
+}
+
+void ComfyPluginPage::appendSearchResult(const QString &name, const QString &description,
+                                         const QString &url) {
+    const int row = searchResults_->rowCount();
+    searchResults_->insertRow(row);
+    searchResults_->setItem(row, 0, new QTableWidgetItem(name));
+    searchResults_->setItem(row, 1, new QTableWidgetItem(description));
+    auto *install = new QPushButton("安装", searchResults_);
+    install->setObjectName("installComfyPlugin");
+    connect(install, &QPushButton::clicked, this, [this, url] {
+        emit installRepositoryRequested(url);
+    });
+    searchResults_->setCellWidget(row, 2, install);
 }
 
 void ComfyPluginPage::cancelDependencyInstall() {

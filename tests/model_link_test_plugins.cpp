@@ -1,5 +1,19 @@
 #include "model_link_test_support.h"
 
+void ModelLinkTest::pluginSearchResultRowsEmitInstallRequest() {
+    ComfyPluginPage page;
+    QSignalSpy install(&page, &ComfyPluginPage::installRepositoryRequested);
+    page.appendSearchResult("owner/node", "plugin description", "https://github.com/owner/node");
+    QCOMPARE(page.searchResults()->rowCount(), 1);
+    auto *button = qobject_cast<QPushButton*>(page.searchResults()->cellWidget(0, 2));
+    QVERIFY(button);
+    button->click();
+    QCOMPARE(install.size(), 1);
+    QCOMPARE(install.at(0).at(0).toString(), QString("https://github.com/owner/node"));
+    page.clearSearchResults();
+    QCOMPARE(page.searchResults()->rowCount(), 0);
+}
+
 void ModelLinkTest::installedPluginRowsRenderAndEmitActionSignals() {
     ComfyPluginPage page;
     QSignalSpy open(&page, &ComfyPluginPage::openPluginDirectory);

@@ -379,6 +379,7 @@ private slots:
     void comfyPluginAutoDependenciesRequirePythonBeforeCloning();
     void comfyPluginSearchCoordinatorParsesGitHubAndGitLabResults();
     void installedPluginRowsRenderAndEmitActionSignals();
+    void pluginSearchResultRowsEmitInstallRequest();
     void downloadCompletionProcessorRequeuesSafeRedirectAndRewindsPartial();
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();

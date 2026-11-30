@@ -37,6 +37,8 @@ public:
     QPlainTextEdit *dependencyOutput() const { return dependencyOutput_; }
     void setInstalledPlugins(const QVector<InstalledComfyPlugin> &plugins,
                              int sortColumn, Qt::SortOrder sortOrder);
+    void clearSearchResults();
+    void appendSearchResult(const QString &name, const QString &description, const QString &url);
     void beginDependencyInstall(const QString &name);
     void cancelDependencyInstall();
     void appendDependencyOutput(const QString &name, const QString &text);
@@ -47,6 +49,7 @@ signals:
     void updatePluginRequested(const QString &name);
     void installDependenciesRequested(const QString &name);
     void uninstallPluginRequested(const QString &name);
+    void installRepositoryRequested(const QString &url);
 
 private:
     QLineEdit *searchInput_ = nullptr;

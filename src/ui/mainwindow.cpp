@@ -251,15 +251,7 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  });
  connect(pluginSearchCoordinator_, &ComfyPluginSearchCoordinator::repositoryFound, this,
          [this](const ComfyPluginSearchResult &result) {
-     const int row = pluginResults_->rowCount();
-     pluginResults_->insertRow(row);
-     pluginResults_->setItem(row, 0, new QTableWidgetItem(result.name));
-     pluginResults_->setItem(row, 1, new QTableWidgetItem(result.description));
-     auto *install = new QPushButton("安装");
-     install->setObjectName("installComfyPlugin");
-     pluginResults_->setCellWidget(row, 2, install);
-     connect(install, &QPushButton::clicked, this,
-             [this, url = result.url] { installComfyPlugin(url); });
+     comfyPluginPage_->appendSearchResult(result.name, result.description, result.url);
  });
  connect(pluginSearchCoordinator_, &ComfyPluginSearchCoordinator::platformFinished, this,
          [this](const QString &platform, int resultCount, const QString &error) {
@@ -360,6 +352,8 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
          this, &MainWindow::installComfyPluginDependencies);
  connect(pluginPage, &ComfyPluginPage::uninstallPluginRequested,
          this, &MainWindow::uninstallComfyPlugin);
+ connect(pluginPage, &ComfyPluginPage::installRepositoryRequested,
+         this, &MainWindow::installComfyPlugin);
  auto *searchPlugins = pluginPage->searchButton();
  connect(cancelPluginDependenciesButton_, &QPushButton::clicked,
          this, &MainWindow::cancelComfyPluginDependencies);
@@ -605,7 +599,7 @@ void MainWindow::searchComfyPlugins() {
         installComfyPlugin(term);
         return;
     }
-    pluginResults_->setRowCount(0);
+    comfyPluginPage_->clearSearchResults();
     status_->setText("正在搜索 GitHub 与 GitLab 公开仓库…");
     pluginSearchCoordinator_->search(term);
 }
