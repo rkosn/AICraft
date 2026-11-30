@@ -1,5 +1,28 @@
 #include "model_link_test_support.h"
 
+void ModelLinkTest::downloadTaskPageEmitsActionRequests() {
+    DownloadTaskPage page;
+    QSignalSpy pauseSelected(&page, &DownloadTaskPage::pauseSelectedRequested);
+    QSignalSpy resumeSelected(&page, &DownloadTaskPage::resumeSelectedRequested);
+    QSignalSpy removeSelected(&page, &DownloadTaskPage::removeSelectedRequested);
+    QSignalSpy startAll(&page, &DownloadTaskPage::startAllRequested);
+    QSignalSpy deleteAll(&page, &DownloadTaskPage::deleteAllRequested);
+    QSignalSpy clearFinished(&page, &DownloadTaskPage::clearFinishedRequested);
+    QSignalSpy pauseAll(&page, &DownloadTaskPage::pauseAllRequested);
+    QSignalSpy cancelAll(&page, &DownloadTaskPage::cancelAllRequested);
+    page.pauseSelectedButton()->click();
+    page.resumeSelectedButton()->click();
+    page.removeSelectedButton()->click();
+    page.startAllButton()->click();
+    page.deleteAllButton()->click();
+    page.clearFinishedButton()->click();
+    page.pauseAllButton()->click();
+    page.cancelAllButton()->click();
+    for (const QSignalSpy *spy : {&pauseSelected, &resumeSelected, &removeSelected, &startAll,
+                                   &deleteAll, &clearFinished, &pauseAll, &cancelAll})
+        QCOMPARE(spy->size(), 1);
+}
+
 void ModelLinkTest::largeRangeTaskDoesNotPreallocateFileOnUiThread() {
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost, 0));

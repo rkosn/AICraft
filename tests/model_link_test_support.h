@@ -383,6 +383,7 @@ private slots:
     void pluginSearchResultRowsEmitInstallRequest();
     void pluginDependencyCoordinatorPreparesSafePythonPipCommand();
     void pluginDependencyCoordinatorBuildsCompletionOutcome();
+    void downloadTaskPageEmitsActionRequests();
     void downloadCompletionProcessorRequeuesSafeRedirectAndRewindsPartial();
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();

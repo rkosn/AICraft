@@ -8,6 +8,7 @@ class QPushButton;
 class TaskTableWidget;
 
 class DownloadTaskPage final : public QWidget {
+    Q_OBJECT
 public:
     explicit DownloadTaskPage(QWidget *parent = nullptr);
 
@@ -22,6 +23,16 @@ public:
     QPushButton *clearFinishedButton() const { return clearFinishedButton_; }
     QPushButton *pauseAllButton() const { return pauseAllButton_; }
     QPushButton *cancelAllButton() const { return cancelAllButton_; }
+
+signals:
+    void pauseSelectedRequested();
+    void resumeSelectedRequested();
+    void removeSelectedRequested();
+    void startAllRequested();
+    void deleteAllRequested();
+    void clearFinishedRequested();
+    void pauseAllRequested();
+    void cancelAllRequested();
 
 private:
     TaskTableWidget *table_ = nullptr;

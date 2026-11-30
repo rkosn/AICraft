@@ -110,4 +110,13 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     actionsLayout->addLayout(selectedActions);
     actionsLayout->addLayout(globalActions);
     layout->insertWidget(1, actions);
+
+    connect(pauseSelectedButton_, &QPushButton::clicked, this, &DownloadTaskPage::pauseSelectedRequested);
+    connect(resumeSelectedButton_, &QPushButton::clicked, this, &DownloadTaskPage::resumeSelectedRequested);
+    connect(removeSelectedButton_, &QPushButton::clicked, this, &DownloadTaskPage::removeSelectedRequested);
+    connect(startAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::startAllRequested);
+    connect(deleteAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::deleteAllRequested);
+    connect(clearFinishedButton_, &QPushButton::clicked, this, &DownloadTaskPage::clearFinishedRequested);
+    connect(pauseAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::pauseAllRequested);
+    connect(cancelAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::cancelAllRequested);
 }
