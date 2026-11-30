@@ -10,6 +10,15 @@ void ModelLinkTest::downloadTaskControllerCalculatesSelectedActionAvailability()
     QVERIFY(active.canPause);
     QVERIFY(active.canContinue);
     QVERIFY(active.canRemove);
+    QCOMPARE(DownloadTaskController::actionableSelection(
+                 {"下载中", "已完成", "正在跟随安全重定向…"}, DownloadTaskAction::Pause),
+             QVector<int>({0, 2}));
+    QCOMPARE(DownloadTaskController::actionableSelection(
+                 {"已暂停", "失败：网络错误", "下载中"}, DownloadTaskAction::Continue),
+             QVector<int>({0, 1}));
+    QCOMPARE(DownloadTaskController::actionableSelection(
+                 {"校验中", "取消中", "已完成"}, DownloadTaskAction::Remove),
+             QVector<int>({2}));
 
     const auto verifying = DownloadTaskController::selectionActions({"已暂停", "校验中"});
     QVERIFY(verifying.canContinue);

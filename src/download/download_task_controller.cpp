@@ -6,13 +6,28 @@
 DownloadTaskSelectionActions DownloadTaskController::selectionActions(const QStringList &states) {
     DownloadTaskSelectionActions actions;
     actions.canRemove = !states.isEmpty();
-    for (const QString &state : states) {
-        actions.canPause |= state == "下载中" || state == "排队中" || state.startsWith("等待自动重试");
-        actions.canContinue |= state == "已暂停" || state == "已取消" ||
-                               state.startsWith("失败") || state.startsWith("上次运行中断");
+    actions.canPause = !actionableSelection(states, DownloadTaskAction::Pause).isEmpty();
+    actions.canContinue = !actionableSelection(states, DownloadTaskAction::Continue).isEmpty();
+    for (const QString &state : states)
         actions.canRemove &= state != "校验中" && state != "取消中";
-    }
     return actions;
+}
+
+QVector<int> DownloadTaskController::actionableSelection(const QStringList &states,
+                                                          DownloadTaskAction action) {
+    QVector<int> rows;
+    for (int row = 0; row < states.size(); ++row) {
+        const QString &state = states[row];
+        const bool actionable = action == DownloadTaskAction::Pause
+            ? state == "下载中" || state == "排队中" || state.startsWith("等待自动重试") ||
+              state == "正在跟随安全重定向…"
+            : action == DownloadTaskAction::Continue
+                ? state == "已暂停" || state == "已取消" || state.startsWith("失败") ||
+                  state.startsWith("上次运行中断")
+                : state != "校验中" && state != "取消中";
+        if (actionable) rows.append(row);
+    }
+    return rows;
 }
 
 void DownloadTaskController::setGloballyPaused(bool paused) {

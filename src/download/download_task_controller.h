@@ -15,9 +15,12 @@ struct DownloadTaskSelectionActions {
     bool canRemove = false;
 };
 
+enum class DownloadTaskAction { Pause, Continue, Remove };
+
 class DownloadTaskController final {
 public:
     static DownloadTaskSelectionActions selectionActions(const QStringList &states);
+    static QVector<int> actionableSelection(const QStringList &states, DownloadTaskAction action);
     bool isGloballyPaused() const { return globallyPaused_; }
     void setGloballyPaused(bool paused);
     void toggleGlobalPause();

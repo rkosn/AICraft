@@ -1189,11 +1189,14 @@ void MainWindow::resumeSelectedTasks() {
         status_->setText("请先选择要继续的任务。");
         return;
     }
+    QStringList states;
+    for (const auto &index : rows) states.append(tasks_->item(index.row(), 3)->text());
     int resumed = 0;
-    for (const auto &index : rows) {
-        const QString before = tasks_->item(index.row(), 3)->text();
-        continueTask(index.row());
-        if (before != tasks_->item(index.row(), 3)->text() || before == "已暂停") ++resumed;
+    for (const int selectedIndex : DownloadTaskController::actionableSelection(states, DownloadTaskAction::Continue)) {
+        const int row = rows[selectedIndex].row();
+        const QString before = states[selectedIndex];
+        continueTask(row);
+        if (before != tasks_->item(row, 3)->text() || before == "已暂停") ++resumed;
     }
     status_->setText(resumed ? QString("已继续 %1 个所选任务。").arg(resumed)
                               : QString("所选任务无需继续；请选择已暂停、失败或上次中断的任务。"));
@@ -1206,11 +1209,14 @@ void MainWindow::pauseSelectedTasks() {
         status_->setText("请先选择要暂停的任务。");
         return;
     }
+    QStringList states;
+    for (const auto &index : rows) states.append(tasks_->item(index.row(), 3)->text());
     int paused = 0;
-    for (const auto &index : rows) {
-        const QString before = tasks_->item(index.row(), 3)->text();
-        pauseTask(index.row());
-        if (before != tasks_->item(index.row(), 3)->text() && tasks_->item(index.row(), 3)->text() == "已暂停") ++paused;
+    for (const int selectedIndex : DownloadTaskController::actionableSelection(states, DownloadTaskAction::Pause)) {
+        const int row = rows[selectedIndex].row();
+        const QString before = states[selectedIndex];
+        pauseTask(row);
+        if (before != tasks_->item(row, 3)->text() && tasks_->item(row, 3)->text() == "已暂停") ++paused;
     }
     status_->setText(paused ? QString("已暂停 %1 个所选任务。").arg(paused) : "所选任务当前无需暂停。");
     updateTaskSelectionActions();
@@ -1499,13 +1505,12 @@ void MainWindow::removeSelectedTasks() {
         return;
     }
     QSet<int> selectedRows;
+    QStringList selectedStates;
     for (const auto &index : rows) selectedRows.insert(index.row());
-    for (const int row : selectedRows) {
-        const QString state = tasks_->item(row, 3)->text();
-        if (state == "校验中" || state == "取消中") {
-            status_->setText("所选任务正在校验或取消，请等待该操作完成后再删除。");
-            return;
-        }
+    for (const auto &index : rows) selectedStates.append(tasks_->item(index.row(), 3)->text());
+    if (!DownloadTaskController::selectionActions(selectedStates).canRemove) {
+        status_->setText("所选任务正在校验或取消，请等待该操作完成后再删除。");
+        return;
     }
     pendingTaskProgress_.clear();
     if (taskUiRefreshTimer_) taskUiRefreshTimer_->stop();
