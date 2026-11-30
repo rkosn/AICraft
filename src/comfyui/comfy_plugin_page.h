@@ -37,6 +37,10 @@ public:
     QPlainTextEdit *dependencyOutput() const { return dependencyOutput_; }
     void setInstalledPlugins(const QVector<InstalledComfyPlugin> &plugins,
                              int sortColumn, Qt::SortOrder sortOrder);
+    void beginDependencyInstall(const QString &name);
+    void cancelDependencyInstall();
+    void appendDependencyOutput(const QString &name, const QString &text);
+    void finishDependencyInstall(bool success, bool canceled, int activeCount);
 
 signals:
     void openPluginDirectory(const QString &path);

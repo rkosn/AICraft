@@ -11,6 +11,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QHeaderView>
+#include <QRegularExpression>
 #include <QHBoxLayout>
 
 void ComfyPluginPage::setInstalledPlugins(const QVector<InstalledComfyPlugin> &plugins,
@@ -150,4 +151,44 @@ ComfyPluginPage::ComfyPluginPage(QWidget *parent) : QWidget(parent) {
     installedPlugins_->setAlternatingRowColors(true);
     installedPlugins_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     views_->addWidget(installedPlugins_);
+}
+
+void ComfyPluginPage::beginDependencyInstall(const QString &name) {
+    dependencyOutput_->clear();
+    dependencyOutput_->show();
+    installProgress_->setRange(0, 0);
+    installProgress_->setFormat("正在安装依赖：" + name);
+    installProgress_->show();
+    cancelDependenciesButton_->setText("取消依赖安装");
+    cancelDependenciesButton_->setEnabled(true);
+    cancelDependenciesButton_->show();
+}
+
+void ComfyPluginPage::cancelDependencyInstall() {
+    cancelDependenciesButton_->setEnabled(false);
+    installProgress_->setFormat("正在取消依赖安装…");
+}
+
+void ComfyPluginPage::appendDependencyOutput(const QString &name, const QString &text) {
+    QString visibleText = text;
+    visibleText.replace('\r', '\n');
+    const QStringList lines = visibleText.split(QRegularExpression("[\\r\\n]+"), Qt::SkipEmptyParts);
+    for (const QString &line : lines) dependencyOutput_->appendPlainText(line.left(512));
+    if (!lines.isEmpty())
+        installProgress_->setToolTip(QString("依赖安装（%1）：%2").arg(name, lines.last().trimmed().left(140)));
+}
+
+void ComfyPluginPage::finishDependencyInstall(bool success, bool canceled, int activeCount) {
+    if (activeCount == 0) {
+        installProgress_->setRange(0, 100);
+        installProgress_->setValue(success ? 100 : 0);
+        installProgress_->setFormat(canceled ? "依赖安装已取消" : success ? "依赖安装完成" : "依赖安装失败");
+        cancelDependenciesButton_->hide();
+        cancelDependenciesButton_->setEnabled(true);
+        return;
+    }
+    installProgress_->setRange(0, 0);
+    installProgress_->setFormat(QString("仍有 %1 项依赖安装运行中").arg(activeCount));
+    cancelDependenciesButton_->setText("取消全部依赖安装");
+    cancelDependenciesButton_->setEnabled(true);
 }

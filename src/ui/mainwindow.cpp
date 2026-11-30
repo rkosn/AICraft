@@ -637,9 +637,7 @@ void MainWindow::installComfyPluginDependencies(const QString &name) {
     if(python.isEmpty()||!QFileInfo(python).isFile()){openInstallDialogAfterDependencies_.remove(name);promptForComfyPythonPath();return;}
     QStringList pipArguments{"-m","pip","--disable-pip-version-check","--no-input","install"};
     for(const QString &file:requirementFiles)pipArguments<<"-r"<<QDir(pluginPath).filePath(file);
-    pluginDependencyOutput_->clear(); pluginDependencyOutput_->show();
-    pluginInstallProgress_->setRange(0,0); pluginInstallProgress_->setFormat("正在安装依赖："+name); pluginInstallProgress_->show();
-    cancelPluginDependenciesButton_->setText("取消依赖安装"); cancelPluginDependenciesButton_->setEnabled(true); cancelPluginDependenciesButton_->show();
+    comfyPluginPage_->beginDependencyInstall(name);
     status_->setText("正在为插件安装 Python 依赖："+name+"…");
     if(!dependencyInstaller_->start(name,python,pipArguments,pluginPath)) {
         status_->setText("该插件的依赖安装任务已在运行。 ");
@@ -651,16 +649,15 @@ void MainWindow::installComfyPluginDependencies(const QString &name) {
 void MainWindow::cancelComfyPluginDependencies() {
     if(!dependencyInstaller_||dependencyInstaller_->activeCount()==0)return;
     dependencyInstaller_->cancelAll();
-    cancelPluginDependenciesButton_->setEnabled(false);
-    pluginInstallProgress_->setFormat("正在取消依赖安装…");
+    comfyPluginPage_->cancelDependencyInstall();
     status_->setText("正在取消插件依赖安装…");
 }
 
 void MainWindow::showComfyDependencyOutput(const QString &name,const QString &text) {
+    comfyPluginPage_->appendDependencyOutput(name, text);
     QString visibleText=text;
     visibleText.replace('\r','\n');
     const QStringList lines=visibleText.split(QRegularExpression("[\\r\\n]+"),Qt::SkipEmptyParts);
-    for(const QString &line:lines)pluginDependencyOutput_->appendPlainText(line.left(512));
     if(!lines.isEmpty())status_->setText(QString("依赖安装（%1）：%2").arg(name,lines.last().trimmed().left(140)));
 }
 
@@ -676,18 +673,7 @@ void MainWindow::finishComfyDependencyUi(const QString &name,bool success,bool c
     else
         status_->setText("插件依赖安装失败："+name+"。"+failureSummary);
 
-    if(dependencyInstaller_->activeCount()==0) {
-        pluginInstallProgress_->setRange(0,100);
-        pluginInstallProgress_->setValue(success?100:0);
-        pluginInstallProgress_->setFormat(canceled?"依赖安装已取消":success?"依赖安装完成":"依赖安装失败");
-        cancelPluginDependenciesButton_->hide();
-        cancelPluginDependenciesButton_->setEnabled(true);
-    } else {
-        pluginInstallProgress_->setRange(0,0);
-        pluginInstallProgress_->setFormat(QString("仍有 %1 项依赖安装运行中").arg(dependencyInstaller_->activeCount()));
-        cancelPluginDependenciesButton_->setText("取消全部依赖安装");
-        cancelPluginDependenciesButton_->setEnabled(true);
-    }
+    comfyPluginPage_->finishDependencyInstall(success, canceled, dependencyInstaller_->activeCount());
     const bool openAfter=openInstallDialogAfterDependencies_.remove(name);
     refreshComfyPlugins();
     if(openAfter&&success)showInstalledPluginDialog(name,pluginPath);
