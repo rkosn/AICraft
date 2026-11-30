@@ -1,5 +1,37 @@
 #include "model_link_test_support.h"
 
+void ModelLinkTest::installedPluginRowsRenderAndEmitActionSignals() {
+    ComfyPluginPage page;
+    QSignalSpy open(&page, &ComfyPluginPage::openPluginDirectory);
+    QSignalSpy update(&page, &ComfyPluginPage::updatePluginRequested);
+    QSignalSpy dependencies(&page, &ComfyPluginPage::installDependenciesRequested);
+    QSignalSpy uninstall(&page, &ComfyPluginPage::uninstallPluginRequested);
+    page.setInstalledPlugins({{"node-a", "C:/Comfy/custom_nodes/node-a", "2026-11-30 10:00:00",
+                               true, true, false, false},
+                              {"node-b", "C:/Comfy/custom_nodes/node-b", "2026-11-29 10:00:00",
+                               false, false, false, false}}, 0, Qt::AscendingOrder);
+    auto *table = page.installedPlugins();
+    QCOMPARE(table->rowCount(), 2);
+    QVERIFY(table->cellWidget(1, 2));
+    const auto buttons = table->cellWidget(0, 2)->findChildren<QPushButton*>();
+    QCOMPARE(buttons.size(), 4);
+    QVERIFY(buttons[0]->isEnabled());
+    QVERIFY(buttons[1]->isEnabled());
+    QVERIFY(buttons[2]->isEnabled());
+    buttons[0]->click();
+    buttons[1]->click();
+    buttons[2]->click();
+    buttons[3]->click();
+    QCOMPARE(open.size(), 1);
+    QCOMPARE(open.at(0).at(0).toString(), QString("C:/Comfy/custom_nodes/node-a"));
+    QCOMPARE(update.size(), 1);
+    QCOMPARE(dependencies.size(), 1);
+    QCOMPARE(uninstall.size(), 1);
+    const auto disabledButtons = table->cellWidget(1, 2)->findChildren<QPushButton*>();
+    QVERIFY(!disabledButtons[1]->isEnabled());
+    QVERIFY(!disabledButtons[2]->isEnabled());
+}
+
 void ModelLinkTest::comfyPluginSearchCoordinatorParsesGitHubAndGitLabResults() {
     FakeNetworkAccessManager network;
     network.responses = {

@@ -342,6 +342,7 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  connect(tasks_, &QTableWidget::customContextMenuRequested, this, &MainWindow::showTaskContextMenu);
  updateTaskSelectionActions();
  auto *pluginPage = new ComfyPluginPage;
+ comfyPluginPage_ = pluginPage;
  pages_->addWidget(pluginPage);
  comfyPluginTabs_ = pluginPage->tabs();
  comfyPluginViews_ = pluginPage->views();
@@ -351,6 +352,14 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  pluginSearch_ = pluginPage->searchInput();
  pluginResults_ = pluginPage->searchResults();
  installedPlugins_ = pluginPage->installedPlugins();
+ connect(pluginPage, &ComfyPluginPage::openPluginDirectory, this, [](const QString &path) {
+     QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+ });
+ connect(pluginPage, &ComfyPluginPage::updatePluginRequested, this, &MainWindow::updateComfyPlugin);
+ connect(pluginPage, &ComfyPluginPage::installDependenciesRequested,
+         this, &MainWindow::installComfyPluginDependencies);
+ connect(pluginPage, &ComfyPluginPage::uninstallPluginRequested,
+         this, &MainWindow::uninstallComfyPlugin);
  auto *searchPlugins = pluginPage->searchButton();
  connect(cancelPluginDependenciesButton_, &QPushButton::clicked,
          this, &MainWindow::cancelComfyPluginDependencies);
@@ -602,33 +611,21 @@ void MainWindow::searchComfyPlugins() {
 }
 
 void MainWindow::refreshComfyPlugins() {
-    auto *header=installedPlugins_->horizontalHeader();
-    const int sortColumn=comfyPluginSortColumn_;
-    const Qt::SortOrder sortOrder=comfyPluginSortOrder_;
-    installedPlugins_->setRowCount(0);
     const QString root = QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes");
-    QDir dir(root);
-    if (!dir.exists()) return;
-    for (const QString &name : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
-        const int row=installedPlugins_->rowCount(); installedPlugins_->insertRow(row);
-        const QString path=dir.filePath(name);
-        installedPlugins_->setItem(row,0,new QTableWidgetItem(name));
-        installedPlugins_->setItem(row,1,new QTableWidgetItem(QFileInfo(path).lastModified().toString("yyyy-MM-dd HH:mm:ss")));
-        auto *actions=new QWidget; auto *layout=new QHBoxLayout(actions); layout->setContentsMargins(4,4,4,4); layout->setSpacing(8);
-        auto *open=new QPushButton("打开目录"); auto *update=new QPushButton("更新"); auto *dependencies=new QPushButton("依赖"); auto *remove=new QPushButton("卸载");
-        const QStringList requirementFiles=ComfyPluginUtils::requirementFiles(path);
-        open->setFixedSize(90,36); update->setFixedSize(58,36); dependencies->setFixedSize(58,36); remove->setFixedSize(58,36); update->setEnabled(ComfyPluginUtils::isGitRepository(path)&&!pluginRepositoryCoordinator_->isUpdating(name));
-        dependencies->setStyleSheet("QPushButton:disabled{color:#849197;background:#e5e9eb;border-color:#d1d8db;}");
-        dependencies->setEnabled(!requirementFiles.isEmpty()&&!dependencyInstaller_->isRunning(name)); dependencies->setToolTip(requirementFiles.isEmpty()?"该插件没有 requirements.txt 或 requirements*.txt":"使用设置中指定的 ComfyUI Python 安装插件依赖");
-        layout->addWidget(open); layout->addWidget(update); layout->addWidget(dependencies); layout->addWidget(remove);
-        connect(open,&QPushButton::clicked,this,[path]{QDesktopServices::openUrl(QUrl::fromLocalFile(path));});
-        connect(update,&QPushButton::clicked,this,[this,name]{updateComfyPlugin(name);});
-        connect(dependencies,&QPushButton::clicked,this,[this,name]{installComfyPluginDependencies(name);});
-        connect(remove,&QPushButton::clicked,this,[this,name]{uninstallComfyPlugin(name);});
-        installedPlugins_->setCellWidget(row,2,actions);
-        installedPlugins_->setRowHeight(row,56);
+    QDir directory(root);
+    QVector<InstalledComfyPlugin> plugins;
+    if (directory.exists()) {
+        for (const QString &name : directory.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+            const QString path = directory.filePath(name);
+            plugins.append({name, path,
+                QFileInfo(path).lastModified().toString("yyyy-MM-dd HH:mm:ss"),
+                !ComfyPluginUtils::requirementFiles(path).isEmpty(),
+                ComfyPluginUtils::isGitRepository(path),
+                pluginRepositoryCoordinator_->isUpdating(name),
+                dependencyInstaller_->isRunning(name)});
+        }
     }
-    if(sortColumn==0||sortColumn==1) installedPlugins_->sortItems(sortColumn,sortOrder);
+    comfyPluginPage_->setInstalledPlugins(plugins, comfyPluginSortColumn_, comfyPluginSortOrder_);
 }
 
 void MainWindow::installComfyPluginDependencies(const QString &name) {

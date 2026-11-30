@@ -1,6 +1,17 @@
 #pragma once
 
 #include <QWidget>
+#include <QVector>
+
+struct InstalledComfyPlugin {
+    QString name;
+    QString path;
+    QString modified;
+    bool hasRequirements = false;
+    bool isGitRepository = false;
+    bool updating = false;
+    bool installingDependencies = false;
+};
 
 class QLineEdit;
 class QPushButton;
@@ -11,6 +22,7 @@ class QTabBar;
 class QTableWidget;
 
 class ComfyPluginPage final : public QWidget {
+    Q_OBJECT
 public:
     explicit ComfyPluginPage(QWidget *parent = nullptr);
 
@@ -23,6 +35,14 @@ public:
     QProgressBar *installProgress() const { return installProgress_; }
     QPushButton *cancelDependenciesButton() const { return cancelDependenciesButton_; }
     QPlainTextEdit *dependencyOutput() const { return dependencyOutput_; }
+    void setInstalledPlugins(const QVector<InstalledComfyPlugin> &plugins,
+                             int sortColumn, Qt::SortOrder sortOrder);
+
+signals:
+    void openPluginDirectory(const QString &path);
+    void updatePluginRequested(const QString &name);
+    void installDependenciesRequested(const QString &name);
+    void uninstallPluginRequested(const QString &name);
 
 private:
     QLineEdit *searchInput_ = nullptr;

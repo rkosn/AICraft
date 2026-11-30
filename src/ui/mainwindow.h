@@ -26,6 +26,7 @@ class QPlainTextEdit;
 class ComfyDependencyInstaller;
 class ComfyPluginSearchCoordinator;
 class ComfyPluginRepositoryCoordinator;
+class ComfyPluginPage;
 #include "hf_tree.h"
 #include "range_transfer_session.h"
 class MainWindow : public QMainWindow {
@@ -151,6 +152,7 @@ private:
     QLabel *repositoryFolderPath_ = nullptr;
     QTableWidget *tasks_, *files_;
     QTableWidget *pluginResults_ = nullptr, *installedPlugins_ = nullptr;
+    ComfyPluginPage *comfyPluginPage_ = nullptr;
     QStackedWidget *comfyPluginViews_ = nullptr;
     QTabBar *comfyPluginTabs_ = nullptr;
     QProgressBar *pluginInstallProgress_ = nullptr;

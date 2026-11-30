@@ -11,6 +11,56 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QHeaderView>
+#include <QHBoxLayout>
+
+void ComfyPluginPage::setInstalledPlugins(const QVector<InstalledComfyPlugin> &plugins,
+                                          int sortColumn, Qt::SortOrder sortOrder) {
+    installedPlugins_->setRowCount(0);
+    for (const InstalledComfyPlugin &plugin : plugins) {
+        const int row = installedPlugins_->rowCount();
+        installedPlugins_->insertRow(row);
+        installedPlugins_->setItem(row, 0, new QTableWidgetItem(plugin.name));
+        installedPlugins_->setItem(row, 1, new QTableWidgetItem(plugin.modified));
+        auto *actions = new QWidget(installedPlugins_);
+        auto *rowLayout = new QHBoxLayout(actions);
+        rowLayout->setContentsMargins(4, 4, 4, 4);
+        rowLayout->setSpacing(8);
+        auto *open = new QPushButton("打开目录", actions);
+        auto *update = new QPushButton("更新", actions);
+        auto *dependencies = new QPushButton("依赖", actions);
+        auto *remove = new QPushButton("卸载", actions);
+        open->setFixedSize(90, 36);
+        update->setFixedSize(58, 36);
+        dependencies->setFixedSize(58, 36);
+        remove->setFixedSize(58, 36);
+        update->setEnabled(plugin.isGitRepository && !plugin.updating);
+        dependencies->setStyleSheet("QPushButton:disabled{color:#849197;background:#e5e9eb;border-color:#d1d8db;}");
+        dependencies->setEnabled(plugin.hasRequirements && !plugin.installingDependencies);
+        dependencies->setToolTip(plugin.hasRequirements
+            ? "使用设置中指定的 ComfyUI Python 安装插件依赖"
+            : "该插件没有 requirements.txt 或 requirements*.txt");
+        rowLayout->addWidget(open);
+        rowLayout->addWidget(update);
+        rowLayout->addWidget(dependencies);
+        rowLayout->addWidget(remove);
+        connect(open, &QPushButton::clicked, this, [this, path = plugin.path] {
+            emit openPluginDirectory(path);
+        });
+        connect(update, &QPushButton::clicked, this, [this, name = plugin.name] {
+            emit updatePluginRequested(name);
+        });
+        connect(dependencies, &QPushButton::clicked, this, [this, name = plugin.name] {
+            emit installDependenciesRequested(name);
+        });
+        connect(remove, &QPushButton::clicked, this, [this, name = plugin.name] {
+            emit uninstallPluginRequested(name);
+        });
+        installedPlugins_->setCellWidget(row, 2, actions);
+        installedPlugins_->setRowHeight(row, 56);
+    }
+    if (sortColumn == 0 || sortColumn == 1)
+        installedPlugins_->sortItems(sortColumn, sortOrder);
+}
 
 ComfyPluginPage::ComfyPluginPage(QWidget *parent) : QWidget(parent) {
     setObjectName("comfyPluginPage");
