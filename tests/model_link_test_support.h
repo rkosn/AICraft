@@ -260,6 +260,7 @@ private slots:
     void downloadControlsExplainSelectedAndGlobalActions();
     void taskHistoryPersistsUrlsWithoutCredentialsOnly();
     void huggingFaceRealEndpointDownloadSmoke();
+    void huggingFaceRealRangeDownloadSmoke();
 };
 #elif defined(MODEL_LINK_TEST_PARSING)
 class ModelLinkTest : public QObject {

@@ -33,6 +33,46 @@ void ModelLinkTest::huggingFaceRealEndpointDownloadSmoke() {
     QNetworkProxyFactory::setUseSystemConfiguration(false);
 }
 
+void ModelLinkTest::huggingFaceRealRangeDownloadSmoke() {
+    if (qEnvironmentVariableIntValue("AICRAFT_RUN_LIVE_NETWORK_TESTS") != 1)
+        QSKIP("Set AICRAFT_RUN_LIVE_NETWORK_TESTS=1 to opt into the public Hugging Face range download test.");
+
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
+    const QUrl url("https://huggingface.co/gpt2/resolve/main/tokenizer.json?download=true");
+    QNetworkAccessManager network;
+    QNetworkRequest headRequest(url);
+    headRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                             QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *head = network.head(headRequest);
+    QSignalSpy headFinished(head, &QNetworkReply::finished);
+    QTRY_COMPARE_WITH_TIMEOUT(headFinished.size(), 1, 60000);
+    QCOMPARE(head->error(), QNetworkReply::NoError);
+    const qint64 expectedSize = head->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+    QVERIFY(expectedSize > 1024 * 1024);
+    head->deleteLater();
+
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString partialPath = temporary.filePath("tokenizer.json.part");
+    RangeDownloader downloader(&network, url, partialPath, expectedSize, 3, {}, nullptr, 3, true);
+    QSignalSpy finished(&downloader, &RangeDownloader::finished);
+    downloader.start();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 60000);
+    const auto result = finished.takeFirst();
+    QVERIFY(result.at(0).toBool());
+    QVERIFY(!result.at(1).toBool());
+    QVERIFY(!result.at(2).toBool());
+    QCOMPARE(QFileInfo(partialPath).size(), expectedSize);
+
+    QFile downloaded(partialPath);
+    QVERIFY(downloaded.open(QIODevice::ReadOnly));
+    QJsonParseError error;
+    const auto json = QJsonDocument::fromJson(downloaded.readAll(), &error);
+    QCOMPARE(error.error, QJsonParseError::NoError);
+    QVERIFY(json.object().contains("version"));
+    QNetworkProxyFactory::setUseSystemConfiguration(false);
+}
+
 void ModelLinkTest::downloadTaskControllerCalculatesSelectedActionAvailability() {
     const auto none = DownloadTaskController::selectionActions({});
     QVERIFY(!none.canPause);
