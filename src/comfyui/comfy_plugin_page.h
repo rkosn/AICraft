@@ -2,6 +2,8 @@
 
 #include <QWidget>
 #include <QVector>
+#include <QHash>
+#include <QString>
 
 struct InstalledComfyPlugin {
     QString name;
@@ -17,6 +19,7 @@ class QLineEdit;
 class QPushButton;
 class QProgressBar;
 class QPlainTextEdit;
+class QLabel;
 class QStackedWidget;
 class QTabBar;
 class QTableWidget;
@@ -42,7 +45,8 @@ public:
     void beginDependencyInstall(const QString &name);
     void cancelDependencyInstall();
     void appendDependencyOutput(const QString &name, const QString &text);
-    void finishDependencyInstall(bool success, bool canceled, int activeCount);
+    void finishDependencyInstall(const QString &name, bool success, bool canceled,
+                                 int activeCount, const QString &failureSummary = {});
 
 signals:
     void openPluginDirectory(const QString &path);
@@ -61,4 +65,6 @@ private:
     QProgressBar *installProgress_ = nullptr;
     QPushButton *cancelDependenciesButton_ = nullptr;
     QPlainTextEdit *dependencyOutput_ = nullptr;
+    QLabel *dependencyOutputTitle_ = nullptr;
+    QHash<QString, QString> dependencyOutputByPlugin_;
 };

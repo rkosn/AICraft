@@ -1,6 +1,7 @@
 #include "comfy_plugin_page.h"
 
 #include <QHBoxLayout>
+#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -13,7 +14,78 @@
 #include <QVBoxLayout>
 #include <QHeaderView>
 #include <QRegularExpression>
-#include <QHBoxLayout>
+
+namespace {
+QString dependencyNameFromRequirement(const QString &requirement) {
+    static const QRegularExpression namePattern(R"(^([A-Za-z0-9_.-]+))");
+    const auto match = namePattern.match(requirement.trimmed());
+    return match.hasMatch() ? match.captured(1) : requirement.trimmed();
+}
+
+QString formatDependencySummary(const QString &name, const QString &output,
+                                bool finished, bool success, bool canceled,
+                                const QString &failureSummary) {
+    QHash<QString, QString> packages;
+    QStringList errors;
+    const QStringList lines = output.split(QRegularExpression("[\\r\\n]+"), Qt::SkipEmptyParts);
+    static const QRegularExpression satisfiedPattern(
+        R"(^Requirement already satisfied:\s*(\S+).*?\(([^()]*)\)\s*$)",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression installedPattern(
+        R"(^Successfully installed\s+(.+)$)", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression packageVersionPattern(
+        R"(^([A-Za-z0-9_.-]+)-([0-9][A-Za-z0-9.+!_-]*)$)");
+
+    for (const QString &line : lines) {
+        const auto satisfied = satisfiedPattern.match(line.trimmed());
+        if (satisfied.hasMatch()) {
+            packages.insert(dependencyNameFromRequirement(satisfied.captured(1)),
+                            satisfied.captured(2).trimmed());
+            continue;
+        }
+        const auto installed = installedPattern.match(line.trimmed());
+        if (installed.hasMatch()) {
+            for (const QString &entry : installed.captured(1).split(' ', Qt::SkipEmptyParts)) {
+                const auto package = packageVersionPattern.match(entry);
+                if (package.hasMatch()) packages.insert(package.captured(1), package.captured(2));
+            }
+            continue;
+        }
+        const QString trimmed = line.trimmed();
+        if (trimmed.contains("ERROR", Qt::CaseInsensitive) ||
+            trimmed.contains("failed", Qt::CaseInsensitive) ||
+            trimmed.contains("error:", Qt::CaseInsensitive))
+            errors.append(trimmed.left(180));
+    }
+
+    QStringList result;
+    if (!finished) {
+        result << QString("正在处理插件：%1").arg(name)
+               << QString("pip 正在检查或安装依赖；完成后会在这里显示结果。");
+    } else if (canceled) {
+        result << QString("插件：%1").arg(name) << "依赖安装已取消。";
+    } else if (success) {
+        result << QString("插件：%1").arg(name);
+        if (packages.isEmpty()) {
+            result << "依赖安装完成，所需依赖均已满足。";
+        } else {
+            result << QString("共有 %1 项依赖已就绪：").arg(packages.size());
+            QStringList names = packages.keys();
+            names.sort(Qt::CaseInsensitive);
+            const int visibleCount = qMin(names.size(), 14);
+            for (int i = 0; i < visibleCount; ++i)
+                result << QString("• %1（版本 %2）").arg(names.at(i), packages.value(names.at(i)));
+            if (names.size() > visibleCount)
+                result << QString("另有 %1 项依赖已就绪。").arg(names.size() - visibleCount);
+        }
+    } else {
+        result << QString("插件：%1").arg(name) << "依赖安装未成功。";
+        if (!failureSummary.isEmpty()) result << failureSummary;
+        for (int i = qMax(0, errors.size() - 5); i < errors.size(); ++i) result << errors.at(i);
+    }
+    return result.join('\n');
+}
+}
 
 void ComfyPluginPage::setInstalledPlugins(const QVector<InstalledComfyPlugin> &plugins,
                                           int sortColumn, Qt::SortOrder sortOrder) {
@@ -95,18 +167,27 @@ ComfyPluginPage::ComfyPluginPage(QWidget *parent) : QWidget(parent) {
     progressLayout->addWidget(cancelDependenciesButton_);
     layout->addWidget(progressRow);
 
-    dependencyOutput_ = new QPlainTextEdit(this);
+    auto *dependencyPanel = new QWidget(this);
+    dependencyPanel->setObjectName("comfyDependencyLogPanel");
+    auto *dependencyLayout = new QVBoxLayout(dependencyPanel);
+    dependencyLayout->setContentsMargins(0, 0, 0, 0);
+    dependencyLayout->setSpacing(5);
+    dependencyOutputTitle_ = new QLabel("依赖安装结果", dependencyPanel);
+    dependencyOutputTitle_->setObjectName("comfyDependencyOutputTitle");
+    dependencyLayout->addWidget(dependencyOutputTitle_);
+
+    dependencyOutput_ = new QPlainTextEdit(dependencyPanel);
     dependencyOutput_->setObjectName("comfyDependencyOutput");
     dependencyOutput_->setReadOnly(true);
-    dependencyOutput_->setPlaceholderText("pip 安装输出会显示在这里");
-    dependencyOutput_->setMaximumBlockCount(120);
-    dependencyOutput_->setMaximumHeight(140);
-    dependencyOutput_->hide();
-    layout->addWidget(dependencyOutput_);
+    dependencyOutput_->setPlaceholderText("安装插件依赖后，结果会固定显示在这里");
+    dependencyOutput_->setMaximumBlockCount(20);
+    dependencyOutput_->setFixedHeight(132);
+    dependencyLayout->addWidget(dependencyOutput_);
 
     views_ = new QStackedWidget(this);
     views_->setObjectName("comfyPluginViews");
     layout->addWidget(views_, 1);
+    layout->addWidget(dependencyPanel);
 
     auto *searchView = new QWidget(views_);
     auto *searchLayout = new QVBoxLayout(searchView);
@@ -156,7 +237,9 @@ ComfyPluginPage::ComfyPluginPage(QWidget *parent) : QWidget(parent) {
 
 void ComfyPluginPage::beginDependencyInstall(const QString &name) {
     dependencyOutput_->clear();
-    dependencyOutput_->show();
+    dependencyOutputByPlugin_.insert(name, {});
+    dependencyOutputTitle_->setText("依赖安装结果 · " + name);
+    dependencyOutput_->setPlainText(formatDependencySummary(name, {}, false, false, false, {}));
     installProgress_->setRange(0, 0);
     installProgress_->setFormat("正在安装依赖：" + name);
     installProgress_->show();
@@ -191,13 +274,19 @@ void ComfyPluginPage::cancelDependencyInstall() {
 void ComfyPluginPage::appendDependencyOutput(const QString &name, const QString &text) {
     QString visibleText = text;
     visibleText.replace('\r', '\n');
-    const QStringList lines = visibleText.split(QRegularExpression("[\\r\\n]+"), Qt::SkipEmptyParts);
-    for (const QString &line : lines) dependencyOutput_->appendPlainText(line.left(512));
-    if (!lines.isEmpty())
-        installProgress_->setToolTip(QString("依赖安装（%1）：%2").arg(name, lines.last().trimmed().left(140)));
+    QString &captured = dependencyOutputByPlugin_[name];
+    captured += visibleText;
+    if (captured.size() > 16384) captured.remove(0, captured.size() - 16384);
+    dependencyOutputTitle_->setText("依赖安装结果 · " + name);
+    dependencyOutput_->setPlainText(formatDependencySummary(name, captured, false, false, false, {}));
 }
 
-void ComfyPluginPage::finishDependencyInstall(bool success, bool canceled, int activeCount) {
+void ComfyPluginPage::finishDependencyInstall(const QString &name, bool success, bool canceled,
+                                             int activeCount, const QString &failureSummary) {
+    dependencyOutputTitle_->setText("依赖安装结果 · " + name);
+    dependencyOutput_->setPlainText(formatDependencySummary(
+        name, dependencyOutputByPlugin_.value(name), true, success, canceled, failureSummary));
+    dependencyOutputByPlugin_.remove(name);
     if (activeCount == 0) {
         installProgress_->setRange(0, 100);
         installProgress_->setValue(success ? 100 : 0);

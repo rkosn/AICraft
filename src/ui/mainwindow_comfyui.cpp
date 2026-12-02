@@ -99,7 +99,9 @@ void MainWindow::finishComfyDependencyUi(const QString &name,bool success,bool c
         success, canceled, failedToStart, failureSummary,
         openInstallDialogAfterDependencies_.remove(name));
     status_->setText(completion.statusMessage);
-    comfyPluginPage_->finishDependencyInstall(success, canceled, dependencyInstaller_->activeCount());
+    comfyPluginPage_->finishDependencyInstall(name, success, canceled,
+                                               dependencyInstaller_->activeCount(),
+                                               completion.statusMessage);
     refreshComfyPlugins();
     if(completion.shouldOfferDirectory)
         showInstalledPluginDialog(name, completion.pluginPath);

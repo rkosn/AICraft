@@ -1,4 +1,5 @@
 #include "model_link_test_support.h"
+#include <QLayout>
 
 void ModelLinkTest::mainWindowEmptyPluginSearchShowsPrompt() {
     MainWindow window;
@@ -204,6 +205,25 @@ void ModelLinkTest::comfyPluginPageOffersSearchManualRootAndInstalledList() {
         QVERIFY(cancelDependencies&&dependencyOutput);
         QVERIFY(cancelDependencies->isHidden());
         QVERIFY(dependencyOutput->isReadOnly());
+        QVERIFY(!dependencyOutput->isHidden());
+        auto *pluginPage = window.findChild<ComfyPluginPage*>("comfyPluginPage");
+        auto *dependencyPanel = dependencyOutput->parentWidget();
+        auto *dependencyTitle = window.findChild<QLabel*>("comfyDependencyOutputTitle");
+        QVERIFY(pluginPage && dependencyPanel && dependencyTitle);
+        QVERIFY(pluginPage->layout()->indexOf(views) < pluginPage->layout()->indexOf(dependencyPanel));
+        QCOMPARE(dependencyOutput->height(), 132);
+        pluginPage->beginDependencyInstall("ComfyUI-Prompt-Assistant");
+        pluginPage->appendDependencyOutput("ComfyUI-Prompt-Assistant",
+            "Requirement already satisfied: httpx in E:/ComfyUI/.venv/Lib/site-packages (0.28.1)\n"
+            "Requirement already satisfied: imageio in E:/ComfyUI/.venv/Lib/site-packages (2.38.1)\n"
+            "Requirement already satisfied: anyio in E:/ComfyUI/.venv/Lib/site-packages (4.15.0)\n");
+        pluginPage->finishDependencyInstall("ComfyUI-Prompt-Assistant", true, false, 0);
+        QVERIFY(dependencyOutput->toPlainText().contains("依赖已就绪"));
+        QVERIFY(dependencyOutput->toPlainText().contains("httpx（版本 0.28.1）"));
+        QVERIFY(dependencyOutput->toPlainText().contains("imageio（版本 2.38.1）"));
+        QVERIFY(!dependencyOutput->toPlainText().contains("Requirement already satisfied"));
+        QVERIFY(!dependencyOutput->toPlainText().contains("site-packages"));
+        QCOMPARE(dependencyTitle->text(), QString("依赖安装结果 · ComfyUI-Prompt-Assistant"));
         QCOMPARE(progress->minimum(), 0);
         QCOMPARE(progress->maximum(), 100);
         QVERIFY(!progress->isVisible());
