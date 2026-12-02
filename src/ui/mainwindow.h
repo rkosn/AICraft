@@ -16,6 +16,7 @@
 #include "download_task_controller.h"
 #include "download_transfer_session.h"
 #include "repository_resolver.h"
+#include "repository_file_page.h"
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QSpinBox; class QStackedWidget; class QPushButton; class QComboBox;
@@ -91,7 +92,6 @@ private slots:
     void showTaskContextMenu(const QPoint &position);
     void showTaskHeaderContextMenu(const QPoint &position);
     void showModelFileContextMenu(const QPoint &position);
-    void filterFiles(const QString &text);
     void startQueuedDownloads();
     void setModelScopeSelectAllEnabled(bool enabled);
     void applyModelScopeToken();
@@ -134,7 +134,6 @@ private:
     int activeNetworkRequestCount() const;
     int taskProgressRefreshInterval(int activeRequests, int requestBudget) const;
     void updateTaskSelectionActions();
-    void updateSelectionSummary();
     void restoreTaskHistory();
     void persistTaskHistory() const;
     void startRangeDownload(const DownloadJob &job);
@@ -151,6 +150,7 @@ private:
     QLabel *status_, *selectionSummary_, *taskSelectionSummary_;
     QLabel *repositoryFolderPath_ = nullptr;
     QTableWidget *tasks_, *files_;
+    RepositoryFilePage *repositoryFilePage_ = nullptr;
     QTableWidget *pluginResults_ = nullptr, *installedPlugins_ = nullptr;
     ComfyPluginPage *comfyPluginPage_ = nullptr;
     QStackedWidget *comfyPluginViews_ = nullptr;
@@ -194,7 +194,5 @@ private:
     quint64 resolveGeneration_ = 0;
     QString repository_, source_, revisionValue_ = "main";
     QString currentRepositoryDirectory_;
-    QHash<QString, QPair<QStringList, QVector<int>>> repositoryDirectoryCache_;
-    int repositoryDirectoryCacheFileCount_ = -1;
 };
 

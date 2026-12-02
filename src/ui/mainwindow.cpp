@@ -104,97 +104,6 @@ QString formatRemainingTime(qint64 bytesRemaining, double bytesPerSecond) {
     return QString("%1秒").arg(seconds);
 }
 
-
-
-class FileSelectionHeader final : public QHeaderView {
-public:
-    explicit FileSelectionHeader(QWidget *parent = nullptr)
-        : QHeaderView(Qt::Horizontal, parent) {
-        setObjectName("fileSelectAllHeader");
-    }
-
-    void setCheckState(Qt::CheckState state) {
-        checkState_ = state;
-        viewport()->update();
-    }
-    Qt::CheckState checkState() const { return checkState_; }
-
-    std::function<void()> toggleRequested;
-
-protected:
-    void paintSection(QPainter *painter, const QRect &rect, int logicalIndex) const override {
-        QHeaderView::paintSection(painter, rect, logicalIndex);
-        if (logicalIndex != 0) return;
-        QStyleOptionButton option;
-        option.rect = QRect(rect.center().x() - 7, rect.center().y() - 7, 14, 14);
-        option.state = QStyle::State_Enabled;
-        if (checkState_ == Qt::Checked) option.state |= QStyle::State_On;
-        else if (checkState_ == Qt::PartiallyChecked) option.state |= QStyle::State_NoChange;
-        else option.state |= QStyle::State_Off;
-        style()->drawPrimitive(QStyle::PE_IndicatorCheckBox, &option, painter, this);
-    }
-
-    void mouseReleaseEvent(QMouseEvent *event) override {
-        if (logicalIndexAt(event->pos()) == 0 && toggleRequested) {
-            toggleRequested();
-            event->accept();
-            return;
-        }
-        QHeaderView::mouseReleaseEvent(event);
-    }
-
-private:
-    Qt::CheckState checkState_ = Qt::Unchecked;
-};
-
-class CenteredFileCheckBox final : public QCheckBox {
-public:
-    using QCheckBox::QCheckBox;
-
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter painter(this);
-        QStyleOptionButton option;
-        initStyleOption(&option);
-        option.rect = QRect((width() - 16) / 2, (height() - 16) / 2, 16, 16);
-        style()->drawControl(QStyle::CE_CheckBox, &option, &painter, this);
-    }
-};
-
-class FileListTable final : public QTableWidget {
-public:
-    using QTableWidget::QTableWidget;
-    int hoveredRow() const { return hoveredRow_; }
-    std::function<void(int, int)> hoverChanged;
-
-protected:
-    void mouseMoveEvent(QMouseEvent *event) override {
-        const int row = indexAt(event->pos()).row();
-        if (row != hoveredRow_) {
-            const int previous = hoveredRow_;
-            hoveredRow_ = row;
-            setProperty("hoveredRow", hoveredRow_);
-            if (hoverChanged) hoverChanged(previous, hoveredRow_);
-            viewport()->update();
-        }
-        QTableWidget::mouseMoveEvent(event);
-    }
-    void leaveEvent(QEvent *event) override {
-        const int previous = hoveredRow_;
-        hoveredRow_ = -1;
-        setProperty("hoveredRow", hoveredRow_);
-        if (hoverChanged) hoverChanged(previous, hoveredRow_);
-        viewport()->update();
-        QTableWidget::leaveEvent(event);
-    }
-
-private:
-    int hoveredRow_ = -1;
-};
-
-
-
-
 }
 
 MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
@@ -277,9 +186,14 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  auto *main=new QWidget(root); auto *ml=new QVBoxLayout(main); ml->setContentsMargins(28,24,28,24); ml->setSpacing(16); auto *heading=new QLabel("模型解析"); heading->setObjectName("heading"); ml->addWidget(heading); status_=new QLabel("输入仓库名、平台链接或直接文件 URL。"); status_->setObjectName("status"); status_->setWordWrap(true); ml->addWidget(status_);
  pages_=new QStackedWidget(main); ml->addWidget(pages_,1);
  auto *parsePage=new QWidget; parsePage->setObjectName("modelAnalysisPage"); auto *pl=new QVBoxLayout(parsePage); pl->setContentsMargins(0,0,0,0); pl->setSpacing(12); auto *inputRow=new QHBoxLayout; repositoryPlatform_=new QComboBox;repositoryPlatform_->setObjectName("repositoryPlatform");repositoryPlatform_->addItem("自动识别","auto");repositoryPlatform_->addItem("Hugging Face","Hugging Face");repositoryPlatform_->addItem("魔塔 ModelScope","ModelScope");repositoryPlatform_->setCurrentIndex(0);inputRow->addWidget(repositoryPlatform_);input_=new QLineEdit; input_->setPlaceholderText("粘贴 Hugging Face、ModelScope、Civitai 或文件直链"); input_->setMinimumHeight(42); auto *parse=new QPushButton("解析链接"); parse->setObjectName("primary"); inputRow->addWidget(input_,1); inputRow->addWidget(parse); pl->addLayout(inputRow);
- search_=new QLineEdit; search_->setObjectName("fileSearch"); search_->setPlaceholderText("搜索当前文件夹"); auto *all=new QPushButton("全选"); all->setObjectName("selectAllFiles"); auto *none=new QPushButton("清除选择"); none->setObjectName("clearFileSelection"); auto *start=new QPushButton("下载所选文件"); start->setObjectName("downloadSelectedFiles"); auto *fileToolbar=new QWidget(parsePage); fileToolbar->setObjectName("fileSelectionToolbar"); auto *filterRow=new QHBoxLayout(fileToolbar); filterRow->setContentsMargins(0,0,0,0); filterRow->addWidget(search_,1); filterRow->addWidget(all); filterRow->addWidget(none); filterRow->addWidget(start); pl->addWidget(fileToolbar); civitaiVersion_=new QComboBox; civitaiVersion_->setObjectName("civitaiVersion"); civitaiVersion_->addItem("全部版本"); civitaiVersion_->hide(); pl->addWidget(civitaiVersion_); auto *folderBar=new QWidget(parsePage); folderBar->setObjectName("repositoryFolderBar"); auto *folderBarLayout=new QHBoxLayout(folderBar); folderBarLayout->setContentsMargins(0,0,0,0); repositoryFolderPath_=new QLabel("仓库根目录"); repositoryFolderPath_->setObjectName("repositoryFolderPath"); auto *parentFolder=new QPushButton("上一级"); parentFolder->setObjectName("parentRepositoryFolder"); folderBarLayout->addWidget(repositoryFolderPath_,1); folderBarLayout->addWidget(parentFolder); pl->addWidget(folderBar); connect(parentFolder,&QPushButton::clicked,this,[this]{const int separator=currentRepositoryDirectory_.lastIndexOf('/');currentRepositoryDirectory_=separator<0?QString():currentRepositoryDirectory_.left(separator);showRepositoryFiles({});}); connect(civitaiVersion_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{selectedRemoteFileIndexes_.clear();currentRepositoryDirectory_=civitaiVersion_->currentText()=="全部版本"?QString():civitaiVersion_->currentText();showRepositoryFiles({});});
- files_=new FileListTable(0,4); files_->setObjectName("fileTable"); files_->setHorizontalHeader(new FileSelectionHeader(files_)); files_->setHorizontalHeaderLabels({"","名称","大小","类型"}); files_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Fixed); files_->horizontalHeader()->resizeSection(0,54); files_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Interactive); files_->horizontalHeader()->resizeSection(1,420); files_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Interactive); files_->horizontalHeader()->resizeSection(2,120); files_->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Interactive); files_->horizontalHeader()->resizeSection(3,160); QSettings modelColumnSettings(QSettings::IniFormat,QSettings::UserScope,"AICraft","Downloader"); const int defaultModelWidths[]={54,420,120,160}; for(int column=1;column<4;++column) files_->horizontalHeader()->resizeSection(column,qBound(48,modelColumnSettings.value(QString("modelAnalysis/columnWidth%1").arg(column),defaultModelWidths[column]).toInt(),2400)); files_->horizontalHeader()->setSectionsClickable(true); files_->horizontalHeader()->setMinimumSectionSize(48); files_->setIconSize(QSize(20,20)); files_->verticalHeader()->hide(); files_->verticalHeader()->setDefaultSectionSize(42); files_->setAlternatingRowColors(true); files_->setShowGrid(false); files_->setMouseTracking(true); files_->setEditTriggers(QAbstractItemView::NoEditTriggers); files_->setSelectionBehavior(QAbstractItemView::SelectRows); files_->setSelectionMode(QAbstractItemView::NoSelection); files_->setContextMenuPolicy(Qt::CustomContextMenu); connect(files_,&QTableWidget::customContextMenuRequested,this,&MainWindow::showModelFileContextMenu); static_cast<FileListTable*>(files_)->hoverChanged=[this](int oldRow,int newRow){for(int row:{oldRow,newRow}){if(row<0||row>=files_->rowCount())continue;const QBrush background=row==newRow?QBrush(darkTheme_?QColor("#52788a"):QColor("#9fc6d0")):QBrush();for(int column=0;column<files_->columnCount();++column)if(auto *item=files_->item(row,column))item->setBackground(background);}}; connect(files_->horizontalHeader(),&QHeaderView::sectionResized,this,[this](int section,int,int newSize){if(section<1||section>3)return;const auto *header=files_->horizontalHeader();int otherWidth=header->sectionSize(0);for(int column=1;column<4;++column)if(column!=section)otherWidth+=header->sectionSize(column);const int available=qMax(header->minimumSectionSize(),files_->viewport()->width()-otherWidth);if(newSize>available){QSignalBlocker blocker(files_->horizontalHeader());files_->horizontalHeader()->resizeSection(section,available);}if(columnWidthSaveTimer_)columnWidthSaveTimer_->start();}); connect(files_,&QTableWidget::cellClicked,this,[this](int row,int column){Q_UNUSED(column);auto *name=files_->item(row,1);if(!name)return;const QVariant directoryData=name->data(Qt::UserRole+2);if(directoryData.isValid()){currentRepositoryDirectory_=directoryData.toString();showRepositoryFiles({});return;}if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(row,0)))check->setChecked(!check->isChecked());});
- auto *fileResults=new QWidget(parsePage); fileResults->setObjectName("fileResultsContainer"); auto *fileResultsLayout=new QGridLayout(fileResults); fileResultsLayout->setContentsMargins(0,0,0,0); fileResultsLayout->addWidget(files_,0,0); auto *fileEmptyState=new QLabel("解析链接后，文件清单会显示在这里。",fileResults); fileEmptyState->setObjectName("fileEmptyState"); fileEmptyState->setAlignment(Qt::AlignCenter); fileEmptyState->setAttribute(Qt::WA_TransparentForMouseEvents); fileResultsLayout->addWidget(fileEmptyState,0,0,Qt::AlignCenter); pl->addWidget(fileResults,1); auto *pf=new QHBoxLayout; selectionSummary_=new QLabel("已选 0 个文件"); selectionSummary_->setObjectName("selectionSummary"); pf->addWidget(selectionSummary_); pf->addStretch(); pf->addWidget(new QLabel("确认后才会开始写入文件")); pl->addLayout(pf); pages_->addWidget(parsePage);
+  repositoryFilePage_ = new RepositoryFilePage(parsePage);
+  search_ = repositoryFilePage_->searchField();
+  files_ = repositoryFilePage_->table();
+  civitaiVersion_ = repositoryFilePage_->versionSelector();
+  selectionSummary_ = repositoryFilePage_->selectionSummary();
+  repositoryFolderPath_ = repositoryFilePage_->folderPathLabel();
+  pl->addWidget(repositoryFilePage_, 1);
+  pages_->addWidget(parsePage);
  auto *taskPage = new DownloadTaskPage;
  pages_->addWidget(taskPage);
  tasks_ = taskPage->table();
@@ -589,7 +503,31 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  taskUiRefreshTimer_->setSingleShot(true);
  taskUiRefreshTimer_->setInterval(250);
  connect(taskUiRefreshTimer_, &QTimer::timeout, this, &MainWindow::flushTaskProgress);
- connect(parse,&QPushButton::clicked,this,&MainWindow::resolve); connect(input_,&QLineEdit::returnPressed,this,&MainWindow::resolve); connect(start,&QPushButton::clicked,this,[this]{const int previousTaskCount=tasks_->rowCount();download();if(tasks_->rowCount()>previousTaskCount)pages_->setCurrentIndex(1);}); connect(search_,&QLineEdit::textChanged,this,&MainWindow::filterFiles); connect(all,&QPushButton::clicked,this,[this]{if(source_=="ModelScope"&&!modelScopeListingComplete_){status_->setText("ModelScope 清单尚未确认完整，无法全选；可手动选择当前已加载的文件。");return;}for(int i=0;i<files_->rowCount();++i)if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(i,0)))check->setChecked(true);}); connect(none,&QPushButton::clicked,this,[this]{selectedRemoteFileIndexes_.clear();for(int i=0;i<files_->rowCount();++i)if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(i,0)))check->setChecked(false);updateSelectionSummary();}); if(auto *header=static_cast<FileSelectionHeader*>(files_->horizontalHeader()))header->toggleRequested=[this,header]{if(source_=="ModelScope"&&!modelScopeListingComplete_){status_->setText("ModelScope 清单尚未确认完整，无法全选；可手动选择当前已加载的文件。");return;}const bool select=header->checkState()!=Qt::Checked;for(int i=0;i<files_->rowCount();++i)if(auto *check=qobject_cast<QCheckBox*>(files_->cellWidget(i,0)))check->setChecked(select);updateSelectionSummary();}; connect(browse,&QPushButton::clicked,this,[this]{const auto d=QFileDialog::getExistingDirectory(this,"选择保存目录",folder_->text());if(!d.isEmpty()){folder_->setText(d);QSettings settings("AICraft","Downloader");saveDownloadDirectory(settings,d);}}); connect(folder_,&QLineEdit::textChanged,this,[this](const QString &path){QSettings settings("AICraft","Downloader");saveDownloadDirectory(settings,path);}); connect(concurrency_,qOverload<int>(&QSpinBox::valueChanged),this,[](int n){QSettings("AICraft","Downloader").setValue("fileConcurrency",n);});
+ connect(parse, &QPushButton::clicked, this, &MainWindow::resolve);
+ connect(input_, &QLineEdit::returnPressed, this, &MainWindow::resolve);
+ connect(repositoryFilePage_, &RepositoryFilePage::downloadRequested, this, [this] {
+     const int previousTaskCount = tasks_->rowCount();
+     download();
+     if (tasks_->rowCount() > previousTaskCount) pages_->setCurrentIndex(1);
+ });
+ connect(repositoryFilePage_, &RepositoryFilePage::selectionChanged, this, [this](const QSet<int> &selected) {
+     selectedRemoteFileIndexes_ = selected;
+ });
+ connect(repositoryFilePage_, &RepositoryFilePage::directoryChanged, this, [this](const QString &directory) {
+     currentRepositoryDirectory_ = directory;
+ });
+ connect(repositoryFilePage_, &RepositoryFilePage::statusMessage, status_, &QLabel::setText);
+ connect(repositoryFilePage_, &RepositoryFilePage::selectAllRejected, this, [this] {
+     status_->setText("ModelScope 清单尚未确认完整，无法全选；可手动选择当前已加载的文件。");
+ });
+ connect(repositoryFilePage_, &RepositoryFilePage::contextMenuRequested,
+         this, &MainWindow::showModelFileContextMenu);
+ connect(repositoryFilePage_, &RepositoryFilePage::columnsResized, this, [this] {
+     if (columnWidthSaveTimer_) columnWidthSaveTimer_->start();
+ });
+ connect(browse, &QPushButton::clicked, this, [this] { const auto d = QFileDialog::getExistingDirectory(this, "选择保存目录", folder_->text()); if (!d.isEmpty()) { folder_->setText(d); QSettings settings("AICraft", "Downloader"); saveDownloadDirectory(settings, d); } });
+ connect(folder_, &QLineEdit::textChanged, this, [](const QString &path) { QSettings settings("AICraft", "Downloader"); saveDownloadDirectory(settings, path); });
+ connect(concurrency_, qOverload<int>(&QSpinBox::valueChanged), this, [](int n) { QSettings("AICraft", "Downloader").setValue("fileConcurrency", n); });
  connect(taskPage,&DownloadTaskPage::cancelAllRequested,this,[this,pause]{taskController_.setGloballyPaused(false);pause->setText("暂停全部下载");while(taskController_.hasPending()){const auto job=taskController_.takeNext();tasks_->item(job.row,3)->setText("已取消");tasks_->item(job.row,2)->setText("—");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text().startsWith("等待自动重试")){tasks_->item(row,2)->setText("—");tasks_->item(row,3)->setText("已取消");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text()=="校验中"){canceledVerificationRows_.insert(row);tasks_->item(row,3)->setText("取消中");}const auto rangeWorkers=rangeDownloads_.values();for(auto *worker:rangeWorkers)worker->cancel();for(auto *session:singleTransferSessions_)session->cancel(false);for(auto *reply:activeFiles_.keys()){canceledDownloadReplies_.insert(reply);reply->abort();}status_->setText("已取消下载任务。");persistTaskHistory();}); connect(taskPage,&DownloadTaskPage::pauseAllRequested,this,[this,pause]{taskController_.toggleGlobalPause();for(auto *worker:rangeDownloads_)worker->setPaused(taskController_.isGloballyPaused());for(auto it=singleTransferSessions_.cbegin();it!=singleTransferSessions_.cend();++it)it.value()->setPaused(taskController_.isTaskPaused(it.key()));for(auto *reply:activeFiles_.keys())if(!singleTransferSessions_.contains(reply->property("taskRow").toInt())){if(taskController_.isGloballyPaused())reply->setReadBufferSize(1);else{reply->setReadBufferSize(DownloadResourcePolicy::replyBufferBytes);if(activeFiles_.contains(reply))writeReplyData(reply);}}for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state!="下载中"&&state!="已暂停")continue;const bool rowPaused=taskController_.isTaskPaused(row);tasks_->item(row,3)->setText(rowPaused?"已暂停":"下载中");if(rowPaused){tasks_->item(row,6)->setText("—");tasks_->item(row,8)->setText("—");}}pause->setText(taskController_.isGloballyPaused()?"继续全部下载":"暂停全部下载");status_->setText(taskController_.isGloballyPaused()?"所有下载已暂停。":"所有下载已继续。");if(!taskController_.isGloballyPaused())startQueuedDownloads();persistTaskHistory();}); connect(taskPage,&DownloadTaskPage::clearFinishedRequested,this,[this]{QStringList states;for(int row=0;row<tasks_->rowCount();++row)states.append(tasks_->item(row,3)->text());const auto plan=DownloadTaskController::clearFinishedPlan(states);if(plan.blockedByActiveTasks){status_->setText("请等待活动任务结束后再清理已完成任务。");return;}if(plan.rows.isEmpty()){status_->setText("没有已完成或已取消的任务。");return;}if(QMessageBox::question(this,"清除已完成任务",QString("将删除 %1 条已完成或已取消记录；失败任务会保留。是否继续？").arg(plan.rows.size()),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){status_->setText("已取消清理。");return;}pendingTaskProgress_.clear();if(taskUiRefreshTimer_)taskUiRefreshTimer_->stop();const auto oldJobs=downloadJobs_;QSet<int> removedRows;for(const int row:plan.rows){removedRows.insert(row);tasks_->removeRow(row);}const auto remap=DownloadTaskController::remapRemainingJobs(oldJobs, tasks_->rowCount()+removedRows.size(), removedRows);downloadJobs_=remap.jobsByNewRow;rangeDisabledRows_=remapRowSet(rangeDisabledRows_,remap.oldToNew);taskController_.remapRows(remap.oldToNew);status_->setText("已清除完成和已取消的任务。");persistTaskHistory();});
   theme->setObjectName("themeToggle");for(auto *field:{token_,civitaiKey_,modelScopeToken_,folder_})field->setMinimumHeight(40);endpoint_->setMinimumHeight(40);for(auto *field:{concurrency_,chunkThreads_})field->setMinimumHeight(40);theme->setMinimumHeight(40);QSettings uiSettings(QSettings::IniFormat,QSettings::UserScope,"AICraft","Downloader");darkTheme_=uiSettings.value("darkTheme",false).toBool();theme->setText(darkTheme_?"切换浅色主题":"切换深色主题");applyTheme();restoreTaskHistory();
 }
@@ -759,6 +697,7 @@ void MainWindow::installComfyPlugin(const QString &repositoryUrl) {
 }
 
 void MainWindow::applyTheme() {
+    if (repositoryFilePage_) repositoryFilePage_->setDarkTheme(darkTheme_);
     if (darkTheme_) {
         setStyleSheet("QMainWindow{background:#17232c;color:#e7eef0} #sidebar{background:#101b22} #brand{font-size:26px;font-weight:700;color:#f2f7f6} #muted{color:#a6bbc3;font-size:12px} #heading{font-size:25px;font-weight:650;color:#e7eef0} #status{color:#a6b8bf;padding-bottom:6px} QLabel{color:#d0dcdf} QLineEdit,QTableWidget,QSpinBox,QComboBox,QPlainTextEdit{background:#22323d;color:#e7eef0;border:1px solid #3a4d58;border-radius:4px;padding:8px} QTableWidget{alternate-background-color:#1e2c35;gridline-color:#33444e} QHeaderView::section{background:#2a3b45;color:#d4e0e2;border:0;padding:9px;font-weight:600} QTableWidget#taskTable QHeaderView::section{background:#22323d;color:#e7eef0;border-right:1px solid #33444e;border-bottom:1px solid #33444e;padding:6px 8px;font-weight:600} QTableWidget#taskTable QHeaderView::section:hover{background:#344b56;color:#ffffff} QTableWidget#taskTable::item:hover{background:#2b414d;color:#e7eef0} QTableWidget#taskTable::item:selected{background:#087e83;color:#ffffff} QPushButton{background:#263943;color:#e7eef0;border:1px solid #40545f;border-radius:4px;padding:9px 14px} QPushButton:hover{background:#344c58} QPushButton#primary{background:#087e83;color:white;border:0;font-weight:600} QPushButton#nav{background:transparent;color:#c2d1d6;border:0;text-align:left;padding:12px} QPushButton#nav:hover{background:#203d4a;color:white} QPushButton#nav:checked{background:transparent;color:#ffffff;border-left:3px solid #51c5b0;padding-left:9px;font-weight:600} QLineEdit:focus,QSpinBox:focus,QComboBox:focus{border:1px solid #51c5b0}");
     } else {
@@ -968,8 +907,7 @@ void MainWindow::resolve() {
     modelScopeListingComplete_ = false;
     selectedRemoteFileIndexes_.clear();
     currentRepositoryDirectory_.clear();
-    repositoryDirectoryCache_.clear();
-    repositoryDirectoryCacheFileCount_ = -1;
+    repositoryFilePage_->clearDirectoryCache();
     civitaiVersion_->blockSignals(true);
     civitaiVersion_->setCurrentIndex(0);
     civitaiVersion_->blockSignals(false);
@@ -996,7 +934,7 @@ void MainWindow::resolve() {
     if (revisionValue_.isEmpty()) revisionValue_ = source_ == "ModelScope" ? "master" : "main";
     files_->setRowCount(0);
     remoteFiles_.clear();
-    updateSelectionSummary();
+    showRepositoryFiles({});
 
     if (link.kind == "repository") {
         setModelScopeSelectAllEnabled(false);
@@ -1015,8 +953,7 @@ void MainWindow::resolve() {
 }
 
 void MainWindow::setModelScopeSelectAllEnabled(bool enabled) {
-    for (auto *button : findChildren<QPushButton*>())
-        if (button->text() == "全选") button->setEnabled(enabled);
+    if (repositoryFilePage_) repositoryFilePage_->setSelectAllEnabled(enabled);
 }
 
 void MainWindow::handleRepositoryResolution(const RepositoryResolution &result) {
@@ -1029,20 +966,15 @@ void MainWindow::handleRepositoryResolution(const RepositoryResolution &result) 
     selectedRemoteFileIndexes_.clear();
 
     if (result.source == "Civitai") {
-        civitaiVersion_->blockSignals(true);
-        civitaiVersion_->clear();
-        civitaiVersion_->addItem("全部版本");
-        for (const QString &version : result.versions) civitaiVersion_->addItem(version);
-        civitaiVersion_->setCurrentIndex(0);
-        civitaiVersion_->blockSignals(false);
-        civitaiVersion_->setVisible(result.versions.size() > 1);
+        repositoryFilePage_->setVersions(result.versions);
+    } else {
+        repositoryFilePage_->setVersions({});
     }
 
     files_->setRowCount(0);
     showRepositoryFiles(result.source == "Hugging Face" ? QByteArray("[]") : QByteArray());
     setModelScopeSelectAllEnabled(result.complete);
     status_->setText(result.status);
-    updateSelectionSummary();
 }
 
 void MainWindow::applyModelScopeToken() {
@@ -1055,124 +987,12 @@ void MainWindow::applyModelScopeToken() {
 }
 
 void MainWindow::showRepositoryFiles(const QByteArray &) {
-    static constexpr int fileIndexRole = Qt::UserRole + 1;
-    static constexpr int directoryRole = Qt::UserRole + 2;
-    const QIcon folderIcon = QApplication::style()->standardIcon(QStyle::SP_DirIcon);
-    const QIcon fileIcon = QApplication::style()->standardIcon(QStyle::SP_FileIcon);
-    if (repositoryDirectoryCacheFileCount_ != remoteFiles_.size()) {
-        repositoryDirectoryCache_.clear();
-        repositoryDirectoryCacheFileCount_ = remoteFiles_.size();
-    }
-    QStringList orderedDirectories;
-    QVector<int> directFiles;
-    const auto cached = repositoryDirectoryCache_.constFind(currentRepositoryDirectory_);
-    if (cached != repositoryDirectoryCache_.cend()) {
-        orderedDirectories = cached->first;
-        directFiles = cached->second;
-    } else {
-        QSet<QString> directories;
-        const QString prefix = currentRepositoryDirectory_.isEmpty()
-            ? QString() : currentRepositoryDirectory_ + '/';
-        for (int index = 0; index < remoteFiles_.size(); ++index) {
-            const QString path = remoteFiles_[index].path;
-            if (!path.startsWith(prefix)) continue;
-            const QString remainder = path.mid(prefix.size());
-            const int slash = remainder.indexOf('/');
-            if (slash >= 0) directories.insert(prefix + remainder.left(slash));
-            else directFiles.append(index);
-        }
-        orderedDirectories = directories.values();
-        std::sort(orderedDirectories.begin(), orderedDirectories.end(), [](const QString &left, const QString &right) {
-            return QString::compare(left, right, Qt::CaseInsensitive) < 0;
-        });
-        repositoryDirectoryCache_.insert(currentRepositoryDirectory_,
-                                         qMakePair(orderedDirectories, directFiles));
-    }
-    files_->clearContents();
-    const int rowCount = orderedDirectories.size() + directFiles.size() + (currentRepositoryDirectory_.isEmpty() ? 0 : 1);
-    files_->setRowCount(rowCount);
-    for (int r = 0; r < rowCount; ++r)
-        for (int column = 0; column < files_->columnCount(); ++column)
-            files_->setItem(r, column, new QTableWidgetItem);
-    if (repositoryFolderPath_) {
-        QString location = repository_.isEmpty() ? QString("文件") : repository_;
-        if (!currentRepositoryDirectory_.isEmpty()) location += '/' + currentRepositoryDirectory_;
-        repositoryFolderPath_->setText(location);
-    }
-    if (auto *parent = findChild<QPushButton*>("parentRepositoryFolder"))
-        parent->setEnabled(!currentRepositoryDirectory_.isEmpty());
-    int row = 0;
-    if (!currentRepositoryDirectory_.isEmpty()) {
-        auto *name = new QTableWidgetItem("..");
-        name->setData(directoryRole, currentRepositoryDirectory_.section('/', 0, -2));
-        name->setIcon(folderIcon);
-        files_->setItem(row++, 1, name);
-        files_->setItem(row - 1, 3, new QTableWidgetItem("上一级"));
-    }
-    for (const QString &directory : orderedDirectories) {
-        const QString nameText = directory.section('/', -1);
-        auto *name = new QTableWidgetItem(nameText);
-        name->setData(directoryRole, directory);
-        name->setIcon(folderIcon);
-        files_->setItem(row, 1, name);
-        files_->setItem(row, 3, new QTableWidgetItem("文件夹"));
-        ++row;
-    }
-    for (int index : directFiles) {
-        auto *check = new CenteredFileCheckBox;
-        check->setFocusPolicy(Qt::TabFocus);
-        check->setAttribute(Qt::WA_TransparentForMouseEvents);
-        check->setStyleSheet("QCheckBox{background:transparent}");
-        check->setChecked(selectedRemoteFileIndexes_.contains(index));
-        check->setProperty("remoteFileIndex", index);
-        files_->setCellWidget(row, 0, check);
-        connect(check, &QCheckBox::toggled, this, [this, index](bool checked) {
-            if (checked) selectedRemoteFileIndexes_.insert(index);
-            else selectedRemoteFileIndexes_.remove(index);
-            auto *currentCheck = qobject_cast<QCheckBox*>(sender());
-            const auto modelIndex = currentCheck ? files_->model()->index(files_->indexAt(currentCheck->pos()).row(), 0) : QModelIndex();
-            if (modelIndex.isValid()) files_->selectionModel()->select(modelIndex,
-                (checked ? QItemSelectionModel::Select : QItemSelectionModel::Deselect) | QItemSelectionModel::Rows);
-            updateSelectionSummary();
-        });
-        auto *name = new QTableWidgetItem(QFileInfo(remoteFiles_[index].path).fileName());
-        name->setData(fileIndexRole, index);
-        name->setIcon(fileIcon);
-        files_->setItem(row, 1, name);
-        files_->setItem(row, 2, new QTableWidgetItem(formatFileSize(remoteFiles_[index].size)));
-        files_->setItem(row, 3, new QTableWidgetItem(fileTypeForPath(remoteFiles_[index].path)));
-        ++row;
-    }
-    status_->setText(QString("已加载文件清单：%1 个文件（版本 %2）。单击文件夹进入，点击文件行选择文件。")
-                         .arg(remoteFiles_.size()).arg(revisionValue_));
-    filterFiles(search_->text());
-    updateSelectionSummary();
+    if (!repositoryFilePage_) return;
+    repositoryFilePage_->setListing({remoteFiles_, selectedRemoteFileIndexes_, source_, repository_,
+                                    revisionValue_, currentRepositoryDirectory_,
+                                    modelScopeListingComplete_, darkTheme_});
 }
-void MainWindow::updateSelectionSummary(){
-    const QVector<int> selected = selectedRemoteFileIndexes_.values().toVector();
-    const FileSelectionSummary summary = summarizeFileSelection(remoteFiles_, selected);
-    QString text = QString("已选 %1 个文件").arg(summary.selectedCount);
-    if (summary.selectedCount > 0) {
-        text += QString(" · 已知大小 %1").arg(formatFileSize(summary.knownBytes));
-        if (summary.unknownSizeCount > 0) text += QString(" · %1 个大小未知").arg(summary.unknownSizeCount);
-        else text.replace("已知大小", "总大小");
-    }
-    selectionSummary_->setText(text);
 
-    int visibleFiles = 0;
-    int selectedFiles = 0;
-    for (int row = 0; row < files_->rowCount(); ++row) {
-        if (auto *check = qobject_cast<QCheckBox*>(files_->cellWidget(row, 0))) {
-            ++visibleFiles;
-            if (check->isChecked()) ++selectedFiles;
-        }
-    }
-    const auto state = selectedFiles == 0 ? Qt::Unchecked
-        : (selectedFiles == visibleFiles ? Qt::Checked : Qt::PartiallyChecked);
-    if (auto *header = static_cast<FileSelectionHeader*>(files_->horizontalHeader()))
-        header->setCheckState(state);
-}
-void MainWindow::filterFiles(const QString &text){int visibleCount=0;for(int i=0;i<files_->rowCount();++i){const auto *item=files_->item(i,1);const QString path=item?item->text():QString();const bool isDirectory=item&&item->data(Qt::UserRole+2).isValid();const bool visible=text.isEmpty()||path.contains(text,Qt::CaseInsensitive)||isDirectory;files_->setRowHidden(i,!visible);if(visible)++visibleCount;}if(auto *emptyState=findChild<QLabel*>("fileEmptyState")){emptyState->setText(files_->rowCount()==0?"解析链接后，文件清单会显示在这里。":"没有匹配的文件，试试其他名称或版本。");emptyState->setVisible(visibleCount==0);}}
 void MainWindow::download(){
  QDir base(folder_->text());if(!base.exists()||!QFileInfo(folder_->text()).isWritable()){status_->setText("保存目录不存在或不可写。");return;}QVector<int> selectedIndexes=selectedRemoteFileIndexes_.values().toVector();std::sort(selectedIndexes.begin(),selectedIndexes.end());int selected=0;int duplicateSkipped=0;
  for(int i : selectedIndexes){if(i<0||i>=remoteFiles_.size())continue;const QString rel=remoteFiles_[i].path;QString dest=targetFilePath(folder_->text(),repository_,rel);if(dest.isEmpty()){status_->setText("文件路径不安全，已跳过此项。");continue;}bool duplicateTarget=false;for(int taskRow=0;taskRow<tasks_->rowCount();++taskRow){if(isActiveDownloadState(tasks_->item(taskRow,3)->text())&&sameWindowsPath(tasks_->item(taskRow,4)->text(),dest)){duplicateTarget=true;break;}}if(duplicateTarget){++duplicateSkipped;continue;}QDir().mkpath(QFileInfo(dest).absolutePath());bool overwrite=false;if(QFileInfo::exists(dest)){QMessageBox box(this);box.setWindowTitle("文件已存在");box.setText("目标文件已存在：\n"+dest);auto *skip=box.addButton("跳过",QMessageBox::RejectRole);auto *replace=box.addButton("覆盖",QMessageBox::DestructiveRole);auto *saveAs=box.addButton("另存为…",QMessageBox::ActionRole);box.setDefaultButton(skip);box.exec();if(box.clickedButton()==skip)continue;if(box.clickedButton()==saveAs){bool ok=false;const QString name=QInputDialog::getText(this,"另存为","文件名",QLineEdit::Normal,QFileInfo(dest).fileName(),&ok);if(!ok||name.trimmed().isEmpty())continue;const QString safeName=safeLeafName(name);if(safeName.isEmpty())continue;dest=QFileInfo(dest).absolutePath()+"/"+safeName;if(QFileInfo::exists(dest)){status_->setText("另存为目标也已存在，已跳过。");continue;}}else if(box.clickedButton()==replace)overwrite=true;}++selected;const int row=tasks_->rowCount();tasks_->insertRow(row);tasks_->setItem(row,0,new TaskTableItem(QFileInfo(rel).fileName()));tasks_->setItem(row,1,new TaskTableItem(taskSourceLabel(source_,endpoint_->currentData().toString())));tasks_->setItem(row,2,new TaskTableItem("排队中"));tasks_->setItem(row,3,new TaskTableItem("排队中"));tasks_->setItem(row,4,new TaskTableItem(dest));tasks_->setItem(row,5,new TaskTableItem(formatTransferProgress(0,remoteFiles_[i].size)));tasks_->setItem(row,6,new TaskTableItem("—"));tasks_->setItem(row,7,new TaskTableItem(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss")));tasks_->setItem(row,8,new TaskTableItem("—"));tasks_->setItem(row,9,new TaskTableItem("—"));QUrl url=remoteFiles_[i].downloadUrl.isValid()?remoteFiles_[i].downloadUrl:(source_=="ModelScope"?modelScopeResolveUrl(repository_,revisionValue_,rel):QUrl(huggingFaceResolveUrl(endpoint_->currentData().toString(),repository_,revisionValue_,rel).toString(QUrl::FullyEncoded)+"?download=true"));DownloadJob job{rel,dest,url,remoteFiles_[i].size,row,overwrite,source_};job.repository=source_=="直接链接"?url.authority()+url.path():(source_=="Civitai"&&repository_.isEmpty()?url.path():repository_);job.revision=source_=="Civitai"?(repository_.isEmpty()?QString():civitaiVersion_->currentText()):(source_=="直接链接"?QString():revisionValue_);job.sha256=remoteFiles_[i].sha256;downloadJobs_.insert(row,job);appendAppLogEntry(appLogFilePath(),"queued",source_+" | "+QFileInfo(rel).fileName());taskController_.enqueue(job);}
@@ -1424,7 +1244,6 @@ void MainWindow::showModelFileContextMenu(const QPoint &position) {
             if (auto *check = qobject_cast<QCheckBox*>(files_->cellWidget(currentRow, 0)))
                 check->setChecked(item && selectedRemoteFileIndexes_.contains(item->data(Qt::UserRole + 1).toInt()));
         }
-        updateSelectionSummary();
         const int previousCount = tasks_->rowCount();
         download();
         if (tasks_->rowCount() > previousCount) pages_->setCurrentIndex(1);

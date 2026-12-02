@@ -298,6 +298,7 @@ private slots:
     void modelFileHoverCoversCheckboxAndAllColumns();
     void modelFileTypeColumnCannotExceedAvailableTableWidth();
     void folderNavigationUsesCachedListingsAndHeaderSelectsVisibleFiles();
+    void repositoryFilePageOwnsBrowserSelectionAndInvalidatesStaleCache();
     void modelAnalysisShowsHelpfulEmptyAndNoMatchStates();
     void taskTableHasResizableColumnsAndTime();
     void modelAndDownloadTablesDoNotEnterEditMode();

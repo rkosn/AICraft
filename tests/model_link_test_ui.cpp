@@ -189,7 +189,28 @@ void ModelLinkTest::mainWindowUsesBundledAijiIcon() {
         QVERIFY(!window.windowIcon().isNull());
         QVERIFY(!window.windowIcon().pixmap(32, 32).isNull());
     }
-void ModelLinkTest::mainWindowHasSeparatedNavigationPages() { QTemporaryDir temporary; QVERIFY(temporary.isValid()); QFile mainPy(temporary.filePath("main.py")); QVERIFY(mainPy.open(QIODevice::WriteOnly)); mainPy.close(); MainWindow window; window.comfyRoot_->setText(temporary.path()); auto *pages=window.findChild<QStackedWidget*>(); QVERIFY(pages); QCOMPARE(pages->count(),4); const auto nav=window.findChildren<QPushButton*>("nav"); QCOMPARE(nav.size(),4); nav[1]->click(); QCOMPARE(pages->currentIndex(),1); nav[2]->click(); QCOMPARE(pages->currentIndex(),2); QCOMPARE(window.findChild<QLabel*>("heading")->text(),QString("ComfyUI 插件")); nav[3]->click(); QCOMPARE(pages->currentIndex(),3); QCOMPARE(window.findChild<QLabel*>("heading")->text(),QString("设置")); }
+void ModelLinkTest::mainWindowHasSeparatedNavigationPages() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QFile mainPy(temporary.filePath("main.py"));
+        QVERIFY(mainPy.open(QIODevice::WriteOnly));
+        mainPy.close();
+        MainWindow window;
+        window.comfyRoot_->setText(temporary.path());
+        auto *pages = window.findChild<QStackedWidget*>();
+        QVERIFY(pages);
+        QCOMPARE(pages->count(), 4);
+        const auto nav = window.findChildren<QPushButton*>("nav");
+        QCOMPARE(nav.size(), 4);
+        nav[1]->click();
+        QCOMPARE(pages->currentIndex(), 1);
+        nav[2]->click();
+        QCOMPARE(pages->currentIndex(), 2);
+        QCOMPARE(window.findChild<QLabel*>("heading")->text(), QString("ComfyUI 插件"));
+        nav[3]->click();
+        QCOMPARE(pages->currentIndex(), 3);
+        QCOMPARE(window.findChild<QLabel*>("heading")->text(), QString("设置"));
+    }
 void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() {
         MainWindow window;
         window.resize(1280, 760);
@@ -543,16 +564,16 @@ void ModelLinkTest::folderNavigationUsesCachedListingsAndHeaderSelectsVisibleFil
         auto *parent = window.findChild<QPushButton*>("parentRepositoryFolder");
         auto *header = window.findChild<QHeaderView*>("fileSelectAllHeader");
         QVERIFY(table && parent && header);
-        QVERIFY(window.repositoryDirectoryCache_.contains(QString()));
+        QVERIFY(window.repositoryFilePage_->directoryCache().contains(QString()));
 
         const QPoint folderPoint = table->visualItemRect(table->item(0, 1)).center();
         QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, folderPoint);
         QCOMPARE(window.currentRepositoryDirectory_, QString("weights"));
-        QVERIFY(window.repositoryDirectoryCache_.contains(QString("weights")));
+        QVERIFY(window.repositoryFilePage_->directoryCache().contains(QString("weights")));
         parent->click();
         QCOMPARE(window.currentRepositoryDirectory_, QString());
         QCOMPARE(table->item(0, 1)->text(), QString("weights"));
-        QVERIFY(window.repositoryDirectoryCache_.contains(QString()));
+        QVERIFY(window.repositoryFilePage_->directoryCache().contains(QString()));
 
         const int checkboxX = header->sectionViewportPosition(0) + header->sectionSize(0) / 2;
         QTest::mouseClick(header->viewport(), Qt::LeftButton, Qt::NoModifier,
@@ -561,6 +582,34 @@ void ModelLinkTest::folderNavigationUsesCachedListingsAndHeaderSelectsVisibleFil
         QVERIFY(fileCheck);
         QVERIFY(fileCheck->isChecked());
         QVERIFY(!qobject_cast<QCheckBox*>(table->cellWidget(0, 0)));
+    }
+void ModelLinkTest::repositoryFilePageOwnsBrowserSelectionAndInvalidatesStaleCache() {
+        RepositoryFilePage page;
+        RepositoryFileListing listing;
+        listing.source = "Hugging Face";
+        listing.repository = "owner/model";
+        listing.revision = "main";
+        listing.files = {RemoteFile{"folder/model.bin", 10}, RemoteFile{"README.md", 5}};
+        page.setListing(listing);
+
+        auto *table = page.table();
+        QCOMPARE(table->rowCount(), 2);
+        QVERIFY(page.directoryCache().contains(QString()));
+        QVERIFY(QMetaObject::invokeMethod(table, "cellClicked", Qt::DirectConnection,
+                                          Q_ARG(int, 0), Q_ARG(int, 1)));
+        QCOMPARE(page.currentDirectory(), QString("folder"));
+        QVERIFY(page.directoryCache().contains(QString("folder")));
+        auto *check = qobject_cast<QCheckBox*>(table->cellWidget(1, 0));
+        QVERIFY(check);
+        check->setChecked(true);
+        QVERIFY(page.selectedIndexes().contains(0));
+
+        listing.currentDirectory.clear();
+        listing.selectedIndexes.clear();
+        listing.files = {RemoteFile{"other/new.bin", 20}, RemoteFile{"README.md", 5}};
+        page.setListing(listing);
+        QVERIFY(!page.directoryCache().contains(QString("folder")));
+        QCOMPARE(table->item(0, 1)->text(), QString("other"));
     }
 void ModelLinkTest::taskTableHasResizableColumnsAndTime() {
         MainWindow window;
