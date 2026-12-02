@@ -1,5 +1,38 @@
 #include "model_link_test_support.h"
 
+void ModelLinkTest::huggingFaceRealEndpointDownloadSmoke() {
+    if (qEnvironmentVariableIntValue("AICRAFT_RUN_LIVE_NETWORK_TESTS") != 1)
+        QSKIP("Set AICRAFT_RUN_LIVE_NETWORK_TESTS=1 to opt into the public Hugging Face network smoke test.");
+
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    QNetworkAccessManager network;
+    const QString partialPath = temporary.filePath("gpt2-config.json.part");
+    DownloadJob job{"config.json", temporary.filePath("gpt2-config.json"),
+                    QUrl("https://huggingface.co/gpt2/resolve/main/config.json?download=true"),
+                    -1, 0, false, "Hugging Face"};
+    DownloadTransferSession session(&network, job, partialPath, partialPath + ".etag");
+    QSignalSpy completed(&session, &DownloadTransferSession::completed);
+    QVERIFY(session.start({}));
+    QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 60000);
+
+    const auto result = qvariant_cast<DownloadTransferResult>(completed.takeFirst().at(0));
+    QCOMPARE(result.networkError, QNetworkReply::NoError);
+    QVERIFY(result.httpStatus >= 200 && result.httpStatus < 300);
+    QCOMPARE(result.replyUrl.scheme(), QString("https"));
+    QVERIFY(!result.replyUrl.host().isEmpty());
+    QFile downloaded(partialPath);
+    QVERIFY(downloaded.open(QIODevice::ReadOnly));
+    const QByteArray body = downloaded.readAll();
+    QVERIFY(body.size() > 100);
+    QJsonParseError error;
+    const auto json = QJsonDocument::fromJson(body, &error);
+    QCOMPARE(error.error, QJsonParseError::NoError);
+    QCOMPARE(json.object().value("model_type").toString(), QString("gpt2"));
+    QNetworkProxyFactory::setUseSystemConfiguration(false);
+}
+
 void ModelLinkTest::downloadTaskControllerCalculatesSelectedActionAvailability() {
     const auto none = DownloadTaskController::selectionActions({});
     QVERIFY(!none.canPause);
