@@ -1,5 +1,14 @@
 #include "model_link_test_support.h"
 
+void ModelLinkTest::mainWindowEmptyPluginSearchShowsPrompt() {
+    MainWindow window;
+    window.pluginSearch_->clear();
+
+    window.searchComfyPlugins();
+
+    QCOMPARE(window.status_->text(), QString("请输入插件名称或关键词。 "));
+}
+
 void ModelLinkTest::pluginDependencyCoordinatorPreparesSafePythonPipCommand() {
     QTemporaryDir temporary;
     QVERIFY(temporary.isValid());
@@ -214,7 +223,7 @@ void ModelLinkTest::comfyPluginPageOffersSearchManualRootAndInstalledList() {
             if(dialog&&dialog->text().contains("ComfyUI 根目录"))
                 dialog->button(QMessageBox::Ok)->click();
         });
-        window.navButtons_[2]->click();
+        window.navigationSidebar_->findChildren<QPushButton *>("nav").value(2)->click();
         QCOMPARE(window.pages_->currentIndex(), 3);
         QVERIFY(window.status_->text().contains("请在设置页配置 ComfyUI 目录"));
         QVERIFY(!window.findChild<QPushButton*>("addComfyRepository"));

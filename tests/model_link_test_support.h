@@ -422,6 +422,7 @@ private slots:
     void installedComfyPluginsLoadWhenTabOpensAndUseReadableRows();
     void comfyPluginInstallRejectsUnsupportedOrUnsafeRepositoryUrls();
     void comfyPluginAutoDependenciesRequirePythonBeforeCloning();
+    void mainWindowEmptyPluginSearchShowsPrompt();
 };
 #else
 #error Select exactly one AICraft test group
