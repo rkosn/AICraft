@@ -386,6 +386,7 @@ private slots:
     void downloadTaskPageEmitsActionRequests();
     void downloadTaskControllerCalculatesSelectedActionAvailability();
     void downloadTaskControllerPlansSelectedTaskRemoval();
+    void downloadTaskControllerFindsRestartableTaskRows();
     void downloadCompletionProcessorRequeuesSafeRedirectAndRewindsPartial();
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();

@@ -45,6 +45,13 @@ void ModelLinkTest::downloadTaskControllerPlansSelectedTaskRemoval() {
     QVERIFY(DownloadTaskController::removalPlan({1}, {}).blockedByActiveOperation);
 }
 
+void ModelLinkTest::downloadTaskControllerFindsRestartableTaskRows() {
+    QCOMPARE(DownloadTaskController::restartableRows(
+                 {"下载中", "已暂停", "已取消", "失败：连接中断", "上次运行中断", "已完成", "排队中"}),
+             QVector<int>({1, 2, 3, 4}));
+    QVERIFY(DownloadTaskController::restartableRows({}).isEmpty());
+}
+
 void ModelLinkTest::largeRangeTemporaryFilesUseSparseAllocation() {
 #ifdef Q_OS_WIN
         QTemporaryDir temporary;

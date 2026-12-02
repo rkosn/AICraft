@@ -53,6 +53,10 @@ QString DownloadTaskController::removalConfirmationText(int count) {
         .arg(qMax(0, count));
 }
 
+QVector<int> DownloadTaskController::restartableRows(const QStringList &states) {
+    return actionableSelection(states, DownloadTaskAction::Continue);
+}
+
 void DownloadTaskController::setGloballyPaused(bool paused) {
     globallyPaused_ = paused;
 }

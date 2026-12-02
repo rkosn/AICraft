@@ -29,6 +29,7 @@ public:
     static DownloadTaskRemovalPlan removalPlan(const QVector<int> &rows,
                                                const QStringList &states);
     static QString removalConfirmationText(int count);
+    static QVector<int> restartableRows(const QStringList &states);
     bool isGloballyPaused() const { return globallyPaused_; }
     void setGloballyPaused(bool paused);
     void toggleGlobalPause();

@@ -1614,10 +1614,11 @@ void MainWindow::startAllDownloads() {
     }
     int started = 0;
     int duplicateSkipped = 0;
-    for (int row = 0; row < tasks_->rowCount(); ++row) {
-        const QString state = tasks_->item(row, 3)->text();
-        if (state != "已暂停" && state != "已取消" && !state.startsWith("失败") &&
-            !state.startsWith("上次运行中断")) continue;
+    QStringList states;
+    for (int row = 0; row < tasks_->rowCount(); ++row)
+        states.append(tasks_->item(row, 3)->text());
+    for (const int row : DownloadTaskController::restartableRows(states)) {
+        const QString state = states[row];
         const QString before = state;
         status_->clear();
         continueTask(row);
