@@ -60,12 +60,13 @@ QString formatDependencySummary(const QString &name, const QString &output,
 
     QStringList result;
     if (!finished) {
-        result << QString("正在处理插件：%1").arg(name)
+        result << QString("依赖安装状态：进行中")
+               << QString("插件：%1").arg(name)
                << QString("pip 正在检查或安装依赖；完成后会在这里显示结果。");
     } else if (canceled) {
-        result << QString("插件：%1").arg(name) << "依赖安装已取消。";
+        result << "依赖安装状态：已取消" << QString("插件：%1").arg(name);
     } else if (success) {
-        result << QString("插件：%1").arg(name);
+        result << "依赖安装状态：成功" << QString("插件：%1").arg(name);
         if (packages.isEmpty()) {
             result << "依赖安装完成，所需依赖均已满足。";
         } else {
@@ -79,7 +80,7 @@ QString formatDependencySummary(const QString &name, const QString &output,
                 result << QString("另有 %1 项依赖已就绪。").arg(names.size() - visibleCount);
         }
     } else {
-        result << QString("插件：%1").arg(name) << "依赖安装未成功。";
+        result << "依赖安装状态：失败" << QString("插件：%1").arg(name);
         if (!failureSummary.isEmpty()) result << failureSummary;
         for (int i = qMax(0, errors.size() - 5); i < errors.size(); ++i) result << errors.at(i);
     }
@@ -172,7 +173,7 @@ ComfyPluginPage::ComfyPluginPage(QWidget *parent) : QWidget(parent) {
     auto *dependencyLayout = new QVBoxLayout(dependencyPanel);
     dependencyLayout->setContentsMargins(0, 0, 0, 0);
     dependencyLayout->setSpacing(5);
-    dependencyOutputTitle_ = new QLabel("依赖安装结果", dependencyPanel);
+    dependencyOutputTitle_ = new QLabel("插件安装结果", dependencyPanel);
     dependencyOutputTitle_->setObjectName("comfyDependencyOutputTitle");
     dependencyLayout->addWidget(dependencyOutputTitle_);
 
@@ -238,14 +239,34 @@ ComfyPluginPage::ComfyPluginPage(QWidget *parent) : QWidget(parent) {
 void ComfyPluginPage::beginDependencyInstall(const QString &name) {
     dependencyOutput_->clear();
     dependencyOutputByPlugin_.insert(name, {});
-    dependencyOutputTitle_->setText("依赖安装结果 · " + name);
-    dependencyOutput_->setPlainText(formatDependencySummary(name, {}, false, false, false, {}));
+    dependencyOutputTitle_->setText("安装结果 · " + name);
+    QString summary = formatDependencySummary(name, {}, false, false, false, {});
+    const QString repositoryResult = repositoryResultByPlugin_.value(name);
+    if (!repositoryResult.isEmpty()) summary = repositoryResult + "\n\n" + summary;
+    dependencyOutput_->setPlainText(summary);
     installProgress_->setRange(0, 0);
     installProgress_->setFormat("正在安装依赖：" + name);
     installProgress_->show();
     cancelDependenciesButton_->setText("取消依赖安装");
     cancelDependenciesButton_->setEnabled(true);
     cancelDependenciesButton_->show();
+}
+
+void ComfyPluginPage::showRepositoryInstallResult(const QString &name, const QString &status,
+                                                  const QString &details) {
+    QString result = QString("%1\n插件：%2").arg(status, name);
+    if (!details.isEmpty()) result += "\n" + details;
+    repositoryResultByPlugin_.insert(name, result);
+    dependencyOutputTitle_->setText("安装结果 · " + name);
+    dependencyOutput_->setPlainText(result);
+}
+
+void ComfyPluginPage::showInstallNotice(const QString &name, const QString &status,
+                                       const QString &details) {
+    QString result = QString("%1\n插件：%2").arg(status, name);
+    if (!details.isEmpty()) result += "\n" + details;
+    dependencyOutputTitle_->setText("安装结果 · " + name);
+    dependencyOutput_->setPlainText(result);
 }
 
 void ComfyPluginPage::clearSearchResults() {
@@ -277,15 +298,21 @@ void ComfyPluginPage::appendDependencyOutput(const QString &name, const QString 
     QString &captured = dependencyOutputByPlugin_[name];
     captured += visibleText;
     if (captured.size() > 16384) captured.remove(0, captured.size() - 16384);
-    dependencyOutputTitle_->setText("依赖安装结果 · " + name);
-    dependencyOutput_->setPlainText(formatDependencySummary(name, captured, false, false, false, {}));
+    dependencyOutputTitle_->setText("安装结果 · " + name);
+    QString summary = formatDependencySummary(name, captured, false, false, false, {});
+    const QString repositoryResult = repositoryResultByPlugin_.value(name);
+    if (!repositoryResult.isEmpty()) summary = repositoryResult + "\n\n" + summary;
+    dependencyOutput_->setPlainText(summary);
 }
 
 void ComfyPluginPage::finishDependencyInstall(const QString &name, bool success, bool canceled,
                                              int activeCount, const QString &failureSummary) {
-    dependencyOutputTitle_->setText("依赖安装结果 · " + name);
-    dependencyOutput_->setPlainText(formatDependencySummary(
-        name, dependencyOutputByPlugin_.value(name), true, success, canceled, failureSummary));
+    dependencyOutputTitle_->setText("安装结果 · " + name);
+    QString summary = formatDependencySummary(
+        name, dependencyOutputByPlugin_.value(name), true, success, canceled, failureSummary);
+    const QString repositoryResult = repositoryResultByPlugin_.value(name);
+    if (!repositoryResult.isEmpty()) summary = repositoryResult + "\n\n" + summary;
+    dependencyOutput_->setPlainText(summary);
     dependencyOutputByPlugin_.remove(name);
     if (activeCount == 0) {
         installProgress_->setRange(0, 100);

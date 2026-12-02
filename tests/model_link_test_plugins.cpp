@@ -212,18 +212,38 @@ void ModelLinkTest::comfyPluginPageOffersSearchManualRootAndInstalledList() {
         QVERIFY(pluginPage && dependencyPanel && dependencyTitle);
         QVERIFY(pluginPage->layout()->indexOf(views) < pluginPage->layout()->indexOf(dependencyPanel));
         QCOMPARE(dependencyOutput->height(), 132);
+        pluginPage->showRepositoryInstallResult("ComfyUI-Prompt-Assistant", "仓库安装状态：成功",
+                                                "仓库已克隆到 ComfyUI/custom_nodes。");
         pluginPage->beginDependencyInstall("ComfyUI-Prompt-Assistant");
         pluginPage->appendDependencyOutput("ComfyUI-Prompt-Assistant",
             "Requirement already satisfied: httpx in E:/ComfyUI/.venv/Lib/site-packages (0.28.1)\n"
             "Requirement already satisfied: imageio in E:/ComfyUI/.venv/Lib/site-packages (2.38.1)\n"
             "Requirement already satisfied: anyio in E:/ComfyUI/.venv/Lib/site-packages (4.15.0)\n");
         pluginPage->finishDependencyInstall("ComfyUI-Prompt-Assistant", true, false, 0);
+        QVERIFY(dependencyOutput->toPlainText().contains("仓库安装状态：成功"));
+        QVERIFY(dependencyOutput->toPlainText().contains("依赖安装状态：成功"));
         QVERIFY(dependencyOutput->toPlainText().contains("依赖已就绪"));
         QVERIFY(dependencyOutput->toPlainText().contains("httpx（版本 0.28.1）"));
         QVERIFY(dependencyOutput->toPlainText().contains("imageio（版本 2.38.1）"));
         QVERIFY(!dependencyOutput->toPlainText().contains("Requirement already satisfied"));
         QVERIFY(!dependencyOutput->toPlainText().contains("site-packages"));
-        QCOMPARE(dependencyTitle->text(), QString("依赖安装结果 · ComfyUI-Prompt-Assistant"));
+        QCOMPARE(dependencyTitle->text(), QString("安装结果 · ComfyUI-Prompt-Assistant"));
+        pluginPage->showRepositoryInstallResult("existing-plugin", "仓库状态：已存在",
+                                                "未重复安装，现有仓库目录仍保留。");
+        QVERIFY(dependencyOutput->toPlainText().contains("仓库状态：已存在"));
+        QVERIFY(dependencyOutput->toPlainText().contains("未重复安装"));
+        pluginPage->showRepositoryInstallResult("failed-plugin", "仓库安装状态：失败",
+                                                "请确认仓库公开且网络可访问。");
+        QVERIFY(dependencyOutput->toPlainText().contains("仓库安装状态：失败"));
+        QVERIFY(dependencyOutput->toPlainText().contains("网络可访问"));
+        pluginPage->showInstallNotice("no-deps-plugin", "依赖安装状态：无需安装",
+                                      "仓库没有 requirements.txt 或 requirements*.txt。");
+        QVERIFY(dependencyOutput->toPlainText().contains("依赖安装状态：无需安装"));
+        pluginPage->beginDependencyInstall("broken-plugin");
+        pluginPage->finishDependencyInstall("broken-plugin", false, false, 0,
+                                            "无法连接 Python 包源。");
+        QVERIFY(dependencyOutput->toPlainText().contains("依赖安装状态：失败"));
+        QVERIFY(dependencyOutput->toPlainText().contains("无法连接 Python 包源"));
         QCOMPARE(progress->minimum(), 0);
         QCOMPARE(progress->maximum(), 100);
         QVERIFY(!progress->isVisible());

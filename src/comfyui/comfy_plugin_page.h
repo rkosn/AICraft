@@ -43,6 +43,10 @@ public:
     void clearSearchResults();
     void appendSearchResult(const QString &name, const QString &description, const QString &url);
     void beginDependencyInstall(const QString &name);
+    void showRepositoryInstallResult(const QString &name, const QString &status,
+                                     const QString &details = {});
+    void showInstallNotice(const QString &name, const QString &status,
+                           const QString &details = {});
     void cancelDependencyInstall();
     void appendDependencyOutput(const QString &name, const QString &text);
     void finishDependencyInstall(const QString &name, bool success, bool canceled,
@@ -67,4 +71,5 @@ private:
     QPlainTextEdit *dependencyOutput_ = nullptr;
     QLabel *dependencyOutputTitle_ = nullptr;
     QHash<QString, QString> dependencyOutputByPlugin_;
+    QHash<QString, QString> repositoryResultByPlugin_;
 };

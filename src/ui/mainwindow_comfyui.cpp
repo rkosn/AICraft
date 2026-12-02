@@ -56,9 +56,18 @@ void MainWindow::installComfyPluginDependencies(const QString &name) {
     const auto install = ComfyPluginDependencyCoordinator::prepare(
         name, customNodesPath, comfyPython_->text(), dependencyInstaller_);
     using Status = ComfyPluginDependencyInstall::Status;
-    if (install.status == Status::InvalidPlugin || install.status == Status::AlreadyRunning) return;
+    if (install.status == Status::InvalidPlugin) {
+        comfyPluginPage_->showInstallNotice(name, "依赖安装状态：失败", "找不到插件目录或插件名称无效。");
+        return;
+    }
+    if (install.status == Status::AlreadyRunning) {
+        comfyPluginPage_->showInstallNotice(name, "依赖安装状态：进行中", "该插件的依赖安装任务已在运行。");
+        return;
+    }
     if (install.status == Status::NoRequirements) {
         status_->setText("该插件没有 requirements.txt 或 requirements*.txt，无需安装依赖。");
+        comfyPluginPage_->showInstallNotice(
+            name, "依赖安装状态：无需安装", "仓库没有 requirements.txt 或 requirements*.txt。");
         if (openInstallDialogAfterDependencies_.remove(name))
             showInstalledPluginDialog(name, install.pluginPath);
         return;
@@ -170,6 +179,8 @@ void MainWindow::installComfyPlugin(const QString &repositoryUrl) {
     const QString destination=QDir(root).filePath("custom_nodes/"+repository);
     if (QFileInfo::exists(destination)) {
         status_->setText("目标插件目录已存在，请先卸载或手动处理："+destination);
+        comfyPluginPage_->showRepositoryInstallResult(
+            repository, "仓库状态：已存在", QString("未重复安装，现有目录：%1").arg(destination));
         QMessageBox::information(this,"插件已存在",QString("插件“%1”已经存在，未重复安装。\n\n位置：%2").arg(repository,destination));
         return;
     }
@@ -182,6 +193,8 @@ void MainWindow::installComfyPlugin(const QString &repositoryUrl) {
     pluginInstallProgress_->setValue(0);
     pluginInstallProgress_->setFormat("%p%  正在克隆插件仓库");
     pluginInstallProgress_->show();
+    comfyPluginPage_->showRepositoryInstallResult(repository, "仓库安装状态：进行中",
+                                                  "正在克隆到 ComfyUI/custom_nodes。");
     status_->setText("正在使用 Git 克隆插件仓库…");
     pluginRepositoryCoordinator_->clone(parsedRepository.cloneUrl, repository, destination,
         gitProxyEnabled_ && gitProxyEnabled_->isChecked(),

@@ -127,17 +127,23 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
                 bool failedToStart, const QString &output) {
      if (failedToStart) {
          pluginInstallProgress_->hide();
-         status_->setText("找不到 Git，请安装 Git for Windows 并确认 git 已加入 PATH。");
+          const QString message = "找不到 Git，请安装 Git for Windows 并确认 git 已加入 PATH。";
+          comfyPluginPage_->showRepositoryInstallResult(name, "仓库安装状态：失败", message);
+          status_->setText(message);
          return;
      }
      if (!success) {
          pluginInstallProgress_->setFormat("安装失败");
-         status_->setText("Git 克隆失败：" + (output.isEmpty()
-             ? QString("请确认仓库公开且网络可访问。 ") : output));
+          const QString message = output.isEmpty()
+              ? QString("请确认仓库公开且网络可访问。") : output;
+          comfyPluginPage_->showRepositoryInstallResult(name, "仓库安装状态：失败", message);
+          status_->setText("Git 克隆失败：" + message);
          return;
      }
      pluginInstallProgress_->setValue(100);
      pluginInstallProgress_->setFormat("安装完成");
+      comfyPluginPage_->showRepositoryInstallResult(
+          name, "仓库安装状态：成功", "仓库已克隆到 ComfyUI/custom_nodes。");
      auto *autoInstallCheck = findChild<QCheckBox*>("autoInstallComfyDependencies");
      const bool autoInstall = autoInstallCheck ? autoInstallCheck->isChecked()
          : QSettings("AICraft", "Downloader").value("autoInstallComfyDependencies", false).toBool();
