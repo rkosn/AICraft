@@ -261,6 +261,7 @@ private slots:
     void taskHistoryPersistsUrlsWithoutCredentialsOnly();
     void huggingFaceRealEndpointDownloadSmoke();
     void huggingFaceRealRangeDownloadSmoke();
+    void huggingFaceRealLargeModelDownloadCanPauseAndResume();
 };
 #elif defined(MODEL_LINK_TEST_PARSING)
 class ModelLinkTest : public QObject {

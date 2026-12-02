@@ -73,6 +73,57 @@ void ModelLinkTest::huggingFaceRealRangeDownloadSmoke() {
     QNetworkProxyFactory::setUseSystemConfiguration(false);
 }
 
+void ModelLinkTest::huggingFaceRealLargeModelDownloadCanPauseAndResume() {
+    if (qEnvironmentVariableIntValue("AICRAFT_RUN_LIVE_NETWORK_TESTS") != 1)
+        QSKIP("Set AICRAFT_RUN_LIVE_NETWORK_TESTS=1 to download and verify a public 500+ MiB model file.");
+
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
+    const QUrl url("https://huggingface.co/gpt2/resolve/main/pytorch_model.bin?download=true");
+    QNetworkAccessManager network;
+    QNetworkRequest headRequest(url);
+    headRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                             QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *head = network.head(headRequest);
+    QSignalSpy headFinished(head, &QNetworkReply::finished);
+    QTRY_COMPARE_WITH_TIMEOUT(headFinished.size(), 1, 60000);
+    QCOMPARE(head->error(), QNetworkReply::NoError);
+    const qint64 expectedSize = head->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+    QVERIFY(expectedSize > 500LL * 1024 * 1024);
+    head->deleteLater();
+
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QStorageInfo storage(temporary.path());
+    QVERIFY(storage.isValid());
+    QVERIFY(storage.bytesAvailable() > expectedSize + 256LL * 1024 * 1024);
+
+    const QString partialPath = temporary.filePath("pytorch_model.bin.part");
+    RangeDownloader downloader(&network, url, partialPath, expectedSize, 3, {}, nullptr, 3, true);
+    QSignalSpy finished(&downloader, &RangeDownloader::finished);
+    bool pauseTriggered = false;
+    bool resumeTriggered = false;
+    connect(&downloader, &RangeDownloader::progress, &downloader,
+            [&downloader, &pauseTriggered, &resumeTriggered, expectedSize](qint64 received, qint64) {
+        if (pauseTriggered || received < expectedSize / 100) return;
+        pauseTriggered = true;
+        downloader.setPaused(true);
+        QTimer::singleShot(2000, &downloader, [&downloader, &resumeTriggered] {
+            resumeTriggered = true;
+            downloader.setPaused(false);
+        });
+    });
+    downloader.start();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 600000);
+    const auto result = finished.takeFirst();
+    QVERIFY(result.at(0).toBool());
+    QVERIFY(!result.at(1).toBool());
+    QVERIFY(!result.at(2).toBool());
+    QVERIFY(pauseTriggered);
+    QVERIFY(resumeTriggered);
+    QCOMPARE(QFileInfo(partialPath).size(), expectedSize);
+    QNetworkProxyFactory::setUseSystemConfiguration(false);
+}
+
 void ModelLinkTest::downloadTaskControllerCalculatesSelectedActionAvailability() {
     const auto none = DownloadTaskController::selectionActions({});
     QVERIFY(!none.canPause);
