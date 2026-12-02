@@ -486,6 +486,46 @@ void ModelLinkTest::rangeDownloaderFetchesAndAssemblesVerifiedChunks() {
         QVERIFY(downloaded.open(QIODevice::ReadOnly));
         QCOMPARE(downloaded.readAll(), payload);
     }
+void ModelLinkTest::downloadVerificationCoordinatorRunsHashOffThreadAndReportsCancellation() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QByteArray payload(4 * 1024 * 1024, 'v');
+        const QString verifiedPath = temporary.filePath("verified.part");
+        const QString canceledPath = temporary.filePath("canceled.part");
+        for (const QString &path : {verifiedPath, canceledPath}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(payload), qint64(payload.size()));
+        }
+
+        DownloadVerificationCoordinator coordinator;
+        QSignalSpy completed(&coordinator, &DownloadVerificationCoordinator::completed);
+        QVERIFY(coordinator.verify(0, verifiedPath, {verifiedPath + ".etag"}));
+        QVERIFY(!coordinator.verify(0, verifiedPath, {}));
+        QVERIFY(coordinator.verify(1, canceledPath, {}));
+        QVERIFY(coordinator.cancel(1));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 2, 5000);
+
+        bool sawVerified = false;
+        bool sawCanceled = false;
+        for (const auto &arguments : completed) {
+            const int row = arguments.at(0).toInt();
+            if (row == 0) {
+                QCOMPARE(arguments.at(1).toString(), verifiedPath);
+                QCOMPARE(arguments.at(2).toStringList(), QStringList{verifiedPath + ".etag"});
+                QCOMPARE(arguments.at(3).toString(), sha256File(verifiedPath));
+                QVERIFY(!arguments.at(4).toBool());
+                sawVerified = true;
+            } else if (row == 1) {
+                QVERIFY(arguments.at(4).toBool());
+                sawCanceled = true;
+            }
+        }
+        QVERIFY(sawVerified);
+        QVERIFY(sawCanceled);
+        QVERIFY(!coordinator.contains(0));
+        QVERIFY(!coordinator.contains(1));
+    }
 void ModelLinkTest::rangeDownloaderAddsOneThreadEveryThreeSeconds() {
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost, 0));

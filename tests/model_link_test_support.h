@@ -33,6 +33,7 @@
 #include "../src/download/download_start_planner.h"
 #include "../src/download/single_transfer_coordinator.h"
 #include "../src/download/range_transfer_coordinator.h"
+#include "../src/download/download_verification_coordinator.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -183,6 +184,7 @@ private slots:
     void downloadRequestsUseInactivityTimeout();
     void networkErrorsIdentifyTheFailingEndpoint();
     void rangeDownloaderFetchesAndAssemblesVerifiedChunks();
+    void downloadVerificationCoordinatorRunsHashOffThreadAndReportsCancellation();
     void rangeDownloaderAddsOneThreadEveryThreeSeconds();
     void rangeDownloaderStartsAtSavedHostRequestLimit();
     void rangeDownloaderThrottlesProgressNotificationsDuringTransfer();

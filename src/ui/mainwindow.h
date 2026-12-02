@@ -7,7 +7,6 @@
 #include <QSet>
 #include <QFile>
 #include <QFileInfo>
-#include <QFutureWatcher>
 #include <QTableWidget>
 #include <QTimer>
 #include <QNetworkAccessManager>
@@ -17,6 +16,7 @@
 #include "download_transfer_session.h"
 #include "single_transfer_coordinator.h"
 #include "range_transfer_coordinator.h"
+#include "download_verification_coordinator.h"
 #include "repository_resolver.h"
 #include "repository_file_page.h"
 #include "app_navigation_sidebar.h"
@@ -123,6 +123,9 @@ private:
     void handleSingleTransferCompleted(DownloadTransferSession *session,
                                       const DownloadTransferResult &result);
     void handleRangeTransferCompleted(const RangeTransferResult &result);
+    void handleVerificationCompleted(int row, const QString &path,
+                                     const QStringList &metadataFiles,
+                                     const QString &actualHash, bool canceled);
     void verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
                             const QStringList &metadataFiles);
     void completeFilePlacement(const DownloadJob &job, const QString &temp,
@@ -162,10 +165,10 @@ private:
     DownloadTaskController taskController_;
     SingleTransferCoordinator *singleTransferCoordinator_ = nullptr;
     RangeTransferCoordinator *rangeTransferCoordinator_ = nullptr;
+    DownloadVerificationCoordinator *verificationCoordinator_ = nullptr;
     QHash<int, DownloadJob> downloadJobs_;
     QSet<int> rangeDisabledRows_;
     QSet<int> selectedRemoteFileIndexes_;
-    QSet<int> canceledVerificationRows_;
     bool shuttingDown_ = false;
     bool darkTheme_ = false;
     int lastSortedTaskColumn_ = -1;
