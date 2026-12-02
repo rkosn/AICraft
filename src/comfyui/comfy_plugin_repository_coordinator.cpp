@@ -57,13 +57,26 @@ bool ComfyPluginRepositoryCoordinator::update(const QString &name, const QString
     process->setProgram("git");
     process->setArguments(ComfyPluginUtils::gitArguments(
         {"-C", repositoryPath, "pull", "--ff-only"}, proxyEnabled, proxyUrl));
+    const auto output = QSharedPointer<QString>::create();
+    connect(process, &QProcess::readyReadStandardOutput, this, [this, process, name, output] {
+        const QString text = QString::fromLocal8Bit(process->readAllStandardOutput());
+        if (text.isEmpty()) return;
+        *output += text;
+        emit updateProgress(name, text);
+    });
+    connect(process, &QProcess::readyReadStandardError, this, [this, process, name, output] {
+        const QString text = QString::fromLocal8Bit(process->readAllStandardError());
+        if (text.isEmpty()) return;
+        *output += text;
+        emit updateProgress(name, text);
+    });
     connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, process, name](int code, QProcess::ExitStatus exitStatus) {
+            [this, process, name, output](int code, QProcess::ExitStatus exitStatus) {
         updating_.remove(name);
-        const QString output = QString::fromLocal8Bit(
-            process->readAllStandardOutput() + process->readAllStandardError()).trimmed();
+        *output += QString::fromLocal8Bit(
+            process->readAllStandardOutput() + process->readAllStandardError());
         emit updateFinished(name, exitStatus == QProcess::NormalExit && code == 0,
-                            false, output);
+                            false, output->trimmed());
         process->deleteLater();
     });
     connect(process, &QProcess::errorOccurred, this,

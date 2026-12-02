@@ -19,6 +19,7 @@ signals:
     void cloneProgress(const QString &name, int percent, const QString &message);
     void cloneFinished(const QString &name, const QString &destination,
                        bool success, bool failedToStart, const QString &output);
+    void updateProgress(const QString &name, const QString &output);
     void updateFinished(const QString &name, bool success, bool failedToStart,
                         const QString &output);
 

@@ -47,6 +47,11 @@ public:
                                      const QString &details = {});
     void showInstallNotice(const QString &name, const QString &status,
                            const QString &details = {});
+    void beginPluginOperation(const QString &name, const QString &operation);
+    void appendPluginOperationLog(const QString &name, const QString &operation,
+                                  const QString &text);
+    void finishPluginOperation(const QString &name, const QString &operation,
+                               const QString &status, const QString &details = {});
     void cancelDependencyInstall();
     void appendDependencyOutput(const QString &name, const QString &text);
     void finishDependencyInstall(const QString &name, bool success, bool canceled,
@@ -71,4 +76,5 @@ private:
     QLabel *dependencyOutputTitle_ = nullptr;
     QHash<QString, QString> dependencyOutputByPlugin_;
     QHash<QString, QString> repositoryResultByPlugin_;
+    QHash<QString, QString> pluginOperationLogs_;
 };

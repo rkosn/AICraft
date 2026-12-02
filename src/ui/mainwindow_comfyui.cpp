@@ -145,23 +145,35 @@ void MainWindow::updateComfyPlugin(const QString &name) {
     if (name.isEmpty() || safeLeafName(name) != name) return;
     const QString path = QDir(QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes")).filePath(name);
     if (!ComfyPluginUtils::isGitRepository(path)) {
+        comfyPluginPage_->finishPluginOperation(name, "更新", "失败", "该插件不是 Git 仓库，无法自动更新。");
         status_->setText("该插件不是 Git 仓库，无法自动更新。 ");
         return;
     }
-    status_->setText("正在更新插件：" + name + "…");
-    pluginRepositoryCoordinator_->update(name, path,
+    if (!pluginRepositoryCoordinator_->update(name, path,
         gitProxyEnabled_ && gitProxyEnabled_->isChecked(),
-        gitProxyUrl_ ? gitProxyUrl_->text() : QString());
+        gitProxyUrl_ ? gitProxyUrl_->text() : QString())) {
+        comfyPluginPage_->showInstallNotice(name, "更新状态：进行中", "该插件的更新任务已在运行。");
+        return;
+    }
+    comfyPluginPage_->beginPluginOperation(name, "更新");
+    status_->setText("正在更新插件：" + name + "…");
 }
 
 void MainWindow::uninstallComfyPlugin(const QString &name) {
     if (safeLeafName(name) != name || name.isEmpty()) return;
     const QString target=QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes/"+name);
-    const QString base=QDir(comfyRoot_->text().trimmed()).filePath("custom_nodes");
-    if (QMessageBox::question(this,"卸载插件",QString("删除插件目录并卸载“%1”？此操作不可撤销。依赖不会自动移除。 ").arg(name),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
-    if (!ComfyPluginRepositoryCoordinator::removeDirectory(target)) status_->setText("删除插件目录失败，请检查占用或权限。");
-    else status_->setText("已卸载插件："+name);
-    Q_UNUSED(base); refreshComfyPlugins();
+    if (QMessageBox::question(this,"卸载插件",QString("删除插件目录并卸载“%1”？此操作不可撤销。依赖不会自动移除。 ").arg(name),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) {
+        comfyPluginPage_->finishPluginOperation(name, "卸载", "已取消", "未删除插件文件。");
+        return;
+    }
+    comfyPluginPage_->beginPluginOperation(name, "卸载");
+    const bool removed = ComfyPluginRepositoryCoordinator::removeDirectory(target);
+    const QString details = removed
+        ? QString("已删除插件目录：%1").arg(target)
+        : QString("删除插件目录失败，请检查文件占用或权限：%1").arg(target);
+    comfyPluginPage_->finishPluginOperation(name, "卸载", removed ? "成功" : "失败", details);
+    status_->setText(removed ? "已卸载插件：" + name : "删除插件目录失败，请检查占用或权限。");
+    refreshComfyPlugins();
 }
 
 void MainWindow::installComfyPlugin(const QString &repositoryUrl) {

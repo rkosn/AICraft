@@ -268,6 +268,38 @@ void ComfyPluginPage::showInstallNotice(const QString &name, const QString &stat
     dependencyOutput_->setPlainText(result);
 }
 
+void ComfyPluginPage::beginPluginOperation(const QString &name, const QString &operation) {
+    pluginOperationLogs_.insert(name, {});
+    dependencyOutputTitle_->setText("插件操作 · " + name);
+    dependencyOutput_->setPlainText(QString("操作：%1\n插件：%2\n状态：进行中").arg(operation, name));
+}
+
+void ComfyPluginPage::appendPluginOperationLog(const QString &name, const QString &operation,
+                                               const QString &text) {
+    QString &log = pluginOperationLogs_[name];
+    log += text;
+    if (log.size() > 16384) log.remove(0, log.size() - 16384);
+    QString visibleLog = log;
+    visibleLog.replace('\r', '\n');
+    dependencyOutputTitle_->setText("插件操作 · " + name);
+    dependencyOutput_->setPlainText(QString("操作：%1\n插件：%2\n状态：进行中\n\n操作日志：\n%3")
+                                        .arg(operation, name, visibleLog.trimmed()));
+}
+
+void ComfyPluginPage::finishPluginOperation(const QString &name, const QString &operation,
+                                            const QString &status, const QString &details) {
+    QString log = pluginOperationLogs_.take(name);
+    log.replace('\r', '\n');
+    QString result = QString("操作：%1\n插件：%2\n状态：%3").arg(operation, name, status);
+    const QString visibleLog = log.trimmed();
+    const QString visibleDetails = details.trimmed();
+    if (!visibleLog.isEmpty()) result += "\n\n操作日志：\n" + visibleLog;
+    if (!visibleDetails.isEmpty() && visibleDetails != visibleLog)
+        result += "\n\n结果：\n" + visibleDetails;
+    dependencyOutputTitle_->setText("插件操作 · " + name);
+    dependencyOutput_->setPlainText(result);
+}
+
 void ComfyPluginPage::clearSearchResults() {
     searchResults_->setRowCount(0);
 }

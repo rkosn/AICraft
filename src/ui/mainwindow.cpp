@@ -154,14 +154,20 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  });
  connect(pluginRepositoryCoordinator_, &ComfyPluginRepositoryCoordinator::updateFinished, this,
          [this](const QString &name, bool success, bool failedToStart, const QString &output) {
-     if (failedToStart)
-         status_->setText("找不到 Git，请安装 Git for Windows 并确认 git 已加入 PATH。");
-     else if (success)
-         status_->setText("插件已更新：" + name + (output.isEmpty() ? QString() : "。" + output));
-     else
-         status_->setText("插件更新失败：" + name + (output.isEmpty()
-             ? QString("。请检查网络、Git 状态或本地修改。 ") : "。" + output));
+     const QString result = failedToStart
+         ? QString("找不到 Git，请安装 Git for Windows 并确认 git 已加入 PATH。")
+         : output.isEmpty()
+             ? success ? QString("Git 更新完成，没有额外输出。")
+                       : QString("请检查网络、Git 状态或本地修改。")
+             : output;
+     comfyPluginPage_->finishPluginOperation(name, "更新", success ? "成功" : "失败", result);
+     status_->setText(failedToStart ? result
+         : success ? "插件已更新：" + name : "插件更新失败：" + name + "。" + result);
      refreshComfyPlugins();
+ });
+ connect(pluginRepositoryCoordinator_, &ComfyPluginRepositoryCoordinator::updateProgress, this,
+         [this](const QString &name, const QString &output) {
+     comfyPluginPage_->appendPluginOperationLog(name, "更新", output);
  });
  connect(pluginSearchCoordinator_, &ComfyPluginSearchCoordinator::repositoryFound, this,
          [this](const ComfyPluginSearchResult &result) {

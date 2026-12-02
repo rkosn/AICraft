@@ -178,12 +178,15 @@ void ModelLinkTest::comfyPluginUtilitiesScopeProxyArgumentsAndFindRequirements()
         QFile additional(temporary.filePath("plugin/requirements-extra.txt"));
         QVERIFY(additional.open(QIODevice::WriteOnly));
         additional.close();
+        QFile cudaRequirements(temporary.filePath("plugin/requirements-cuda12.txt"));
+        QVERIFY(cudaRequirements.open(QIODevice::WriteOnly));
+        cudaRequirements.close();
         QFile unrelated(temporary.filePath("plugin/not-requirements.txt"));
         QVERIFY(unrelated.open(QIODevice::WriteOnly));
         unrelated.close();
         const QString pluginPath = temporary.filePath("plugin");
         QCOMPARE(ComfyPluginUtils::requirementFiles(pluginPath),
-                 QStringList({"requirements-extra.txt", "requirements.txt"}));
+                 QStringList({"requirements-cuda12.txt", "requirements-extra.txt", "requirements.txt"}));
         QVERIFY(ComfyPluginUtils::isGitRepository(pluginPath));
         QVERIFY(!ComfyPluginUtils::isGitRepository(temporary.filePath("missing")));
     }
@@ -230,6 +233,16 @@ void ModelLinkTest::comfyPluginPageOffersSearchManualRootAndInstalledList() {
         pluginPage->showRepositoryInstallProgress("progress-plugin", 42, "Receiving objects");
         QVERIFY(dependencyOutput->toPlainText().contains("进度：42%"));
         QVERIFY(dependencyOutput->toPlainText().contains("Receiving objects"));
+        pluginPage->beginPluginOperation("update-plugin", "更新");
+        pluginPage->appendPluginOperationLog("update-plugin", "更新", "Already up to date.\n");
+        pluginPage->finishPluginOperation("update-plugin", "更新", "成功", "Git 更新完成。");
+        QVERIFY(dependencyOutput->toPlainText().contains("操作：更新"));
+        QVERIFY(dependencyOutput->toPlainText().contains("Already up to date."));
+        QVERIFY(dependencyOutput->toPlainText().contains("状态：成功"));
+        pluginPage->beginPluginOperation("uninstall-plugin", "卸载");
+        pluginPage->finishPluginOperation("uninstall-plugin", "卸载", "成功", "已删除插件目录。");
+        QVERIFY(dependencyOutput->toPlainText().contains("操作：卸载"));
+        QVERIFY(dependencyOutput->toPlainText().contains("已删除插件目录"));
         pluginPage->showRepositoryInstallResult("existing-plugin", "仓库状态：已存在",
                                                 "未重复安装，现有仓库目录仍保留。");
         QVERIFY(dependencyOutput->toPlainText().contains("仓库状态：已存在"));
