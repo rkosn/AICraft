@@ -10,6 +10,8 @@ target_include_directories(AICraft PRIVATE src/ui src/download src/repository sr
 target_sources(AICraft PRIVATE
     src/download/single_transfer_coordinator.h
     src/download/single_transfer_coordinator.cpp
+    src/download/range_transfer_coordinator.h
+    src/download/range_transfer_coordinator.cpp
 )
 target_link_libraries(AICraft PRIVATE Qt6::Widgets Qt6::Network Qt6::Concurrent)
 if(WIN32)
@@ -73,6 +75,8 @@ set(AICRAFT_TEST_RUNTIME_SOURCES
     src/download/download_transfer_session.cpp
     src/download/single_transfer_coordinator.h
     src/download/single_transfer_coordinator.cpp
+    src/download/range_transfer_coordinator.h
+    src/download/range_transfer_coordinator.cpp
     src/comfyui/comfy_dependency_installer.h
     src/comfyui/comfy_dependency_installer.cpp
     src/comfyui/comfy_plugin_utils.h

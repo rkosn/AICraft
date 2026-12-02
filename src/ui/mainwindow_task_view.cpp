@@ -64,7 +64,7 @@ void MainWindow::saveTaskTableColumnWidths() const {
 bool MainWindow::sortTasksByColumn(int column, Qt::SortOrder order) {
     if (column < 0 || column >= tasks_->columnCount() || column == 4 || tasks_->isColumnHidden(column)) return false;
     if (taskController_.activeCount() > 0 || taskController_.hasPending() ||
-        singleTransferCoordinator_->activeCount() > 0 || !rangeDownloads_.isEmpty()) return false;
+        singleTransferCoordinator_->activeCount() > 0 || rangeTransferCoordinator_->activeCount() > 0) return false;
     for (int row = 0; row < tasks_->rowCount(); ++row)
         if (isActiveDownloadState(tasks_->item(row, 3)->text())) return false;
 

@@ -16,6 +16,7 @@
 #include "download_task_controller.h"
 #include "download_transfer_session.h"
 #include "single_transfer_coordinator.h"
+#include "range_transfer_coordinator.h"
 #include "repository_resolver.h"
 #include "repository_file_page.h"
 #include "app_navigation_sidebar.h"
@@ -46,8 +47,7 @@ public:
         // Prevent queued network/downloader callbacks from touching the UI while it is being destroyed.
         if (network_) disconnect(network_, nullptr, this, nullptr);
         if (singleTransferCoordinator_) singleTransferCoordinator_->shutdown();
-        for (auto *worker : rangeDownloads_.values())
-            if (worker) disconnect(worker, nullptr, this, nullptr);
+        if (rangeTransferCoordinator_) rangeTransferCoordinator_->shutdown();
 
         saveTaskTableColumnWidths();
         if (tasks_) for (int row = 0; row < tasks_->rowCount(); ++row) {
@@ -58,8 +58,8 @@ public:
                 state.startsWith("等待自动重试")) {
                 const auto job = downloadJobs_.value(row);
                 if (!job.destination.isEmpty()) {
-                    const qint64 partialBytes = rangeDownloads_.contains(row)
-                        ? rangeDownloads_.value(row)->receivedBytes()
+                    const qint64 partialBytes = rangeTransferCoordinator_->session(row)
+                        ? rangeTransferCoordinator_->session(row)->receivedBytes()
                         : QFileInfo(job.destination + ".part").size();
                     if (auto *item = tasks_->item(row, 2)) item->setText("中断");
                     if (auto *item = tasks_->item(row, 5)) item->setText(formatTransferProgress(partialBytes, job.size));
@@ -68,11 +68,6 @@ public:
             }
         }
         persistTaskHistory();
-        const auto workers = rangeDownloads_.values();
-        for (auto *worker : workers) {
-            if (!worker) continue;
-            worker->shutdown();
-        }
         if (network_) {
             for (auto *reply : network_->findChildren<QNetworkReply*>()) {
                 disconnect(reply, nullptr, this, nullptr);
@@ -127,6 +122,7 @@ private:
     void startRangeDownload(const DownloadJob &job, int rangeThreads);
     void handleSingleTransferCompleted(DownloadTransferSession *session,
                                       const DownloadTransferResult &result);
+    void handleRangeTransferCompleted(const RangeTransferResult &result);
     void verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
                             const QStringList &metadataFiles);
     void completeFilePlacement(const DownloadJob &job, const QString &temp,
@@ -165,8 +161,8 @@ private:
     Qt::SortOrder comfyPluginSortOrder_ = Qt::AscendingOrder;
     DownloadTaskController taskController_;
     SingleTransferCoordinator *singleTransferCoordinator_ = nullptr;
+    RangeTransferCoordinator *rangeTransferCoordinator_ = nullptr;
     QHash<int, DownloadJob> downloadJobs_;
-    QHash<int, RangeTransferSession*> rangeDownloads_;
     QSet<int> rangeDisabledRows_;
     QSet<int> selectedRemoteFileIndexes_;
     QSet<int> canceledVerificationRows_;

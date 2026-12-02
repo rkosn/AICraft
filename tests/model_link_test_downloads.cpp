@@ -460,25 +460,29 @@ void ModelLinkTest::rangeDownloaderFetchesAndAssemblesVerifiedChunks() {
         QTemporaryDir temporary;
         QVERIFY(temporary.isValid());
         QNetworkAccessManager network;
-        const QString partialPath = temporary.filePath("model.part");
-        RangeDownloader downloader(&network, QUrl(QString("http://127.0.0.1:%1/model.bin").arg(server.serverPort())),
-                                   partialPath, payload.size(), 2, {});
-        QSignalSpy finished(&downloader, &RangeDownloader::finished);
-        QSignalSpy ioMetrics(&downloader, &RangeDownloader::ioMetrics);
-        downloader.start();
+        QSettings settings(temporary.filePath("profiles.ini"), QSettings::IniFormat);
+        RangeTransferCoordinator coordinator(&network, &settings);
+        QSignalSpy finished(&coordinator, &RangeTransferCoordinator::completed);
+        QSignalSpy ioMetrics(&coordinator, &RangeTransferCoordinator::progress);
+        DownloadJob job{"model.bin", temporary.filePath("model.bin"),
+                        QUrl(QString("http://127.0.0.1:%1/model.bin").arg(server.serverPort())),
+                        payload.size(), 0, false, "test"};
+        QVERIFY(coordinator.start(job, 2, {}));
+        QCOMPARE(coordinator.activeCount(), 1);
         QVERIFY(finished.wait(5000));
         QCOMPARE(finished.count(), 1);
         const QList<QVariant> result = finished.takeFirst();
-        QVERIFY(result[0].toBool());
-        QVERIFY(!result[1].toBool());
+        const auto transferResult = qvariant_cast<RangeTransferResult>(result.at(0));
+        QVERIFY(transferResult.success);
+        QVERIFY(!transferResult.unsupportedRange);
+        QCOMPARE(coordinator.activeCount(), 0);
         QVERIFY(!ioMetrics.isEmpty());
-        QCOMPARE(ioMetrics.last()[0].toLongLong(), qint64(payload.size()));
         QCOMPARE(ioMetrics.last()[1].toLongLong(), qint64(payload.size()));
         bool measuredDiskWrite = false;
         for (const auto &metric : ioMetrics)
-            measuredDiskWrite |= metric[2].toDouble() > 0.0;
+            measuredDiskWrite |= metric[3].toDouble() > 0.0;
         QVERIFY(measuredDiskWrite);
-        QFile downloaded(temporary.filePath("model.part"));
+        QFile downloaded(job.destination + ".part");
         QVERIFY(downloaded.open(QIODevice::ReadOnly));
         QCOMPARE(downloaded.readAll(), payload);
     }
