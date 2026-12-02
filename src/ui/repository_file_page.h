@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QSet>
 #include <QWidget>
+#include <QUrl>
 
 class QLabel;
 class QLineEdit;
@@ -17,6 +18,7 @@ struct RepositoryFileListing {
     QString source;
     QString repository;
     QString revision;
+    QString huggingFaceEndpoint;
     QString currentDirectory;
     bool complete = true;
     bool darkTheme = false;
@@ -49,7 +51,7 @@ signals:
     void selectionChanged(const QSet<int> &selectedIndexes);
     void directoryChanged(const QString &directory);
     void downloadRequested();
-    void contextMenuRequested(const QPoint &position);
+    void openFileAddressRequested(const QUrl &address);
     void statusMessage(const QString &message);
     void selectAllRejected();
     void columnsResized();
@@ -60,6 +62,7 @@ private:
     void updateSelectionSummary();
     void selectAllFiles();
     void setSelected(int fileIndex, bool selected);
+    void showContextMenu(const QPoint &position);
     void navigateTo(const QString &directory);
     Qt::CheckState headerState() const;
 

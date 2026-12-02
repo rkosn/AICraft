@@ -1,13 +1,18 @@
 #include "download_task_page.h"
 
 #include "download_task_widgets.h"
+#include "../common/app_settings.h"
 
+#include <QAction>
 #include <QComboBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QPushButton>
+#include <QItemSelectionModel>
 #include <QSettings>
+#include <QTableWidgetItem>
 #include <QVBoxLayout>
 
 DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
@@ -44,6 +49,8 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
                                        "已下载/总大小", "下载速度", "时间", "剩余时间"});
     table_->setColumnHidden(4, true);
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(table_, &QTableWidget::customContextMenuRequested,
+            this, &DownloadTaskPage::showContextMenu);
     table_->verticalHeader()->hide();
     table_->setAlternatingRowColors(true);
     table_->setMouseTracking(true);
@@ -119,4 +126,60 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     connect(clearFinishedButton_, &QPushButton::clicked, this, &DownloadTaskPage::clearFinishedRequested);
     connect(pauseAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::pauseAllRequested);
     connect(cancelAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::cancelAllRequested);
+}
+
+void DownloadTaskPage::showContextMenu(const QPoint &position) {
+    const int row = table_->rowAt(position.y());
+    if (row < 0) return;
+    if (!table_->selectionModel()->isRowSelected(row, QModelIndex())) {
+        table_->clearSelection();
+        table_->selectRow(row);
+    }
+    const auto *statusItem = table_->item(row, 3);
+    if (!statusItem) return;
+    const QString state = statusItem->text();
+    QMenu menu(this);
+    menu.setObjectName("taskContextMenu");
+    auto *open = menu.addAction("打开文件位置");
+    open->setObjectName("openTaskLocationAction");
+    const bool multipleRowsSelected = table_->selectionModel()->selectedRows().size() > 1;
+    open->setEnabled(!multipleRowsSelected);
+    menu.addSeparator();
+    if (multipleRowsSelected) {
+        auto *pause = menu.addAction("暂停所选任务");
+        pause->setObjectName("pauseSelectedTasksAction");
+        connect(pause, &QAction::triggered, this, &DownloadTaskPage::pauseSelectedRequested);
+        auto *resume = menu.addAction("开始/重新下载所选任务");
+        resume->setObjectName("resumeSelectedTasksAction");
+        connect(resume, &QAction::triggered, this, &DownloadTaskPage::resumeSelectedRequested);
+        auto *remove = menu.addAction("删除所选记录");
+        remove->setObjectName("removeSelectedTasksAction");
+        connect(remove, &QAction::triggered, this, &DownloadTaskPage::removeSelectedRequested);
+    } else {
+        if (state == "下载中" || state == "排队中" || state == "正在跟随安全重定向…") {
+            auto *pause = menu.addAction("暂停此任务");
+            pause->setObjectName("pauseTaskAction");
+            connect(pause, &QAction::triggered, this,
+                    [this, row] { emit pauseTaskRequested(row); });
+        } else if (state == "已暂停") {
+            auto *resume = menu.addAction("继续此任务");
+            resume->setObjectName("continueTaskAction");
+            connect(resume, &QAction::triggered, this,
+                    [this, row] { emit continueTaskRequested(row); });
+        } else if (state.startsWith("失败") || state.startsWith("上次运行中断") || state == "已取消") {
+            auto *retry = menu.addAction(state == "已取消" ? "重新下载此任务" : "开始/重试此任务");
+            retry->setObjectName("retryTaskAction");
+            connect(retry, &QAction::triggered, this,
+                    [this, row] { emit continueTaskRequested(row); });
+        }
+        if (state != "校验中" && state != "取消中") {
+            auto *remove = menu.addAction(isActiveDownloadState(state) && state != "已暂停"
+                ? "停止并删除此任务" : "删除此记录");
+            remove->setObjectName("removeTaskRecordAction");
+            connect(remove, &QAction::triggered, this, &DownloadTaskPage::removeSelectedRequested);
+        }
+    }
+    connect(open, &QAction::triggered, this,
+            [this, row] { emit openTaskLocationRequested(row); });
+    menu.exec(table_->viewport()->mapToGlobal(position));
 }

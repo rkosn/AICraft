@@ -379,6 +379,7 @@ private slots:
     void modelFileTypeColumnCannotExceedAvailableTableWidth();
     void folderNavigationUsesCachedListingsAndHeaderSelectsVisibleFiles();
     void repositoryFilePageOwnsBrowserSelectionAndInvalidatesStaleCache();
+    void repositoryFilePageOwnsFileContextActions();
     void taskTableHasResizableColumnsAndTime();
     void modelAndDownloadTablesDoNotEnterEditMode();
     void downloadTaskPageBuildsTheExpectedTaskControls();

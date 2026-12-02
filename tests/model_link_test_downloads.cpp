@@ -3026,7 +3026,7 @@ void ModelLinkTest::taskContextMenuShowsActionsForFailedTask() {
             }
             menu->close();
         });
-        QVERIFY(QMetaObject::invokeMethod(&window, "showTaskContextMenu", Qt::DirectConnection,
+        QVERIFY(QMetaObject::invokeMethod(window.findChild<DownloadTaskPage *>(), "showContextMenu", Qt::DirectConnection,
                                           Q_ARG(QPoint, QPoint(5, tasks->rowHeight(0) / 2))));
         QVERIFY(sawOpen);
         QVERIFY(sawRetry);
@@ -3083,7 +3083,7 @@ void ModelLinkTest::multiSelectedTaskContextMenuOffersBulkActionsAndRetriesEvery
                 }
                 menu->close();
             });
-            QVERIFY(QMetaObject::invokeMethod(&window, "showTaskContextMenu", Qt::DirectConnection,
+            QVERIFY(QMetaObject::invokeMethod(window.findChild<DownloadTaskPage *>(), "showContextMenu", Qt::DirectConnection,
                                               Q_ARG(QPoint, QPoint(5, tasks->rowHeight(0) / 2))));
             QVERIFY(sawPause);
             QVERIFY(sawResume);

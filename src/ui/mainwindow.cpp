@@ -237,9 +237,11 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  connect(taskPage, &DownloadTaskPage::pauseSelectedRequested, this, &MainWindow::pauseSelectedTasks);
  connect(taskPage, &DownloadTaskPage::resumeSelectedRequested, this, &MainWindow::resumeSelectedTasks);
  connect(taskPage, &DownloadTaskPage::removeSelectedRequested, this, &MainWindow::removeSelectedTasks);
+ connect(taskPage, &DownloadTaskPage::openTaskLocationRequested, this, &MainWindow::openTaskLocation);
+ connect(taskPage, &DownloadTaskPage::pauseTaskRequested, this, &MainWindow::pauseTask);
+ connect(taskPage, &DownloadTaskPage::continueTaskRequested, this, &MainWindow::continueTask);
  connect(taskPage, &DownloadTaskPage::startAllRequested, this, &MainWindow::startAllDownloads);
  connect(taskPage, &DownloadTaskPage::deleteAllRequested, this, &MainWindow::deleteAllTasks);
- connect(tasks_, &QTableWidget::customContextMenuRequested, this, &MainWindow::showTaskContextMenu);
  updateTaskSelectionActions();
  auto *pluginPage = new ComfyPluginPage;
  comfyPluginPage_ = pluginPage;
@@ -339,8 +341,8 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  connect(repositoryFilePage_, &RepositoryFilePage::selectAllRejected, this, [this] {
      status_->setText("ModelScope 清单尚未确认完整，无法全选；可手动选择当前已加载的文件。");
  });
- connect(repositoryFilePage_, &RepositoryFilePage::contextMenuRequested,
-         this, &MainWindow::showModelFileContextMenu);
+ connect(repositoryFilePage_, &RepositoryFilePage::openFileAddressRequested,
+         this, [](const QUrl &address) { QDesktopServices::openUrl(address); });
  connect(repositoryFilePage_, &RepositoryFilePage::columnsResized, this, [this] {
      if (columnWidthSaveTimer_) columnWidthSaveTimer_->start();
  });
@@ -463,8 +465,8 @@ void MainWindow::applyModelScopeToken() {
 void MainWindow::showRepositoryFiles(const QByteArray &) {
     if (!repositoryFilePage_) return;
     repositoryFilePage_->setListing({remoteFiles_, selectedRemoteFileIndexes_, source_, repository_,
-                                    revisionValue_, currentRepositoryDirectory_,
-                                    modelScopeListingComplete_, darkTheme_});
+                                    revisionValue_, endpoint_->currentData().toString(),
+                                    currentRepositoryDirectory_, modelScopeListingComplete_, darkTheme_});
 }
 
 void MainWindow::download(){
@@ -697,95 +699,6 @@ void MainWindow::openTaskLocation(int row) {
     QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(destination).absolutePath()));
 #endif
 }
-void MainWindow::showModelFileContextMenu(const QPoint &position) {
-    const int row = files_->rowAt(position.y());
-    if (row < 0) return;
-    auto *name = files_->item(row, 1);
-    if (!name || name->data(Qt::UserRole + 2).isValid()) return;
-    const int fileIndex = name->data(Qt::UserRole + 1).toInt();
-    if (fileIndex < 0 || fileIndex >= remoteFiles_.size()) return;
-
-    QMenu menu(this);
-    auto *downloadFile = menu.addAction("下载此文件");
-    downloadFile->setObjectName("downloadModelFileAction");
-    auto *openAddress = menu.addAction("打开文件地址");
-    openAddress->setObjectName("openModelFileAddressAction");
-    connect(downloadFile, &QAction::triggered, this, [this, fileIndex] {
-        if (!selectedRemoteFileIndexes_.contains(fileIndex)) selectedRemoteFileIndexes_.clear();
-        selectedRemoteFileIndexes_.insert(fileIndex);
-        for (int currentRow = 0; currentRow < files_->rowCount(); ++currentRow) {
-            auto *item = files_->item(currentRow, 1);
-            if (auto *check = qobject_cast<QCheckBox*>(files_->cellWidget(currentRow, 0)))
-                check->setChecked(item && selectedRemoteFileIndexes_.contains(item->data(Qt::UserRole + 1).toInt()));
-        }
-        const int previousCount = tasks_->rowCount();
-        download();
-        if (tasks_->rowCount() > previousCount) pages_->setCurrentIndex(1);
-    });
-    connect(openAddress, &QAction::triggered, this, [this, fileIndex] {
-        const auto &file = remoteFiles_[fileIndex];
-        QUrl address(source_ == "ModelScope" ? "https://www.modelscope.cn" : endpoint_->currentData().toString());
-        if (source_ == "ModelScope")
-            address.setPath(QString("/models/%1/file/view/%2/%3").arg(repository_, revisionValue_, file.path));
-        else if (source_ == "Hugging Face")
-            address.setPath(QString("/%1/blob/%2/%3").arg(repository_, revisionValue_, file.path));
-        else
-            address = file.downloadUrl;
-        QDesktopServices::openUrl(address);
-    });
-    menu.exec(files_->viewport()->mapToGlobal(position));
-}
-
-void MainWindow::showTaskContextMenu(const QPoint &position) {
-    const int row = tasks_->rowAt(position.y());
-    if (row < 0) return;
-    if (!tasks_->selectionModel()->isRowSelected(row, QModelIndex())) {
-        tasks_->clearSelection();
-        tasks_->selectRow(row);
-    }
-    const QString state = tasks_->item(row, 3)->text();
-    QMenu menu(this);
-    menu.setObjectName("taskContextMenu");
-    auto *open = menu.addAction("打开文件位置");
-    open->setObjectName("openTaskLocationAction");
-    const bool multipleRowsSelected = tasks_->selectionModel()->selectedRows().size() > 1;
-    open->setEnabled(!multipleRowsSelected);
-    menu.addSeparator();
-    if (multipleRowsSelected) {
-        auto *pause = menu.addAction("暂停所选任务");
-        pause->setObjectName("pauseSelectedTasksAction");
-        connect(pause, &QAction::triggered, this, &MainWindow::pauseSelectedTasks);
-        auto *resume = menu.addAction("开始/重新下载所选任务");
-        resume->setObjectName("resumeSelectedTasksAction");
-        connect(resume, &QAction::triggered, this, &MainWindow::resumeSelectedTasks);
-        auto *remove = menu.addAction("删除所选记录");
-        remove->setObjectName("removeSelectedTasksAction");
-        connect(remove, &QAction::triggered, this, &MainWindow::removeSelectedTasks);
-    } else {
-        if (state == "下载中" || state == "排队中" || state == "正在跟随安全重定向…") {
-            auto *pause = menu.addAction("暂停此任务");
-            pause->setObjectName("pauseTaskAction");
-            connect(pause, &QAction::triggered, this, [this, row] { pauseTask(row); });
-        } else if (state == "已暂停") {
-            auto *resume = menu.addAction("继续此任务");
-            resume->setObjectName("continueTaskAction");
-            connect(resume, &QAction::triggered, this, [this, row] { continueTask(row); });
-        } else if (state.startsWith("失败") || state.startsWith("上次运行中断") || state == "已取消") {
-            auto *retry = menu.addAction(state == "已取消" ? "重新下载此任务" : "开始/重试此任务");
-            retry->setObjectName("retryTaskAction");
-            connect(retry, &QAction::triggered, this, [this, row] { continueTask(row); });
-        }
-        if (state != "校验中" && state != "取消中") {
-            auto *remove = menu.addAction(isActiveDownloadState(state) && state != "已暂停"
-                ? "停止并删除此任务" : "删除此记录");
-            remove->setObjectName("removeTaskRecordAction");
-            connect(remove, &QAction::triggered, this, &MainWindow::removeSelectedTasks);
-        }
-    }
-    connect(open, &QAction::triggered, this, [this, row] { openTaskLocation(row); });
-    menu.exec(tasks_->viewport()->mapToGlobal(position));
-}
-
 void MainWindow::showTaskHeaderContextMenu(const QPoint &position) {
     static_cast<TaskTableWidget*>(tasks_)->showColumnMenu(position, [this] {
         saveTaskTableColumnWidths();

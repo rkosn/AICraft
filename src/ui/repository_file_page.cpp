@@ -1,6 +1,7 @@
 #include "repository_file_page.h"
 
 #include <QApplication>
+#include <QAction>
 #include <QCryptographicHash>
 #include <QCheckBox>
 #include <QComboBox>
@@ -11,6 +12,7 @@
 #include <QLineEdit>
 #include <QFileInfo>
 #include <QPainter>
+#include <QMenu>
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -211,7 +213,7 @@ RepositoryFilePage::RepositoryFilePage(QWidget *parent) : QWidget(parent) {
         emit selectionChanged(listing_.selectedIndexes);
     });
     connect(table_, &QTableWidget::customContextMenuRequested,
-            this, &RepositoryFilePage::contextMenuRequested);
+            this, &RepositoryFilePage::showContextMenu);
     connect(table_, &QTableWidget::cellClicked, this, [this](int row, int column) {
         Q_UNUSED(column);
         auto *name = table_->item(row, 1);
@@ -316,6 +318,48 @@ void RepositoryFilePage::setSelected(int fileIndex, bool selected) {
     else listing_.selectedIndexes.remove(fileIndex);
     emit selectionChanged(listing_.selectedIndexes);
     updateSelectionSummary();
+}
+
+void RepositoryFilePage::showContextMenu(const QPoint &position) {
+    const int row = table_->rowAt(position.y());
+    if (row < 0) return;
+    auto *name = table_->item(row, 1);
+    if (!name || name->data(Qt::UserRole + 2).isValid()) return;
+    const int fileIndex = name->data(Qt::UserRole + 1).toInt();
+    if (fileIndex < 0 || fileIndex >= listing_.files.size()) return;
+
+    QMenu menu(this);
+    menu.setObjectName("repositoryFileContextMenu");
+    auto *downloadFile = menu.addAction("下载此文件");
+    downloadFile->setObjectName("downloadModelFileAction");
+    auto *openAddress = menu.addAction("打开文件地址");
+    openAddress->setObjectName("openModelFileAddressAction");
+    connect(downloadFile, &QAction::triggered, this, [this, fileIndex] {
+        if (!listing_.selectedIndexes.contains(fileIndex)) {
+            listing_.selectedIndexes.clear();
+            for (int currentRow = 0; currentRow < table_->rowCount(); ++currentRow) {
+                auto *item = table_->item(currentRow, 1);
+                if (auto *check = qobject_cast<QCheckBox*>(table_->cellWidget(currentRow, 0)))
+                    check->setChecked(item && item->data(Qt::UserRole + 1).toInt() == fileIndex);
+            }
+        }
+        emit downloadRequested();
+    });
+    connect(openAddress, &QAction::triggered, this, [this, fileIndex] {
+        const auto &file = listing_.files[fileIndex];
+        QUrl address(listing_.source == "ModelScope"
+                         ? "https://www.modelscope.cn" : listing_.huggingFaceEndpoint);
+        if (listing_.source == "ModelScope")
+            address.setPath(QString("/models/%1/file/view/%2/%3")
+                                .arg(listing_.repository, listing_.revision, file.path));
+        else if (listing_.source == "Hugging Face")
+            address.setPath(QString("/%1/blob/%2/%3")
+                                .arg(listing_.repository, listing_.revision, file.path));
+        else
+            address = file.downloadUrl;
+        emit openFileAddressRequested(address);
+    });
+    menu.exec(table_->viewport()->mapToGlobal(position));
 }
 
 void RepositoryFilePage::selectAllFiles() {

@@ -33,6 +33,12 @@ signals:
     void clearFinishedRequested();
     void pauseAllRequested();
     void cancelAllRequested();
+    void openTaskLocationRequested(int row);
+    void pauseTaskRequested(int row);
+    void continueTaskRequested(int row);
+
+private slots:
+    void showContextMenu(const QPoint &position);
 
 private:
     TaskTableWidget *table_ = nullptr;

@@ -641,6 +641,46 @@ void ModelLinkTest::repositoryFilePageOwnsBrowserSelectionAndInvalidatesStaleCac
         QVERIFY(!page.directoryCache().contains(QString("folder")));
         QCOMPARE(table->item(0, 1)->text(), QString("other"));
     }
+void ModelLinkTest::repositoryFilePageOwnsFileContextActions() {
+        RepositoryFilePage page;
+        RepositoryFileListing listing;
+        listing.source = "Hugging Face";
+        listing.repository = "owner/model";
+        listing.revision = "main";
+        listing.huggingFaceEndpoint = "https://hf-mirror.com";
+        listing.files = {RemoteFile{"model.safetensors", 10}};
+        page.setListing(listing);
+        page.show();
+        QCoreApplication::processEvents();
+
+        QSignalSpy downloadSpy(&page, &RepositoryFilePage::downloadRequested);
+        const QPoint filePosition = page.table()->visualItemRect(page.table()->item(0, 1)).center();
+        QTimer::singleShot(0, &page, [&page] {
+            auto *menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            QVERIFY(menu);
+            QCOMPARE(menu->actions().size(), 2);
+            menu->actions().at(0)->trigger();
+            menu->close();
+        });
+        QVERIFY(QMetaObject::invokeMethod(page.table(), "customContextMenuRequested", Qt::DirectConnection,
+                                          Q_ARG(QPoint, filePosition)));
+        QCOMPARE(downloadSpy.count(), 1);
+        QCOMPARE(page.selectedIndexes(), QSet<int>{0});
+
+        QSignalSpy addressSpy(&page, &RepositoryFilePage::openFileAddressRequested);
+        QTimer::singleShot(0, &page, [&page] {
+            auto *menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            QVERIFY(menu);
+            QCOMPARE(menu->actions().size(), 2);
+            menu->actions().at(1)->trigger();
+            menu->close();
+        });
+        QVERIFY(QMetaObject::invokeMethod(page.table(), "customContextMenuRequested", Qt::DirectConnection,
+                                          Q_ARG(QPoint, filePosition)));
+        QCOMPARE(addressSpy.count(), 1);
+        QCOMPARE(qvariant_cast<QUrl>(addressSpy.takeFirst().at(0)),
+                 QUrl("https://hf-mirror.com/owner/model/blob/main/model.safetensors"));
+    }
 void ModelLinkTest::taskTableHasResizableColumnsAndTime() {
         MainWindow window;
         auto *table = window.findChild<QTableWidget*>("taskTable");

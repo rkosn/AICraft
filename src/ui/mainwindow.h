@@ -91,9 +91,7 @@ private slots:
     void pauseTask(int row);
     void continueTask(int row);
     void openTaskLocation(int row);
-    void showTaskContextMenu(const QPoint &position);
     void showTaskHeaderContextMenu(const QPoint &position);
-    void showModelFileContextMenu(const QPoint &position);
     void startQueuedDownloads();
     void setModelScopeSelectAllEnabled(bool enabled);
     void applyModelScopeToken();
