@@ -21,6 +21,7 @@
 #include "../src/ui/download_task_page.h"
 #include "../src/ui/download_task_widgets.h"
 #include "../src/download/download_task_history.h"
+#include "../src/download/download_host_profile.h"
 #include "../src/download/download_task_controller.h"
 #include "../src/download/download_response.h"
 #include "../src/download/download_file_writer.h"

@@ -2657,16 +2657,22 @@ void ModelLinkTest::downloadRequestAndRefreshBudgetsAdaptToSystemLoad() {
         QCOMPARE(window.taskProgressRefreshInterval(6, 6), 1000);
     }
 void ModelLinkTest::hostConcurrencyProfilePersistsRateLimitsAndRecoversGradually() {
-        MainWindow window;
-        bool known = true;
-        QCOMPARE(window.savedHostRangeThreadLimit("mirror.example", 6, &known), 6);
-        QVERIFY(!known);
-        window.saveHostRangeProfile("mirror.example", 3, 2.5 * 1024 * 1024, true);
-        QCOMPARE(window.savedHostRangeThreadLimit("mirror.example", 6, &known), 3);
-        QVERIFY(known);
-        window.saveHostRangeProfile("mirror.example", 6, 4.0 * 1024 * 1024, false);
-        QCOMPARE(window.savedHostRangeThreadLimit("mirror.example", 6, &known), 4);
-        QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QSettings settings(temporary.filePath("host-profiles.ini"), QSettings::IniFormat);
+
+        auto profile = DownloadHostProfileStore::load(settings, "mirror.example", 6);
+        QCOMPARE(profile.rangeLimit, 6);
+        QVERIFY(!profile.known);
+
+        DownloadHostProfileStore::record(settings, "mirror.example", 3, 2.5 * 1024 * 1024, true);
+        profile = DownloadHostProfileStore::load(settings, "mirror.example", 6);
+        QCOMPARE(profile.rangeLimit, 3);
+        QVERIFY(profile.known);
+
+        DownloadHostProfileStore::record(settings, "mirror.example", 6, 4.0 * 1024 * 1024, false);
+        profile = DownloadHostProfileStore::load(settings, "mirror.example", 6);
+        QCOMPARE(profile.rangeLimit, 4);
         settings.beginGroup("downloadHostProfiles");
         const QStringList groups = settings.childGroups();
         QCOMPARE(groups.size(), 1);

@@ -8,6 +8,7 @@
 #include "download_task_page.h"
 #include "download_task_history.h"
 #include "download_task_controller.h"
+#include "download_host_profile.h"
 #include "download_completion_processor.h"
 #include "download_response.h"
 #include "download_file_writer.h"
@@ -70,7 +71,6 @@
 #include <QFrame>
 #include <QMenu>
 #include <QElapsedTimer>
-#include <QCryptographicHash>
 #include <QThread>
 #include <QDateTime>
 #include <QIcon>
@@ -88,12 +88,6 @@
 #endif
 
 namespace {
-QString connectionProfileGroup(const QString &host) {
-    const QByteArray normalized = host.trimmed().toLower().toUtf8();
-    return QStringLiteral("downloadHostProfiles/%1")
-        .arg(QString::fromLatin1(QCryptographicHash::hash(normalized, QCryptographicHash::Sha256).toHex()));
-}
-
 QString formatRemainingTime(qint64 bytesRemaining, double bytesPerSecond) {
     if (bytesRemaining <= 0 || bytesPerSecond <= 0.0) return {};
     const qint64 seconds = qint64(double(bytesRemaining) / bytesPerSecond);
@@ -376,39 +370,6 @@ int MainWindow::effectiveRangeThreadCount(int logicalThreadCount, qint64 fileSiz
     const int maximumFiles = qMin(concurrency_->value(), requestBudget);
     return DownloadResourcePolicy::rangeThreadCount(fileSize, chunkThreads_->value(),
                                                     requestBudget, maximumFiles);
-}
-
-int MainWindow::savedHostRangeThreadLimit(const QString &host, int calculatedLimit, bool *known) const {
-    if (known) *known = false;
-    if (host.trimmed().isEmpty()) return calculatedLimit;
-    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
-    settings.beginGroup(connectionProfileGroup(host));
-    const bool matches = settings.value("host").toString().compare(host, Qt::CaseInsensitive) == 0;
-    const int savedLimit = matches ? settings.value("rangeLimit", 0).toInt() : 0;
-    if (known) *known = savedLimit > 0;
-    return DownloadResourcePolicy::hostRangeThreadLimit(calculatedLimit, savedLimit);
-}
-
-void MainWindow::saveHostRangeProfile(const QString &host, int requestLimit,
-                                      double networkBytesPerSecond, bool rateLimited) {
-    if (host.trimmed().isEmpty()) return;
-    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
-    settings.beginGroup(connectionProfileGroup(host));
-    const bool matches = settings.value("host").toString().compare(host, Qt::CaseInsensitive) == 0;
-    const int previousLimit = matches ? settings.value("rangeLimit", 0).toInt() : 0;
-    int nextLimit = qMax(1, requestLimit);
-    if (rateLimited) {
-        settings.setValue("rateLimitCount", settings.value("rateLimitCount", 0).toInt() + 1);
-    } else if (previousLimit > 0) {
-        nextLimit = DownloadResourcePolicy::nextHostRangeThreadLimit(previousLimit, requestLimit, false);
-    }
-    settings.setValue("host", host.toLower());
-    settings.setValue("rangeLimit", nextLimit);
-    if (networkBytesPerSecond >= 0.0)
-        settings.setValue("lastNetworkBytesPerSecond", networkBytesPerSecond);
-    settings.setValue("lastUpdated", QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
-    settings.endGroup();
-    settings.sync();
 }
 
 int MainWindow::activeNetworkRequestCount() const {
@@ -1150,11 +1111,12 @@ void MainWindow::startRangeDownload(const DownloadJob &job) {
     if (!authorization.isEmpty()) headers.insert("Authorization", authorization);
     else if (job.source == "ModelScope") applyModelScopeToken();
     const int rangeThreads = effectiveRangeThreadCount(QThread::idealThreadCount(), job.size);
-    bool knownHostProfile = false;
     const QString downloadHost = job.url.host().toLower();
-    const int hostRequestLimit = savedHostRangeThreadLimit(downloadHost, rangeThreads, &knownHostProfile);
+    QSettings hostSettings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
+    const DownloadHostProfile hostProfile = DownloadHostProfileStore::load(
+        hostSettings, downloadHost, rangeThreads);
     auto *session = new RangeTransferSession(network_, job, job.destination + ".part", rangeThreads,
-                                             headers, hostRequestLimit, knownHostProfile, this);
+                                             headers, hostProfile.rangeLimit, hostProfile.known, this);
     rangeDownloads_.insert(job.row, session);
     connect(session, &RangeTransferSession::ioMetrics, this,
         [this](int row, qint64, qint64 written, double networkSpeed, double diskSpeed) {
@@ -1164,8 +1126,10 @@ void MainWindow::startRangeDownload(const DownloadJob &job) {
     connect(session, &RangeTransferSession::throttled, this,
         [this, downloadHost](int, int, int limit, const QString &host, double networkSpeed) {
             const QString normalizedHost = host.trimmed().toLower();
-            saveHostRangeProfile(normalizedHost, limit, networkSpeed, true);
-            if (normalizedHost != downloadHost) saveHostRangeProfile(downloadHost, limit, networkSpeed, true);
+            QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
+            DownloadHostProfileStore::record(settings, normalizedHost, limit, networkSpeed, true);
+            if (normalizedHost != downloadHost)
+                DownloadHostProfileStore::record(settings, downloadHost, limit, networkSpeed, true);
         });
     connect(session, &RangeTransferSession::finished, this,
         [this, session, downloadHost](const RangeTransferResult &result) {
@@ -1173,8 +1137,12 @@ void MainWindow::startRangeDownload(const DownloadJob &job) {
         const DownloadCompletionDecision decision = DownloadCompletionProcessor::processRange(result);
         if (result.success && !result.unsupportedRange && !result.canceled && !result.throttled) {
             const QString host = result.connectionHost.toLower();
-            saveHostRangeProfile(host, result.maximumObservedRequests, result.networkBytesPerSecond, false);
-            if (host != downloadHost) saveHostRangeProfile(downloadHost, result.maximumObservedRequests, result.networkBytesPerSecond, false);
+            QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
+            DownloadHostProfileStore::record(settings, host, result.maximumObservedRequests,
+                                             result.networkBytesPerSecond, false);
+            if (host != downloadHost)
+                DownloadHostProfileStore::record(settings, downloadHost, result.maximumObservedRequests,
+                                                 result.networkBytesPerSecond, false);
         }
         rangeDownloads_.remove(row);
         session->deleteLater();

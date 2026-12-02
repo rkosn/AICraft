@@ -130,9 +130,6 @@ private:
     void flushTaskProgress();
     int effectiveRequestLimit(int logicalThreadCount) const;
     int effectiveRangeThreadCount(int logicalThreadCount, qint64 fileSize) const;
-    int savedHostRangeThreadLimit(const QString &host, int calculatedLimit, bool *known = nullptr) const;
-    void saveHostRangeProfile(const QString &host, int requestLimit, double networkBytesPerSecond,
-                              bool rateLimited);
     int activeNetworkRequestCount() const;
     int taskProgressRefreshInterval(int activeRequests, int requestBudget) const;
     void updateTaskSelectionActions();
