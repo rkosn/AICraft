@@ -62,6 +62,19 @@ void ModelLinkTest::downloadTaskControllerSummarizesStartAllResults() {
              QString("没有可开始的任务；活动或已完成任务已跳过。"));
 }
 
+void ModelLinkTest::downloadTaskControllerRemapsJobsAfterTaskRemoval() {
+    QHash<int, DownloadJob> jobs;
+    jobs.insert(0, DownloadJob{"a.bin", "A:/a.bin", QUrl("https://example.com/a"), 10, 0});
+    jobs.insert(1, DownloadJob{"b.bin", "A:/b.bin", QUrl("https://example.com/b"), 20, 1});
+    jobs.insert(3, DownloadJob{"d.bin", "A:/d.bin", QUrl("https://example.com/d"), 40, 3});
+    const auto remap = DownloadTaskController::remapRemainingJobs(jobs, 4, {1, 2});
+    QCOMPARE(remap.oldToNew, QVector<int>({0, -1, -1, 1}));
+    QCOMPARE(remap.jobsByNewRow.size(), 2);
+    QCOMPARE(remap.jobsByNewRow.value(0).path, QString("a.bin"));
+    QCOMPARE(remap.jobsByNewRow.value(1).row, 1);
+    QCOMPARE(remap.jobsByNewRow.value(1).path, QString("d.bin"));
+}
+
 void ModelLinkTest::largeRangeTemporaryFilesUseSparseAllocation() {
 #ifdef Q_OS_WIN
         QTemporaryDir temporary;

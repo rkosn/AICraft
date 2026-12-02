@@ -66,6 +66,26 @@ QString DownloadTaskController::startAllSummary(int started, int duplicateSkippe
     return "没有可开始的任务；活动或已完成任务已跳过。";
 }
 
+DownloadTaskRowRemap DownloadTaskController::remapRemainingJobs(
+    const QHash<int, DownloadJob> &jobsByOldRow, int oldRowCount,
+    const QSet<int> &removedRows) {
+    DownloadTaskRowRemap result;
+    result.oldToNew.resize(qMax(0, oldRowCount));
+    result.oldToNew.fill(-1);
+    int nextRow = 0;
+    for (int oldRow = 0; oldRow < result.oldToNew.size(); ++oldRow) {
+        if (removedRows.contains(oldRow)) continue;
+        result.oldToNew[oldRow] = nextRow;
+        if (jobsByOldRow.contains(oldRow)) {
+            DownloadJob job = jobsByOldRow.value(oldRow);
+            job.row = nextRow;
+            result.jobsByNewRow.insert(nextRow, std::move(job));
+        }
+        ++nextRow;
+    }
+    return result;
+}
+
 void DownloadTaskController::setGloballyPaused(bool paused) {
     globallyPaused_ = paused;
 }

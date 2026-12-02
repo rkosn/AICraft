@@ -1581,25 +1581,13 @@ void MainWindow::removeSelectedTasks() {
         if (!removeEmptyParentDirectories(QFileInfo(destination).absolutePath(), folder_->text()))
             localFileRemovalFailed = true;
     }
-    const auto oldJobs = downloadJobs_;
-    QVector<int> oldToNew(tasks_->rowCount(), -1);
+    const auto remap = DownloadTaskController::remapRemainingJobs(
+        downloadJobs_, tasks_->rowCount(), selectedRows);
     for (int row = tasks_->rowCount() - 1; row >= 0; --row)
         if (selectedRows.contains(row)) tasks_->removeRow(row);
-    QHash<int, DownloadJob> remapped;
-    int newRow = 0;
-    for (int oldRow = 0; oldRow < oldToNew.size(); ++oldRow) {
-        if (selectedRows.contains(oldRow)) continue;
-        oldToNew[oldRow] = newRow;
-        if (oldJobs.contains(oldRow)) {
-            auto job = oldJobs.value(oldRow);
-            job.row = newRow;
-            remapped.insert(newRow, job);
-        }
-        ++newRow;
-    }
-    downloadJobs_ = remapped;
-    rangeDisabledRows_ = remapRowSet(rangeDisabledRows_, oldToNew);
-    taskController_.remapRows(oldToNew);
+    downloadJobs_ = remap.jobsByNewRow;
+    rangeDisabledRows_ = remapRowSet(rangeDisabledRows_, remap.oldToNew);
+    taskController_.remapRows(remap.oldToNew);
     status_->setText(localFileRemovalFailed
         ? QString("已停止 %1 个任务并删除 %2 条记录，但部分本地文件无法删除，请检查文件占用或权限。")
               .arg(stoppedTasks).arg(selectedRows.size())
