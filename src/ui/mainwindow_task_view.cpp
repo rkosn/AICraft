@@ -68,8 +68,7 @@ bool MainWindow::sortTasksByColumn(int column, Qt::SortOrder order) {
     for (int row = 0; row < tasks_->rowCount(); ++row)
         if (isActiveDownloadState(tasks_->item(row, 3)->text())) return false;
 
-    pendingTaskProgress_.clear();
-    if (taskUiRefreshTimer_) taskUiRefreshTimer_->stop();
+    if (progressPresenter_) progressPresenter_->clearPending();
 
     QHash<QTableWidgetItem*, int> oldRows;
     for (int row = 0; row < tasks_->rowCount(); ++row)

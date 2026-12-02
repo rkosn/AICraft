@@ -2625,6 +2625,9 @@ void ModelLinkTest::concurrentTaskProgressRefreshesAreBatched() {
         }
         window.queueTaskProgress(0, 512, 1024, 512.0, 256.0);
         window.queueTaskProgress(1, 256, 1024, 256.0);
+        window.queueTaskProgress(0, 256, 1024, 256.0);
+        window.queueTaskProgress(0, 512, 1024, 512.0);
+        QCOMPARE(window.progressPresenter_->pendingCount(), 2);
         QCOMPARE(table->item(0, 5)->text(), QString("旧传输量"));
         QCOMPARE(table->item(1, 5)->text(), QString("旧传输量"));
         QTRY_COMPARE_WITH_TIMEOUT(table->item(0, 2)->text(), QString("50%"), 1000);
@@ -2652,9 +2655,9 @@ void ModelLinkTest::downloadRequestAndRefreshBudgetsAdaptToSystemLoad() {
         QCOMPARE(window.effectiveRangeThreadCount(8, qint64(2) * 1024 * 1024 * 1024), 3);
         QCOMPARE(window.effectiveRangeThreadCount(4, qint64(2) * 1024 * 1024 * 1024), 1);
         QCOMPARE(window.effectiveRangeThreadCount(2, qint64(2) * 1024 * 1024 * 1024), 1);
-        QCOMPARE(window.taskProgressRefreshInterval(0, 6), 250);
-        QCOMPARE(window.taskProgressRefreshInterval(3, 6), 625);
-        QCOMPARE(window.taskProgressRefreshInterval(6, 6), 1000);
+        QCOMPARE(DownloadProgressPresenter::refreshInterval(0, 6), 250);
+        QCOMPARE(DownloadProgressPresenter::refreshInterval(3, 6), 625);
+        QCOMPARE(DownloadProgressPresenter::refreshInterval(6, 6), 1000);
     }
 void ModelLinkTest::hostConcurrencyProfilePersistsRateLimitsAndRecoversGradually() {
         QTemporaryDir temporary;

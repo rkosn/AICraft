@@ -18,6 +18,7 @@
 #include "repository_resolver.h"
 #include "repository_file_page.h"
 #include "app_navigation_sidebar.h"
+#include "download_progress_presenter.h"
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QSpinBox; class QStackedWidget; class QPushButton; class QComboBox;
@@ -39,7 +40,7 @@ public:
         shuttingDown_ = true;
         if (historySaveTimer_) historySaveTimer_->stop();
         if (columnWidthSaveTimer_) columnWidthSaveTimer_->stop();
-        if (taskUiRefreshTimer_) taskUiRefreshTimer_->stop();
+        if (progressPresenter_) progressPresenter_->stop();
 
         // Prevent queued network/downloader callbacks from touching the UI while it is being destroyed.
         if (network_) disconnect(network_, nullptr, this, nullptr);
@@ -109,12 +110,6 @@ private slots:
     QStringList gitArguments(const QStringList &arguments) const;
 private:
     friend class ModelLinkTest;
-    struct TaskProgressUpdate {
-        qint64 received = 0;
-        qint64 total = -1;
-        double networkBytesPerSecond = 0.0;
-        double diskBytesPerSecond = 0.0;
-    };
     void showRepositoryFiles(const QByteArray &data);
     QWidget *buildSettingsPage();
     void applyTheme();
@@ -127,11 +122,9 @@ private:
     void updateTaskFilter();
     void queueTaskProgress(int row, qint64 received, qint64 total,
                            double networkBytesPerSecond, double diskBytesPerSecond = 0.0);
-    void flushTaskProgress();
     int effectiveRequestLimit(int logicalThreadCount) const;
     int effectiveRangeThreadCount(int logicalThreadCount, qint64 fileSize) const;
     int activeNetworkRequestCount() const;
-    int taskProgressRefreshInterval(int activeRequests, int requestBudget) const;
     void updateTaskSelectionActions();
     void restoreTaskHistory();
     void persistTaskHistory() const;
@@ -168,8 +161,7 @@ private:
     QSpinBox *chunkThreads_;
     QTimer *historySaveTimer_ = nullptr;
     QTimer *columnWidthSaveTimer_ = nullptr;
-    QTimer *taskUiRefreshTimer_ = nullptr;
-    QHash<int, TaskProgressUpdate> pendingTaskProgress_;
+    DownloadProgressPresenter *progressPresenter_ = nullptr;
     QSet<QString> openInstallDialogAfterDependencies_;
     int comfyPluginSortColumn_ = 0;
     Qt::SortOrder comfyPluginSortOrder_ = Qt::AscendingOrder;
