@@ -2333,6 +2333,67 @@ void ModelLinkTest::downloadCompletionProcessorCleansInvalidRangeFiles() {
         QVERIFY(!QFileInfo::exists(partialPath));
         QVERIFY(!QFileInfo::exists(partialPath + ".chunks.json"));
     }
+void ModelLinkTest::downloadStartPlannerChoosesSafeTransferMode() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString path = temporary.filePath("large.bin.part");
+        DownloadJob large{"large.bin", temporary.filePath("large.bin"),
+                          QUrl("https://download.example/large.bin"), 4 * 1024 * 1024, 0};
+
+        auto plan = DownloadStartPlanner::plan(large, path, -1, 4, 6, 2, false);
+        QCOMPARE(plan.mode, DownloadStartMode::Ranged);
+        QCOMPARE(plan.rangeThreads, 2);
+
+        QFile partial(path);
+        QVERIFY(partial.open(QIODevice::WriteOnly));
+        partial.write("partial");
+        partial.close();
+        plan = DownloadStartPlanner::plan(large, path, -1, 4, 6, 2, false);
+        QCOMPARE(plan.mode, DownloadStartMode::SingleConnection);
+
+        QFile::remove(path);
+        plan = DownloadStartPlanner::plan(large, path, -1, 4, 6, 2, true);
+        QCOMPARE(plan.mode, DownloadStartMode::SingleConnection);
+    }
+void ModelLinkTest::downloadStartPlannerCountsResumedBytesBeforeDiskCheck() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        DownloadJob job{"resumed.bin", temporary.filePath("resumed.bin"),
+                        QUrl("https://download.example/resumed.bin"), 100, 0};
+        const QString partialPath = job.destination + ".part";
+        QFile partial(partialPath);
+        QVERIFY(partial.open(QIODevice::WriteOnly));
+        QCOMPARE(partial.write(QByteArray(60, 'x')), qint64(60));
+        partial.close();
+        QFile etag(partialPath + ".etag");
+        QVERIFY(etag.open(QIODevice::WriteOnly));
+        etag.write("\"stable\"");
+        etag.close();
+
+        auto plan = DownloadStartPlanner::plan(job, partialPath, 40, 4, 6, 2, false);
+        QCOMPARE(plan.mode, DownloadStartMode::SingleConnection);
+        QCOMPARE(plan.resumedBytes, qint64(60));
+        QCOMPARE(plan.remainingBytes, qint64(-1));
+
+        plan = DownloadStartPlanner::plan(job, partialPath, 39, 4, 6, 2, false);
+        QCOMPARE(plan.mode, DownloadStartMode::InsufficientDiskSpace);
+        QCOMPARE(plan.remainingBytes, qint64(40));
+
+        QJsonObject state;
+        state.insert("threads", 2);
+        state.insert("size", 100);
+        state.insert("progress", QJsonArray{20, 30});
+        QFile chunkState(partialPath + ".chunks.json");
+        QVERIFY(chunkState.open(QIODevice::WriteOnly));
+        chunkState.write(QJsonDocument(state).toJson(QJsonDocument::Compact));
+        chunkState.close();
+        plan = DownloadStartPlanner::plan(job, partialPath, 50, 4, 6, 2, false);
+        QCOMPARE(plan.mode, DownloadStartMode::SingleConnection);
+        QCOMPARE(plan.resumedBytes, qint64(50));
+        plan = DownloadStartPlanner::plan(job, partialPath, 49, 4, 6, 2, false);
+        QCOMPARE(plan.mode, DownloadStartMode::InsufficientDiskSpace);
+        QCOMPARE(plan.remainingBytes, qint64(50));
+    }
 void ModelLinkTest::downloadFileFinalizerPlacesVerifiedAndUnverifiedFiles() {
         QTemporaryDir temporary;
         QVERIFY(temporary.isValid());
@@ -2726,9 +2787,6 @@ void ModelLinkTest::downloadRequestAndRefreshBudgetsAdaptToSystemLoad() {
         QCOMPARE(window.effectiveRequestLimit(4), 2);
         QCOMPARE(window.effectiveRequestLimit(2), 1);
         QCOMPARE(window.effectiveRequestLimit(0), 2);
-        QCOMPARE(window.effectiveRangeThreadCount(8, qint64(2) * 1024 * 1024 * 1024), 3);
-        QCOMPARE(window.effectiveRangeThreadCount(4, qint64(2) * 1024 * 1024 * 1024), 1);
-        QCOMPARE(window.effectiveRangeThreadCount(2, qint64(2) * 1024 * 1024 * 1024), 1);
         QCOMPARE(DownloadProgressPresenter::refreshInterval(0, 6), 250);
         QCOMPARE(DownloadProgressPresenter::refreshInterval(3, 6), 625);
         QCOMPARE(DownloadProgressPresenter::refreshInterval(6, 6), 1000);

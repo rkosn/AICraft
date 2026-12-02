@@ -30,6 +30,7 @@
 #include "../src/repository/download_link_refresher.h"
 #include "../src/download/download_transfer_session.h"
 #include "../src/download/download_completion_processor.h"
+#include "../src/download/download_start_planner.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
@@ -223,6 +224,8 @@ private slots:
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();
     void downloadCompletionProcessorCleansInvalidRangeFiles();
+    void downloadStartPlannerChoosesSafeTransferMode();
+    void downloadStartPlannerCountsResumedBytesBeforeDiskCheck();
     void downloadFileFinalizerPlacesVerifiedAndUnverifiedFiles();
     void downloadFileFinalizerCleansRejectedFilesAndMetadata();
     void downloadTransferSessionResumesFromSavedEtag();

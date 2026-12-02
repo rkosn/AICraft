@@ -120,12 +120,11 @@ private:
     void queueTaskProgress(int row, qint64 received, qint64 total,
                            double networkBytesPerSecond, double diskBytesPerSecond = 0.0);
     int effectiveRequestLimit(int logicalThreadCount) const;
-    int effectiveRangeThreadCount(int logicalThreadCount, qint64 fileSize) const;
     int activeNetworkRequestCount() const;
     void updateTaskSelectionActions();
     void restoreTaskHistory();
     void persistTaskHistory() const;
-    void startRangeDownload(const DownloadJob &job);
+    void startRangeDownload(const DownloadJob &job, int rangeThreads);
     void handleSingleTransferCompleted(DownloadTransferSession *session,
                                        const DownloadTransferResult &result);
     void verifyAndPlaceFile(const DownloadJob &job, const QString &temp,

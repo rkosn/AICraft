@@ -10,6 +10,7 @@
 #include "download_task_controller.h"
 #include "download_host_profile.h"
 #include "download_completion_processor.h"
+#include "download_start_planner.h"
 #include "download_response.h"
 #include "download_file_writer.h"
 #include "download_task_widgets.h"
@@ -54,9 +55,6 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSharedPointer>
-#include <QJsonDocument>
-#include <QJsonArray>
-#include <QJsonObject>
 #include <QCheckBox>
 #include <QUrl>
 #include <QUrlQuery>
@@ -362,13 +360,6 @@ void MainWindow::queueTaskProgress(int row, qint64 received, qint64 total,
 
 int MainWindow::effectiveRequestLimit(int logicalThreadCount) const {
     return DownloadResourcePolicy::httpRequestLimit(logicalThreadCount);
-}
-
-int MainWindow::effectiveRangeThreadCount(int logicalThreadCount, qint64 fileSize) const {
-    const int requestBudget = effectiveRequestLimit(logicalThreadCount);
-    const int maximumFiles = qMin(concurrency_->value(), requestBudget);
-    return DownloadResourcePolicy::rangeThreadCount(fileSize, chunkThreads_->value(),
-                                                    requestBudget, maximumFiles);
 }
 
 int MainWindow::activeNetworkRequestCount() const {
@@ -828,47 +819,27 @@ void MainWindow::startQueuedDownloads() {
             persistTaskHistory();
             continue;
         }
+        qint64 availableDiskBytes = -1;
         if (job.size > 0) {
-            qint64 downloadedBytes = 0;
-            QFile chunkStateFile(temp + ".chunks.json");
-            if (chunkStateFile.open(QIODevice::ReadOnly)) {
-                QJsonParseError parseError;
-                const QJsonDocument document = QJsonDocument::fromJson(chunkStateFile.readAll(), &parseError);
-                const QJsonObject state = document.object();
-                const int savedThreads = state.value("threads").toInt();
-                const QJsonArray progress = state.value("progress").toArray();
-                const qint64 segmentSize = DownloadResourcePolicy::rangeSegmentSize(job.size, savedThreads);
-                bool validState = parseError.error == QJsonParseError::NoError &&
-                    state.value("size").toVariant().toLongLong() == job.size &&
-                    progress.size() == DownloadResourcePolicy::rangeSegmentCount(job.size, savedThreads);
-                for (int i = 0; validState && i < progress.size(); ++i) {
-                    const qint64 segmentStart = qint64(i) * segmentSize;
-                    const qint64 segmentLength = qMin(segmentSize, job.size - segmentStart);
-                    const qint64 received = progress[i].toVariant().toLongLong();
-                    if (!progress[i].isDouble() || received < 0 || received > segmentLength) validState = false;
-                    else downloadedBytes += received;
-                }
-                if (!validState) downloadedBytes = 0;
-            } else if (!QFileInfo::exists(temp + ".chunks.json") && QFileInfo::exists(temp + ".etag")) {
-                downloadedBytes = qMax<qint64>(0, QFileInfo(temp).size());
-            }
             QStorageInfo destinationStorage(QFileInfo(job.destination).absolutePath());
             destinationStorage.refresh();
-            if (destinationStorage.isValid() && destinationStorage.isReady() &&
-                !DownloadResourcePolicy::hasEnoughDiskSpace(destinationStorage.bytesAvailable(), job.size, downloadedBytes)) {
-                tasks_->item(job.row, 3)->setText(QString("失败：磁盘空间不足，还需 %1 可用空间")
-                    .arg(formatFileSize(DownloadResourcePolicy::remainingDownloadBytes(job.size, downloadedBytes))));
-                taskController_.releaseActiveSlot(job.row);
-                persistTaskHistory();
-                continue;
-            }
+            if (destinationStorage.isValid() && destinationStorage.isReady())
+                availableDiskBytes = destinationStorage.bytesAvailable();
         }
-        const qint64 threshold = DownloadResourcePolicy::rangeThresholdBytes();
-        const int rangeThreads = effectiveRangeThreadCount(QThread::idealThreadCount(), job.size);
-        const bool hasChunkState = QFileInfo::exists(temp + ".chunks.json");
-        if (job.size >= threshold && rangeThreads > 1 && !rangeDisabledRows_.contains(job.row) &&
-            (!QFileInfo::exists(temp) || hasChunkState)) {
-            startRangeDownload(job);
+        const int requestBudget = effectiveRequestLimit(QThread::idealThreadCount());
+        const int maximumFiles = qMin(concurrency_->value(), requestBudget);
+        const DownloadStartPlan startPlan = DownloadStartPlanner::plan(
+            job, temp, availableDiskBytes, chunkThreads_->value(), requestBudget, maximumFiles,
+            rangeDisabledRows_.contains(job.row));
+        if (startPlan.mode == DownloadStartMode::InsufficientDiskSpace) {
+            tasks_->item(job.row, 3)->setText(QString("失败：磁盘空间不足，还需 %1 可用空间")
+                .arg(formatFileSize(startPlan.remainingBytes)));
+            taskController_.releaseActiveSlot(job.row);
+            persistTaskHistory();
+            continue;
+        }
+        if (startPlan.mode == DownloadStartMode::Ranged) {
+            startRangeDownload(job, startPlan.rangeThreads);
             continue;
         }
         QFile::remove(temp + ".chunks.json");
@@ -946,7 +917,7 @@ bool MainWindow::writeReplyData(QNetworkReply *reply) {
     return false;
 }
 
-void MainWindow::startRangeDownload(const DownloadJob &job) {
+void MainWindow::startRangeDownload(const DownloadJob &job, int rangeThreads) {
     QHash<QByteArray, QByteArray> headers;
     if (job.source == "Civitai") {
         headers.insert("User-Agent", "AICraft/0.1");
@@ -957,7 +928,6 @@ void MainWindow::startRangeDownload(const DownloadJob &job) {
         token_->text(), civitaiKey_->text());
     if (!authorization.isEmpty()) headers.insert("Authorization", authorization);
     else if (job.source == "ModelScope") applyModelScopeToken();
-    const int rangeThreads = effectiveRangeThreadCount(QThread::idealThreadCount(), job.size);
     const QString downloadHost = job.url.host().toLower();
     QSettings hostSettings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
     const DownloadHostProfile hostProfile = DownloadHostProfileStore::load(
