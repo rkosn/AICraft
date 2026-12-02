@@ -3054,15 +3054,11 @@ void ModelLinkTest::activeDownloadTaskCanBeStoppedAndDeleted() {
         tasks->setItem(row, 8, new QTableWidgetItem("—"));
         DownloadJob job{"active.bin", destination, url, 16, row, false, "直接链接"};
         window.downloadJobs_.insert(row, job);
-        auto *reply = window.network_->get(QNetworkRequest(url));
-        auto *partial = new QFile(destination + ".part", &window);
-        QVERIFY(partial->open(QIODevice::ReadWrite));
-        QCOMPARE(partial->write("abcd"), qint64(4));
-        partial->flush();
-        window.activeFiles_.insert(reply, partial);
         window.taskController_.enqueue(job);
         DownloadJob scheduled;
         QVERIFY(window.taskController_.takeNextForStart(1, scheduled));
+        QVERIFY(window.singleTransferCoordinator_->start(
+            job, destination + ".part", destination + ".part.etag", {}));
         QTRY_VERIFY_WITH_TIMEOUT(acceptedConnections > 0, 3000);
         tasks->selectRow(row);
         QVERIFY(remove->isEnabled());
@@ -3076,7 +3072,7 @@ void ModelLinkTest::activeDownloadTaskCanBeStoppedAndDeleted() {
         remove->click();
         QVERIFY(promptExplainsStop);
         QCOMPARE(tasks->rowCount(), row);
-        QVERIFY(window.activeFiles_.isEmpty());
+        QCOMPARE(window.singleTransferCoordinator_->activeCount(), 0);
         QCOMPARE(window.taskController_.activeCount(), 0);
         QVERIFY(!QFileInfo::exists(destination + ".part"));
     }

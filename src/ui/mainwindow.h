@@ -132,7 +132,6 @@ private:
     void completeFilePlacement(const DownloadJob &job, const QString &temp,
                                const QStringList &metadataFiles, const QString &actualHash,
                                bool hashWasRequested);
-    bool writeReplyData(QNetworkReply *reply);
     QLineEdit *input_, *folder_, *search_, *token_, *modelScopeToken_, *civitaiKey_;
     QLineEdit *comfyRoot_ = nullptr, *comfyPython_ = nullptr, *pluginSearch_ = nullptr;
     QLineEdit *gitProxyUrl_ = nullptr;
@@ -171,11 +170,7 @@ private:
     QSet<int> rangeDisabledRows_;
     QSet<int> selectedRemoteFileIndexes_;
     QSet<int> canceledVerificationRows_;
-    QHash<QNetworkReply*, QFile*> activeFiles_;
     bool shuttingDown_ = false;
-    QSet<QNetworkReply*> canceledDownloadReplies_;
-    QSet<QNetworkReply*> invalidRangeReplies_;
-    QSet<QNetworkReply*> writeFailedReplies_;
     bool darkTheme_ = false;
     int lastSortedTaskColumn_ = -1;
     Qt::SortOrder lastTaskSortOrder_ = Qt::DescendingOrder;
