@@ -14,6 +14,7 @@
 #include "download_file_writer.h"
 #include "download_task_widgets.h"
 #include "model_link.h"
+#include "download_link_refresher.h"
 #include "modelscope_tree.h"
 #include "civitai.h"
 #include "network_error.h"
@@ -607,7 +608,7 @@ void MainWindow::continueTask(int row) {
     const QString state = tasks_->item(row, 3)->text();
     DownloadJob job = downloadJobs_.value(row);
     if (state != "已暂停" && state != "已取消" && !state.startsWith("失败") && !state.startsWith("上次运行中断")) return;
-    job.url = refreshedTaskDownloadUrl(job);
+    job.url = DownloadLinkRefresher::refresh(job);
     downloadJobs_.insert(row, job);
     taskController_.clearRetryCount(row);
     for (int otherRow = 0; otherRow < tasks_->rowCount(); ++otherRow) {
@@ -647,34 +648,6 @@ void MainWindow::continueTask(int row) {
     }
     persistTaskHistory();
     startQueuedDownloads();
-}
-QUrl MainWindow::refreshedTaskDownloadUrl(const DownloadJob &job) const {
-    if (job.source == "Hugging Face" && !job.repository.isEmpty() &&
-        !job.revision.isEmpty() && isSafeRelativePath(job.path)) {
-        QUrl endpoint = job.url;
-        endpoint.setPath(QString());
-        endpoint.setQuery(QString());
-        endpoint.setFragment(QString());
-        const QString root = endpoint.toString(QUrl::RemovePath | QUrl::RemoveQuery |
-                                               QUrl::RemoveFragment);
-        if (!root.isEmpty()) {
-            QUrl refreshed = huggingFaceResolveUrl(root, job.repository, job.revision, job.path);
-            QUrlQuery query;
-            query.addQueryItem("download", "true");
-            refreshed.setQuery(query);
-            return refreshed;
-        }
-    }
-    if (job.source == "ModelScope" && !job.repository.isEmpty() &&
-        !job.revision.isEmpty() && isSafeRelativePath(job.path))
-        return modelScopeResolveUrl(job.repository, job.revision, job.path);
-    if (job.source == "Civitai" && isCivitaiHost(job.url.host())) {
-        const QStringList identity = job.repository.split('/');
-        if (identity.size() == 2 && !identity[1].isEmpty())
-            return QUrl(QString("https://%1/api/download/models/%2")
-                            .arg(job.url.host(), QString::fromLatin1(QUrl::toPercentEncoding(identity[1]))));
-    }
-    return job.url;
 }
 void MainWindow::openTaskLocation(int row) {
     if (row < 0 || row >= tasks_->rowCount()) return;

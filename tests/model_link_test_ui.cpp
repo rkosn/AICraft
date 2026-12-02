@@ -918,14 +918,13 @@ void ModelLinkTest::missingDestinationDirectoryIsCreatedBeforeDownload() {
         QVERIFY(!QFileInfo::exists(destination));
     }
 void ModelLinkTest::retryRebuildsProviderDownloadLinksFromSavedTaskIdentity() {
-        MainWindow window;
         DownloadJob huggingFace;
         huggingFace.source = "Hugging Face";
         huggingFace.repository = "org/model";
         huggingFace.revision = "main";
         huggingFace.path = "weights/model file.safetensors";
         huggingFace.url = QUrl("https://hf-mirror.com/old/signed/path?token=stale");
-        const QUrl refreshedHuggingFace = window.refreshedTaskDownloadUrl(huggingFace);
+        const QUrl refreshedHuggingFace = DownloadLinkRefresher::refresh(huggingFace);
         QCOMPARE(refreshedHuggingFace.host(), QString("hf-mirror.com"));
         QCOMPARE(refreshedHuggingFace.path(), QString("/org/model/resolve/main/weights/model file.safetensors"));
         QCOMPARE(QUrlQuery(refreshedHuggingFace).queryItemValue("download"), QString("true"));
@@ -936,20 +935,20 @@ void ModelLinkTest::retryRebuildsProviderDownloadLinksFromSavedTaskIdentity() {
         modelScope.revision = "master";
         modelScope.path = "weights/model.safetensors";
         modelScope.url = QUrl("https://old.example/expired");
-        QCOMPARE(window.refreshedTaskDownloadUrl(modelScope),
+        QCOMPARE(DownloadLinkRefresher::refresh(modelScope),
                  modelScopeResolveUrl("org/model", "master", "weights/model.safetensors"));
 
         DownloadJob civitai;
         civitai.source = "Civitai";
         civitai.repository = "1224788/2864868";
         civitai.url = QUrl("https://civitai.com/api/download/models/1?token=stale");
-        QCOMPARE(window.refreshedTaskDownloadUrl(civitai),
+        QCOMPARE(DownloadLinkRefresher::refresh(civitai),
                  QUrl("https://civitai.com/api/download/models/2864868"));
 
         DownloadJob direct;
         direct.source = "直接链接";
         direct.url = QUrl("https://example.com/file.bin?key=preserve");
-        QCOMPARE(window.refreshedTaskDownloadUrl(direct), direct.url);
+        QCOMPARE(DownloadLinkRefresher::refresh(direct), direct.url);
     }
 void ModelLinkTest::closingWindowSavesInterruptedStateAndKeepsPartialFile() {
         QTcpServer server;

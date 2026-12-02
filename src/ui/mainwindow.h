@@ -116,7 +116,6 @@ private:
                                  bool failedToStart, const QString &failureSummary);
     void saveTaskTableColumnWidths() const;
     bool sortTasksByColumn(int column, Qt::SortOrder order);
-    QUrl refreshedTaskDownloadUrl(const DownloadJob &job) const;
     void updateTaskFilter();
     void queueTaskProgress(int row, qint64 received, qint64 total,
                            double networkBytesPerSecond, double diskBytesPerSecond = 0.0);

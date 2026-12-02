@@ -27,6 +27,7 @@
 #include "../src/download/download_response.h"
 #include "../src/download/download_file_writer.h"
 #include "../src/repository/repository_resolver.h"
+#include "../src/repository/download_link_refresher.h"
 #include "../src/download/download_transfer_session.h"
 #include "../src/download/download_completion_processor.h"
 #include <QLabel>
