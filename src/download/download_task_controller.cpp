@@ -57,6 +57,15 @@ QVector<int> DownloadTaskController::restartableRows(const QStringList &states) 
     return actionableSelection(states, DownloadTaskAction::Continue);
 }
 
+QString DownloadTaskController::startAllSummary(int started, int duplicateSkipped) {
+    if (started && duplicateSkipped)
+        return QString("已开始 %1 个任务；重复目标已跳过 %2 项。").arg(started).arg(duplicateSkipped);
+    if (started) return QString("已开始 %1 个任务。").arg(started);
+    if (duplicateSkipped)
+        return QString("重复目标已跳过 %1 项；活动或已完成任务已跳过。").arg(duplicateSkipped);
+    return "没有可开始的任务；活动或已完成任务已跳过。";
+}
+
 void DownloadTaskController::setGloballyPaused(bool paused) {
     globallyPaused_ = paused;
 }

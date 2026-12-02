@@ -1626,14 +1626,7 @@ void MainWindow::startAllDownloads() {
         if (after != before && (after == "排队中" || after == "下载中")) ++started;
         else if (status_->text().contains("相同目标文件已有活动任务")) ++duplicateSkipped;
     }
-    if (started && duplicateSkipped)
-        status_->setText(QString("已开始 %1 个任务；重复目标已跳过 %2 项。").arg(started).arg(duplicateSkipped));
-    else if (started)
-        status_->setText(QString("已开始 %1 个任务。").arg(started));
-    else if (duplicateSkipped)
-        status_->setText(QString("重复目标已跳过 %1 项；活动或已完成任务已跳过。").arg(duplicateSkipped));
-    else
-        status_->setText("没有可开始的任务；活动或已完成任务已跳过。");
+    status_->setText(DownloadTaskController::startAllSummary(started, duplicateSkipped));
     persistTaskHistory();
     startQueuedDownloads();
 }

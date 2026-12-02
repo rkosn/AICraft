@@ -30,6 +30,7 @@ public:
                                                const QStringList &states);
     static QString removalConfirmationText(int count);
     static QVector<int> restartableRows(const QStringList &states);
+    static QString startAllSummary(int started, int duplicateSkipped);
     bool isGloballyPaused() const { return globallyPaused_; }
     void setGloballyPaused(bool paused);
     void toggleGlobalPause();

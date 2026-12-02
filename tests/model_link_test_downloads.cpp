@@ -52,6 +52,16 @@ void ModelLinkTest::downloadTaskControllerFindsRestartableTaskRows() {
     QVERIFY(DownloadTaskController::restartableRows({}).isEmpty());
 }
 
+void ModelLinkTest::downloadTaskControllerSummarizesStartAllResults() {
+    QCOMPARE(DownloadTaskController::startAllSummary(3, 2),
+             QString("已开始 3 个任务；重复目标已跳过 2 项。"));
+    QCOMPARE(DownloadTaskController::startAllSummary(1, 0), QString("已开始 1 个任务。"));
+    QCOMPARE(DownloadTaskController::startAllSummary(0, 2),
+             QString("重复目标已跳过 2 项；活动或已完成任务已跳过。"));
+    QCOMPARE(DownloadTaskController::startAllSummary(0, 0),
+             QString("没有可开始的任务；活动或已完成任务已跳过。"));
+}
+
 void ModelLinkTest::largeRangeTemporaryFilesUseSparseAllocation() {
 #ifdef Q_OS_WIN
         QTemporaryDir temporary;
