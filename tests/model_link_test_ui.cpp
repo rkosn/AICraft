@@ -1,4 +1,5 @@
 #include "model_link_test_support.h"
+#include "../src/ui/app_navigation_sidebar.h"
 
 void ModelLinkTest::downloadTaskPageEmitsActionRequests() {
     DownloadTaskPage page;
@@ -21,6 +22,34 @@ void ModelLinkTest::downloadTaskPageEmitsActionRequests() {
     for (const QSignalSpy *spy : {&pauseSelected, &resumeSelected, &removeSelected, &startAll,
                                    &deleteAll, &clearFinished, &pauseAll, &cancelAll})
         QCOMPARE(spy->size(), 1);
+}
+
+void ModelLinkTest::appNavigationSidebarEmitsRequestsAndTracksTheCurrentPage() {
+    AppNavigationSidebar sidebar;
+    QSignalSpy requested(&sidebar, &AppNavigationSidebar::navigationRequested);
+    const auto buttons = sidebar.findChildren<QPushButton *>();
+    QCOMPARE(buttons.size(), 4);
+    QCOMPARE(sidebar.pageTitle(0), QString("模型解析"));
+    QCOMPARE(sidebar.pageDescription(3), QString("配置凭据、来源和默认保存目录。"));
+
+    QPushButton *pluginsButton = nullptr;
+    QPushButton *settingsButton = nullptr;
+    for (auto *button : buttons) {
+        if (button->text() == "ComfyUI 插件") pluginsButton = button;
+        if (button->text() == "设置") settingsButton = button;
+    }
+    QVERIFY(pluginsButton);
+    QVERIFY(settingsButton);
+    pluginsButton->click();
+    QCOMPARE(requested.size(), 1);
+    QCOMPARE(requested.takeFirst().at(0).toInt(), 2);
+
+    sidebar.setCurrentPage(2);
+    QVERIFY(pluginsButton->isChecked());
+    QVERIFY(!settingsButton->isChecked());
+    sidebar.setCurrentPage(3);
+    QVERIFY(settingsButton->isChecked());
+    QVERIFY(!pluginsButton->isChecked());
 }
 
 void ModelLinkTest::largeRangeTaskDoesNotPreallocateFileOnUiThread() {

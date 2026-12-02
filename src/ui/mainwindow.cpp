@@ -65,7 +65,6 @@
 #include <QProgressBar>
 #include <QPlainTextEdit>
 #include <QScrollArea>
-#include <QButtonGroup>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QFrame>
@@ -181,8 +180,7 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  Q_UNUSED(systemProxyEnabled);
  setWindowTitle("AICraft · AI 工具箱"); resize(1160,760); setMinimumSize(900,600);
  auto *root=new QWidget(this); auto *shell=new QHBoxLayout(root); shell->setContentsMargins(0,0,0,0); shell->setSpacing(0);
- auto *side=new QWidget(root); side->setObjectName("sidebar"); side->setFixedWidth(200); auto *sl=new QVBoxLayout(side); sl->setContentsMargins(18,24,18,18); sl->setSpacing(8);
- auto *brand=new QLabel("AICraft"); brand->setObjectName("brand"); sl->addWidget(brand); auto *sub=new QLabel("AI 模型下载器"); sub->setObjectName("muted"); sl->addWidget(sub); sl->addSpacing(24);
+ navigationSidebar_ = new AppNavigationSidebar(root);
  auto *main=new QWidget(root); auto *ml=new QVBoxLayout(main); ml->setContentsMargins(28,24,28,24); ml->setSpacing(16); auto *heading=new QLabel("模型解析"); heading->setObjectName("heading"); ml->addWidget(heading); status_=new QLabel("输入仓库名、平台链接或直接文件 URL。"); status_->setObjectName("status"); status_->setWordWrap(true); ml->addWidget(status_);
  pages_=new QStackedWidget(main); ml->addWidget(pages_,1);
  auto *parsePage=new QWidget; parsePage->setObjectName("modelAnalysisPage"); auto *pl=new QVBoxLayout(parsePage); pl->setContentsMargins(0,0,0,0); pl->setSpacing(12); auto *inputRow=new QHBoxLayout; repositoryPlatform_=new QComboBox;repositoryPlatform_->setObjectName("repositoryPlatform");repositoryPlatform_->addItem("自动识别","auto");repositoryPlatform_->addItem("Hugging Face","Hugging Face");repositoryPlatform_->addItem("魔塔 ModelScope","ModelScope");repositoryPlatform_->setCurrentIndex(0);inputRow->addWidget(repositoryPlatform_);input_=new QLineEdit; input_->setPlaceholderText("粘贴 Hugging Face、ModelScope、Civitai 或文件直链"); input_->setMinimumHeight(42); auto *parse=new QPushButton("解析链接"); parse->setObjectName("primary"); inputRow->addWidget(input_,1); inputRow->addWidget(parse); pl->addLayout(inputRow);
@@ -497,7 +495,40 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  settingsScroll->setFrameShape(QFrame::NoFrame);
  settingsScroll->setWidget(settingsPage);
  pages_->addWidget(settingsScroll);
- const QStringList names{"模型解析","下载任务","ComfyUI 插件","设置"}; const QStringList descriptions{"粘贴链接，检查文件清单并确认下载。","查看下载进度与任务状态。","搜索、安装和管理 ComfyUI 自定义节点。","配置凭据、来源和默认保存目录。"}; auto *group=new QButtonGroup(this); group->setExclusive(true); for(int i=0;i<names.size();++i){auto *nav=new QPushButton(names[i],side);nav->setObjectName("nav");nav->setCheckable(true);group->addButton(nav,i);navButtons_.append(nav);sl->addWidget(nav);connect(nav,&QPushButton::clicked,this,[this,i,heading,nav,names,descriptions]{if(i==2&&!QFileInfo(QDir(comfyRoot_->text().trimmed()).filePath("main.py")).exists()&&!QFileInfo(QDir(comfyRoot_->text().trimmed()).filePath("ComfyUI/main.py")).exists()){QMessageBox::warning(this,"需要设置 ComfyUI 目录","尚未设置 ComfyUI 根目录。请在接下来的设置页面选择包含 main.py 的 ComfyUI 文件夹。",QMessageBox::Ok);pages_->setCurrentIndex(3);status_->setText("请在设置页配置 ComfyUI 目录后再使用插件管理。");return;}pages_->setCurrentIndex(i);heading->setText(names[i]);nav->setChecked(true);status_->setText(descriptions[i]);});if(i==0)nav->setChecked(true);} connect(pages_,&QStackedWidget::currentChanged,this,[this,heading,names](int index){if(index>=0&&index<names.size()){heading->setText(names[index]);if(index<navButtons_.size())navButtons_[index]->setChecked(true);}}); sl->addStretch(); auto *foot=new QLabel("Windows · Qt 6"); foot->setObjectName("muted"); sl->addWidget(foot); shell->addWidget(side); shell->addWidget(main,1); setCentralWidget(root);for(auto *button:findChildren<QPushButton*>())button->setFocusPolicy(Qt::TabFocus);for(auto *table:{files_,tasks_,pluginResults_,installedPlugins_}){table->setFocusPolicy(Qt::TabFocus);table->horizontalHeader()->setFocusPolicy(Qt::TabFocus);table->verticalHeader()->setFocusPolicy(Qt::TabFocus);}historySaveTimer_=new QTimer(this);historySaveTimer_->setSingleShot(true);historySaveTimer_->setInterval(5000);connect(historySaveTimer_,&QTimer::timeout,this,[this]{persistTaskHistory();});
+ connect(navigationSidebar_, &AppNavigationSidebar::navigationRequested, this,
+         [this, heading](int index) {
+     if (index == 2 && !QFileInfo(QDir(comfyRoot_->text().trimmed()).filePath("main.py")).exists()
+         && !QFileInfo(QDir(comfyRoot_->text().trimmed()).filePath("ComfyUI/main.py")).exists()) {
+         QMessageBox::warning(this, "需要设置 ComfyUI 目录",
+             "尚未设置 ComfyUI 根目录。请在接下来的设置页面选择包含 main.py 的 ComfyUI 文件夹。",
+             QMessageBox::Ok);
+         pages_->setCurrentIndex(3);
+         status_->setText("请在设置页配置 ComfyUI 目录后再使用插件管理。");
+         return;
+     }
+     pages_->setCurrentIndex(index);
+     heading->setText(navigationSidebar_->pageTitle(index));
+     navigationSidebar_->setCurrentPage(index);
+     status_->setText(navigationSidebar_->pageDescription(index));
+ });
+ connect(pages_, &QStackedWidget::currentChanged, this, [this, heading](int index) {
+     if (index < 0 || index >= 4) return;
+     heading->setText(navigationSidebar_->pageTitle(index));
+     navigationSidebar_->setCurrentPage(index);
+ });
+ shell->addWidget(navigationSidebar_);
+ shell->addWidget(main, 1);
+ setCentralWidget(root);
+ for (auto *button : findChildren<QPushButton *>()) button->setFocusPolicy(Qt::TabFocus);
+ for (auto *table : {files_, tasks_, pluginResults_, installedPlugins_}) {
+     table->setFocusPolicy(Qt::TabFocus);
+     table->horizontalHeader()->setFocusPolicy(Qt::TabFocus);
+     table->verticalHeader()->setFocusPolicy(Qt::TabFocus);
+ }
+ historySaveTimer_ = new QTimer(this);
+ historySaveTimer_->setSingleShot(true);
+ historySaveTimer_->setInterval(5000);
+ connect(historySaveTimer_, &QTimer::timeout, this, [this] { persistTaskHistory(); });
  taskUiRefreshTimer_ = new QTimer(this);
  taskUiRefreshTimer_->setObjectName("taskUiRefreshTimer");
  taskUiRefreshTimer_->setSingleShot(true);
@@ -631,7 +662,7 @@ void MainWindow::promptForComfyPythonPath() {
     status_->setText(message);
     QMessageBox::warning(this,"需要配置 Python 路径",message,QMessageBox::Ok);
     pages_->setCurrentIndex(3);
-    if(navButtons_.size()>3)navButtons_[3]->setChecked(true);
+    navigationSidebar_->setCurrentPage(3);
     if(comfyPython_)comfyPython_->setFocus();
 }
 

@@ -345,6 +345,7 @@ private slots:
     void initTestCase();
     void cleanup();
     void downloadTaskPageEmitsActionRequests();
+    void appNavigationSidebarEmitsRequestsAndTracksTheCurrentPage();
     void largeRangeTaskDoesNotPreallocateFileOnUiThread();
     void rangeDownloaderCanShutdownWithoutBlockingUi();
     void reportsModelScopeDirectoryWalkProgress();

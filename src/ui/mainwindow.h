@@ -17,6 +17,7 @@
 #include "download_transfer_session.h"
 #include "repository_resolver.h"
 #include "repository_file_page.h"
+#include "app_navigation_sidebar.h"
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QSpinBox; class QStackedWidget; class QPushButton; class QComboBox;
@@ -164,7 +165,7 @@ private:
     QNetworkAccessManager *network_;
     RepositoryResolver *repositoryResolver_ = nullptr;
     QStackedWidget *pages_;
-    QVector<QPushButton*> navButtons_;
+    AppNavigationSidebar *navigationSidebar_ = nullptr;
     QSpinBox *concurrency_;
     QSpinBox *chunkThreads_;
     QTimer *historySaveTimer_ = nullptr;
