@@ -1505,18 +1505,22 @@ void MainWindow::removeSelectedTasks() {
         return;
     }
     QSet<int> selectedRows;
+    QVector<int> selectedRowList;
     QStringList selectedStates;
-    for (const auto &index : rows) selectedRows.insert(index.row());
-    for (const auto &index : rows) selectedStates.append(tasks_->item(index.row(), 3)->text());
-    if (!DownloadTaskController::selectionActions(selectedStates).canRemove) {
+    for (const auto &index : rows) {
+        selectedRowList.append(index.row());
+        selectedStates.append(tasks_->item(index.row(), 3)->text());
+    }
+    const auto removalPlan = DownloadTaskController::removalPlan(selectedRowList, selectedStates);
+    if (removalPlan.blockedByActiveOperation) {
         status_->setText("所选任务正在校验或取消，请等待该操作完成后再删除。");
         return;
     }
+    for (const int row : removalPlan.rows) selectedRows.insert(row);
     pendingTaskProgress_.clear();
     if (taskUiRefreshTimer_) taskUiRefreshTimer_->stop();
     QMessageBox confirmation(QMessageBox::Question, "确认删除任务",
-                             QString("删除选中的 %1 条任务记录和未完成的临时下载文件？活动下载会立即停止。")
-                                 .arg(selectedRows.size()),
+                             DownloadTaskController::removalConfirmationText(selectedRows.size()),
                              QMessageBox::Yes | QMessageBox::No, this);
     auto *deleteLocalFiles = new QCheckBox("同时删除已下载的本地文件（释放磁盘空间）", &confirmation);
     confirmation.setCheckBox(deleteLocalFiles);

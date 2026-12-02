@@ -385,6 +385,7 @@ private slots:
     void pluginDependencyCoordinatorBuildsCompletionOutcome();
     void downloadTaskPageEmitsActionRequests();
     void downloadTaskControllerCalculatesSelectedActionAvailability();
+    void downloadTaskControllerPlansSelectedTaskRemoval();
     void downloadCompletionProcessorRequeuesSafeRedirectAndRewindsPartial();
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();

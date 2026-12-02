@@ -17,10 +17,18 @@ struct DownloadTaskSelectionActions {
 
 enum class DownloadTaskAction { Pause, Continue, Remove };
 
+struct DownloadTaskRemovalPlan {
+    QVector<int> rows;
+    bool blockedByActiveOperation = false;
+};
+
 class DownloadTaskController final {
 public:
     static DownloadTaskSelectionActions selectionActions(const QStringList &states);
     static QVector<int> actionableSelection(const QStringList &states, DownloadTaskAction action);
+    static DownloadTaskRemovalPlan removalPlan(const QVector<int> &rows,
+                                               const QStringList &states);
+    static QString removalConfirmationText(int count);
     bool isGloballyPaused() const { return globallyPaused_; }
     void setGloballyPaused(bool paused);
     void toggleGlobalPause();

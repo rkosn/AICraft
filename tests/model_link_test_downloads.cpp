@@ -30,6 +30,21 @@ void ModelLinkTest::downloadTaskControllerCalculatesSelectedActionAvailability()
     QVERIFY(retrying.canRemove);
 }
 
+void ModelLinkTest::downloadTaskControllerPlansSelectedTaskRemoval() {
+    const auto allowed = DownloadTaskController::removalPlan(
+        {2, 5}, {"下载中", "已完成"});
+    QVERIFY(!allowed.blockedByActiveOperation);
+    QCOMPARE(allowed.rows, QVector<int>({2, 5}));
+    QCOMPARE(DownloadTaskController::removalConfirmationText(2),
+             QString("删除选中的 2 条任务记录和未完成的临时下载文件？活动下载会立即停止。"));
+
+    const auto blocked = DownloadTaskController::removalPlan(
+        {2, 5}, {"已完成", "校验中"});
+    QVERIFY(blocked.blockedByActiveOperation);
+    QVERIFY(blocked.rows.isEmpty());
+    QVERIFY(DownloadTaskController::removalPlan({1}, {}).blockedByActiveOperation);
+}
+
 void ModelLinkTest::largeRangeTemporaryFilesUseSparseAllocation() {
 #ifdef Q_OS_WIN
         QTemporaryDir temporary;

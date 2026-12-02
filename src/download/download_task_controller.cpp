@@ -30,6 +30,29 @@ QVector<int> DownloadTaskController::actionableSelection(const QStringList &stat
     return rows;
 }
 
+DownloadTaskRemovalPlan DownloadTaskController::removalPlan(const QVector<int> &rows,
+                                                             const QStringList &states) {
+    DownloadTaskRemovalPlan plan;
+    if (rows.size() != states.size()) {
+        plan.blockedByActiveOperation = true;
+        return plan;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        if (states[i] == "校验中" || states[i] == "取消中") {
+            plan.blockedByActiveOperation = true;
+            plan.rows.clear();
+            return plan;
+        }
+        plan.rows.append(rows[i]);
+    }
+    return plan;
+}
+
+QString DownloadTaskController::removalConfirmationText(int count) {
+    return QString("删除选中的 %1 条任务记录和未完成的临时下载文件？活动下载会立即停止。")
+        .arg(qMax(0, count));
+}
+
 void DownloadTaskController::setGloballyPaused(bool paused) {
     globallyPaused_ = paused;
 }
