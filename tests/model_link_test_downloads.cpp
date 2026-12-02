@@ -2333,6 +2333,80 @@ void ModelLinkTest::downloadCompletionProcessorCleansInvalidRangeFiles() {
         QVERIFY(!QFileInfo::exists(partialPath));
         QVERIFY(!QFileInfo::exists(partialPath + ".chunks.json"));
     }
+void ModelLinkTest::downloadFileFinalizerPlacesVerifiedAndUnverifiedFiles() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString expectedHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for (const bool verifyHash : {false, true}) {
+            const QString destination = temporary.filePath(verifyHash ? "verified.bin" : "plain.bin");
+            const QString partial = destination + ".part";
+            const QString metadataPath = partial + ".etag";
+            QFile file(partial);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("abc"), qint64(3));
+            file.close();
+            QFile metadata(metadataPath);
+            QVERIFY(metadata.open(QIODevice::WriteOnly));
+            metadata.write("tag");
+            metadata.close();
+
+            const auto result = DownloadCompletionProcessor::finalizeFile(
+                partial, destination, false, verifyHash ? expectedHash : QString(),
+                verifyHash ? expectedHash : QString(), {metadataPath});
+
+            QCOMPARE(result.status, DownloadFileFinalizationStatus::Placed);
+            QCOMPARE(result.temporaryBytes, qint64(3));
+            QVERIFY(!QFileInfo::exists(partial));
+            QVERIFY(!QFileInfo::exists(metadataPath));
+            QFile placed(destination);
+            QVERIFY(placed.open(QIODevice::ReadOnly));
+            QCOMPARE(placed.readAll(), QByteArray("abc"));
+        }
+    }
+void ModelLinkTest::downloadFileFinalizerCleansRejectedFilesAndMetadata() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString expectedHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const auto runFailure = [&temporary](const QString &name, const QByteArray &contents,
+                                             bool overwrite, const QString &expectedHash,
+                                             const QString &actualHash,
+                                             DownloadFileFinalizationStatus expectedStatus) {
+            const QString destination = temporary.filePath(name);
+            const QString partial = destination + ".part";
+            const QString metadataPath = partial + ".meta";
+            QFile file(partial);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(contents), qint64(contents.size()));
+            file.close();
+            QFile metadata(metadataPath);
+            QVERIFY(metadata.open(QIODevice::WriteOnly));
+            metadata.write("meta");
+            metadata.close();
+
+            const auto result = DownloadCompletionProcessor::finalizeFile(
+                partial, destination, overwrite, expectedHash, actualHash, {metadataPath});
+
+            QCOMPARE(result.status, expectedStatus);
+            QCOMPARE(result.temporaryBytes, qint64(contents.size()));
+            QVERIFY(!QFileInfo::exists(partial));
+            QVERIFY(!QFileInfo::exists(metadataPath));
+        };
+        runFailure("unreadable-hash.bin", "abc", false, expectedHash, {},
+                   DownloadFileFinalizationStatus::HashUnavailable);
+        runFailure("wrong-hash.bin", "abc", false, expectedHash, "deadbeef",
+                   DownloadFileFinalizationStatus::HashMismatch);
+        runFailure("web-page.bin", "<html>error</html>", false, {}, {},
+                   DownloadFileFinalizationStatus::HtmlResponse);
+        const QString conflictPath = temporary.filePath("conflict.bin");
+        QFile existing(conflictPath);
+        QVERIFY(existing.open(QIODevice::WriteOnly));
+        existing.write("old");
+        existing.close();
+        runFailure("conflict.bin", "new", false, {}, {},
+                   DownloadFileFinalizationStatus::PlacementFailed);
+        QVERIFY(existing.open(QIODevice::ReadOnly));
+        QCOMPARE(existing.readAll(), QByteArray("old"));
+    }
 void ModelLinkTest::downloadTransferSessionResumesFromSavedEtag() {
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost));

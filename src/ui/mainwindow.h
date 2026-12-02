@@ -130,6 +130,9 @@ private:
                                        const DownloadTransferResult &result);
     void verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
                             const QStringList &metadataFiles);
+    void completeFilePlacement(const DownloadJob &job, const QString &temp,
+                               const QStringList &metadataFiles, const QString &actualHash,
+                               bool hashWasRequested);
     bool writeReplyData(QNetworkReply *reply);
     QLineEdit *input_, *folder_, *search_, *token_, *modelScopeToken_, *civitaiKey_;
     QLineEdit *comfyRoot_ = nullptr, *comfyPython_ = nullptr, *pluginSearch_ = nullptr;

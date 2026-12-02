@@ -223,6 +223,8 @@ private slots:
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();
     void downloadCompletionProcessorCleansInvalidRangeFiles();
+    void downloadFileFinalizerPlacesVerifiedAndUnverifiedFiles();
+    void downloadFileFinalizerCleansRejectedFilesAndMetadata();
     void downloadTransferSessionResumesFromSavedEtag();
     void downloadTransferSessionPausePreservesPartialFile();
     void downloadTransferSessionRetriesAfterConnectionDrop();

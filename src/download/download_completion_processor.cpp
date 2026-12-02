@@ -142,3 +142,34 @@ DownloadCompletionDecision DownloadCompletionProcessor::processRange(const Range
     decision.action = DownloadCompletionAction::Verify;
     return decision;
 }
+
+DownloadFileFinalizationResult DownloadCompletionProcessor::finalizeFile(
+    const QString &temporaryPath, const QString &destination, bool overwrite,
+    const QString &expectedSha256, const QString &actualSha256,
+    const QStringList &metadataFiles) {
+    DownloadFileFinalizationResult result;
+    result.temporaryBytes = QFileInfo(temporaryPath).size();
+    if (startsWithHtmlDocument(temporaryPath)) {
+        result.status = DownloadFileFinalizationStatus::HtmlResponse;
+    } else if (!expectedSha256.isEmpty() && actualSha256.isEmpty()) {
+        result.status = DownloadFileFinalizationStatus::HashUnavailable;
+    } else if (!expectedSha256.isEmpty() &&
+               actualSha256.compare(expectedSha256, Qt::CaseInsensitive) != 0) {
+        result.status = DownloadFileFinalizationStatus::HashMismatch;
+    } else if (!placeDownloadedFile(temporaryPath, destination, overwrite)) {
+        result.status = DownloadFileFinalizationStatus::PlacementFailed;
+    } else {
+        result.status = DownloadFileFinalizationStatus::Placed;
+        for (const QString &metadata : metadataFiles) QFile::remove(metadata);
+        return result;
+    }
+    removeFiles(temporaryPath, metadataFiles);
+    return result;
+}
+
+bool DownloadCompletionProcessor::rejectHtmlResponse(const QString &temporaryPath,
+                                                     const QStringList &metadataFiles) {
+    if (!startsWithHtmlDocument(temporaryPath)) return false;
+    removeFiles(temporaryPath, metadataFiles);
+    return true;
+}

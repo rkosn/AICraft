@@ -1019,26 +1019,12 @@ void MainWindow::startRangeDownload(const DownloadJob &job) {
 }
 void MainWindow::verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
                                    const QStringList &metadataFiles) {
-    if (startsWithHtmlDocument(temp)) {
-        QFile::remove(temp);
-        for (const QString &metadata : metadataFiles) QFile::remove(metadata);
+    if (DownloadCompletionProcessor::rejectHtmlResponse(temp, metadataFiles)) {
         tasks_->item(job.row, 3)->setText("失败：服务器返回网页内容，不是模型文件");
         return;
     }
     if (job.sha256.isEmpty()) {
-        if (!placeDownloadedFile(temp, job.destination, job.overwrite)) {
-            QFile::remove(temp);
-            for (const QString &metadata : metadataFiles) QFile::remove(metadata);
-            tasks_->item(job.row, 3)->setText("失败：目标冲突或放置失败");
-        } else {
-            for (const QString &metadata : metadataFiles) QFile::remove(metadata);
-            taskController_.clearRetryCount(job.row);
-            tasks_->item(job.row, 2)->setText("完成");
-            tasks_->item(job.row, 3)->setText("完成");
-            tasks_->item(job.row, 5)->setText(formatTransferProgress(job.size, job.size));
-            status_->setText(QString("下载完成：%1").arg(QFileInfo(job.destination).fileName()));
-            QApplication::alert(this, 5000);
-        }
+        completeFilePlacement(job, temp, metadataFiles, {}, false);
         return;
     }
 
@@ -1059,31 +1045,50 @@ void MainWindow::verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
             persistTaskHistory();
             return;
         }
-        if (actualHash.isEmpty() || actualHash != job.sha256) {
-            tasks_->item(job.row, 2)->setText(formatTransferProgress(QFileInfo(temp).size(), job.size));
-            QFile::remove(temp);
-            for (const QString &metadata : metadataFiles) QFile::remove(metadata);
-            tasks_->item(job.row, 3)->setText(actualHash.isEmpty()
-                ? "失败：无法读取下载文件进行 SHA-256 校验"
-                : "失败：SHA-256 校验不匹配");
-        } else if (!placeDownloadedFile(temp, job.destination, job.overwrite)) {
-            tasks_->item(job.row, 2)->setText(formatTransferProgress(QFileInfo(temp).size(), job.size));
-            for (const QString &metadata : metadataFiles) QFile::remove(metadata);
+        completeFilePlacement(job, temp, metadataFiles, actualHash, true);
+    });
+    watcher->setFuture(QtConcurrent::run([temp] { return sha256File(temp); }));
+}
+
+void MainWindow::completeFilePlacement(const DownloadJob &job, const QString &temp,
+                                       const QStringList &metadataFiles, const QString &actualHash,
+                                       bool hashWasRequested) {
+    const auto result = DownloadCompletionProcessor::finalizeFile(
+        temp, job.destination, job.overwrite, job.sha256, actualHash, metadataFiles);
+    if (result.status != DownloadFileFinalizationStatus::Placed) {
+        if (hashWasRequested)
+            tasks_->item(job.row, 2)->setText(formatTransferProgress(result.temporaryBytes, job.size));
+        switch (result.status) {
+        case DownloadFileFinalizationStatus::HtmlResponse:
+            tasks_->item(job.row, 3)->setText("失败：服务器返回网页内容，不是模型文件");
+            break;
+        case DownloadFileFinalizationStatus::HashUnavailable:
+            tasks_->item(job.row, 3)->setText("失败：无法读取下载文件进行 SHA-256 校验");
+            break;
+        case DownloadFileFinalizationStatus::HashMismatch:
+            tasks_->item(job.row, 3)->setText("失败：SHA-256 校验不匹配");
+            break;
+        case DownloadFileFinalizationStatus::PlacementFailed:
             tasks_->item(job.row, 3)->setText("失败：目标冲突或放置失败");
-        } else {
-            for (const QString &metadata : metadataFiles) QFile::remove(metadata);
-            taskController_.clearRetryCount(job.row);
-            tasks_->item(job.row, 2)->setText("完成");
-            tasks_->item(job.row, 3)->setText("完成");
-            tasks_->item(job.row, 5)->setText(formatTransferProgress(job.size, job.size));
-            status_->setText(QString("下载完成：%1（SHA-256 已验证）").arg(QFileInfo(job.destination).fileName()));
-            QApplication::alert(this, 5000);
+            break;
+        case DownloadFileFinalizationStatus::Placed:
+            break;
         }
+    } else {
+        taskController_.clearRetryCount(job.row);
+        tasks_->item(job.row, 2)->setText("完成");
+        tasks_->item(job.row, 3)->setText("完成");
+        tasks_->item(job.row, 5)->setText(formatTransferProgress(job.size, job.size));
+        status_->setText(QString("下载完成：%1%2")
+            .arg(QFileInfo(job.destination).fileName(),
+                 hashWasRequested ? QString("（SHA-256 已验证）") : QString()));
+        QApplication::alert(this, 5000);
+    }
+    if (hashWasRequested) {
         appendAppLogEntry(appLogFilePath(), "download", job.source + " | " +
                           QFileInfo(job.destination).fileName() + " | " + tasks_->item(job.row, 3)->text());
         persistTaskHistory();
-    });
-    watcher->setFuture(QtConcurrent::run([temp] { return sha256File(temp); }));
+    }
 }
 
 void MainWindow::restoreTaskHistory() {
