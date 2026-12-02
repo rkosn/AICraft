@@ -116,6 +116,7 @@ private:
         double diskBytesPerSecond = 0.0;
     };
     void showRepositoryFiles(const QByteArray &data);
+    QWidget *buildSettingsPage();
     void applyTheme();
     void showComfyDependencyOutput(const QString &name, const QString &text);
     void finishComfyDependencyUi(const QString &name, bool success, bool canceled,

@@ -338,6 +338,7 @@ void ModelLinkTest::settingsAreGroupedAndTransferControlsShareRows() {
         auto *chunkThreads = window.findChild<QSpinBox*>("chunkThreads");
         QVERIFY(pages && scroll && filesAtOnce && chunkThreads);
         QCOMPARE(pages->count(), 4);
+        QCOMPARE(scroll->widget()->objectName(), QString("settingsPage"));
         QCOMPARE(window.findChildren<QWidget*>("settingsSection").size(), 5);
         QCOMPARE(window.findChildren<QWidget*>("settingsPanel").size(), 5);
         QVERIFY(window.findChild<QLineEdit*>("downloadDirectory")->minimumHeight() >= 40);
