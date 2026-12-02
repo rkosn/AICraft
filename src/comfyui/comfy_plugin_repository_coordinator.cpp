@@ -20,7 +20,7 @@ bool ComfyPluginRepositoryCoordinator::clone(const QString &cloneUrl, const QStr
         proxyEnabled, proxyUrl));
     process->setProcessChannelMode(QProcess::SeparateChannels);
     const auto output = QSharedPointer<QString>::create();
-    connect(process, &QProcess::readyReadStandardError, this, [this, process, output] {
+    connect(process, &QProcess::readyReadStandardError, this, [this, process, output, name] {
         const QString text = QString::fromLocal8Bit(process->readAllStandardError());
         *output += text;
         static const QRegularExpression percentPattern("(\\d{1,3})%");
@@ -28,7 +28,7 @@ bool ComfyPluginRepositoryCoordinator::clone(const QString &cloneUrl, const QStr
         int percent = -1;
         while (match.hasNext()) percent = match.next().captured(1).toInt();
         const QString message = text.section(QRegularExpression("[\\r\\n]"), -1).trimmed();
-        if (percent >= 0 || !message.isEmpty()) emit cloneProgress(percent, message.left(64));
+        if (percent >= 0 || !message.isEmpty()) emit cloneProgress(name, percent, message.left(64));
     });
     connect(process, &QProcess::errorOccurred, this,
             [this, process, name, destination, output](QProcess::ProcessError error) {

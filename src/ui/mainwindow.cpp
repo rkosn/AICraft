@@ -59,7 +59,6 @@
 #include <QComboBox>
 #include <QStackedWidget>
 #include <QTabBar>
-#include <QProgressBar>
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QFormLayout>
@@ -118,30 +117,25 @@ MainWindow::MainWindow() : network_(new QNetworkAccessManager(this)) {
  pluginSearchCoordinator_ = new ComfyPluginSearchCoordinator(network_, this);
  pluginRepositoryCoordinator_ = new ComfyPluginRepositoryCoordinator(this);
  connect(pluginRepositoryCoordinator_, &ComfyPluginRepositoryCoordinator::cloneProgress, this,
-         [this](int percent, const QString &message) {
-     if (percent >= 0) pluginInstallProgress_->setValue(qBound(0, percent, 100));
-     if (!message.isEmpty()) pluginInstallProgress_->setFormat(QString("%p%  %1").arg(message));
+         [this](const QString &name, int percent, const QString &message) {
+     comfyPluginPage_->showRepositoryInstallProgress(name, percent, message);
  });
  connect(pluginRepositoryCoordinator_, &ComfyPluginRepositoryCoordinator::cloneFinished, this,
          [this](const QString &name, const QString &destination, bool success,
                 bool failedToStart, const QString &output) {
      if (failedToStart) {
-         pluginInstallProgress_->hide();
           const QString message = "找不到 Git，请安装 Git for Windows 并确认 git 已加入 PATH。";
           comfyPluginPage_->showRepositoryInstallResult(name, "仓库安装状态：失败", message);
           status_->setText(message);
          return;
      }
      if (!success) {
-         pluginInstallProgress_->setFormat("安装失败");
           const QString message = output.isEmpty()
               ? QString("请确认仓库公开且网络可访问。") : output;
           comfyPluginPage_->showRepositoryInstallResult(name, "仓库安装状态：失败", message);
           status_->setText("Git 克隆失败：" + message);
          return;
      }
-     pluginInstallProgress_->setValue(100);
-     pluginInstallProgress_->setFormat("安装完成");
       comfyPluginPage_->showRepositoryInstallResult(
           name, "仓库安装状态：成功", "仓库已克隆到 ComfyUI/custom_nodes。");
      auto *autoInstallCheck = findChild<QCheckBox*>("autoInstallComfyDependencies");
@@ -265,7 +259,6 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  pages_->addWidget(pluginPage);
  comfyPluginTabs_ = pluginPage->tabs();
  comfyPluginViews_ = pluginPage->views();
- pluginInstallProgress_ = pluginPage->installProgress();
  cancelPluginDependenciesButton_ = pluginPage->cancelDependenciesButton();
  pluginDependencyOutput_ = pluginPage->dependencyOutput();
  pluginSearch_ = pluginPage->searchInput();

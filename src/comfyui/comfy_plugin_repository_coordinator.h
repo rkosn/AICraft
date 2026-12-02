@@ -16,7 +16,7 @@ public:
     static bool removeDirectory(const QString &path);
 
 signals:
-    void cloneProgress(int percent, const QString &message);
+    void cloneProgress(const QString &name, int percent, const QString &message);
     void cloneFinished(const QString &name, const QString &destination,
                        bool success, bool failedToStart, const QString &output);
     void updateFinished(const QString &name, bool success, bool failedToStart,

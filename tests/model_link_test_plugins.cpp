@@ -198,10 +198,9 @@ void ModelLinkTest::comfyPluginPageOffersSearchManualRootAndInstalledList() {
         auto *tabs = window.findChild<QTabBar*>("comfyPluginTabs");
         auto *views = window.findChild<QStackedWidget*>("comfyPluginViews");
         QVERIFY(tabs && views);
-        auto *progress = window.findChild<QProgressBar*>("comfyPluginInstallProgress");
         auto *cancelDependencies=window.findChild<QPushButton*>("cancelComfyDependencyInstall");
         auto *dependencyOutput=window.findChild<QPlainTextEdit*>("comfyDependencyOutput");
-        QVERIFY(progress);
+        QVERIFY(!window.findChild<QWidget*>("comfyPluginInstallProgress"));
         QVERIFY(cancelDependencies&&dependencyOutput);
         QVERIFY(cancelDependencies->isHidden());
         QVERIFY(dependencyOutput->isReadOnly());
@@ -228,6 +227,9 @@ void ModelLinkTest::comfyPluginPageOffersSearchManualRootAndInstalledList() {
         QVERIFY(!dependencyOutput->toPlainText().contains("Requirement already satisfied"));
         QVERIFY(!dependencyOutput->toPlainText().contains("site-packages"));
         QCOMPARE(dependencyTitle->text(), QString("安装结果 · ComfyUI-Prompt-Assistant"));
+        pluginPage->showRepositoryInstallProgress("progress-plugin", 42, "Receiving objects");
+        QVERIFY(dependencyOutput->toPlainText().contains("进度：42%"));
+        QVERIFY(dependencyOutput->toPlainText().contains("Receiving objects"));
         pluginPage->showRepositoryInstallResult("existing-plugin", "仓库状态：已存在",
                                                 "未重复安装，现有仓库目录仍保留。");
         QVERIFY(dependencyOutput->toPlainText().contains("仓库状态：已存在"));
@@ -244,9 +246,6 @@ void ModelLinkTest::comfyPluginPageOffersSearchManualRootAndInstalledList() {
                                             "无法连接 Python 包源。");
         QVERIFY(dependencyOutput->toPlainText().contains("依赖安装状态：失败"));
         QVERIFY(dependencyOutput->toPlainText().contains("无法连接 Python 包源"));
-        QCOMPARE(progress->minimum(), 0);
-        QCOMPARE(progress->maximum(), 100);
-        QVERIFY(!progress->isVisible());
         QCOMPARE(tabs->count(), 2);
         QCOMPARE(tabs->tabText(0), QString("插件"));
         QCOMPARE(tabs->tabText(1), QString("已安装插件"));
@@ -425,10 +424,11 @@ void ModelLinkTest::installedComfyPluginsLoadWhenTabOpensAndUseReadableRows() {
         QVERIFY(window.dependencyInstaller_->start("example",sleep,{"30"},temporary.path()));
 #endif
         QTRY_VERIFY_WITH_TIMEOUT(window.dependencyInstaller_->isRunning("example"),3000);
-        auto *globalProgress=window.findChild<QProgressBar*>("comfyPluginInstallProgress");
-        QVERIFY(globalProgress);
-        globalProgress->setRange(0,0);
-        globalProgress->show();
+        auto *pluginPage=window.findChild<ComfyPluginPage*>("comfyPluginPage");
+        auto *dependencyOutput=window.findChild<QPlainTextEdit*>("comfyDependencyOutput");
+        QVERIFY(pluginPage&&dependencyOutput);
+        pluginPage->beginDependencyInstall("example");
+        QVERIFY(dependencyOutput->toPlainText().contains("依赖安装状态：进行中"));
         window.refreshComfyPlugins();
         auto *installingActions=installed->cellWidget(2,2);
         QVERIFY(installingActions);
@@ -438,9 +438,7 @@ void ModelLinkTest::installedComfyPluginsLoadWhenTabOpensAndUseReadableRows() {
         QCOMPARE(installingButton->text(),QString("依赖"));
         QVERIFY(!installingButton->isEnabled());
         QVERIFY(!installingButton->isHidden());
-        QVERIFY(!globalProgress->isHidden());
-        QCOMPARE(globalProgress->minimum(),0);
-        QCOMPARE(globalProgress->maximum(),0);
+        QVERIFY(!dependencyOutput->toPlainText().isEmpty());
         window.dependencyInstaller_->cancelAll();
         QTRY_VERIFY_WITH_TIMEOUT(!window.dependencyInstaller_->isRunning("example"),5000);
     }

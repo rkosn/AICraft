@@ -14,7 +14,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
@@ -190,11 +189,8 @@ void MainWindow::installComfyPlugin(const QString &repositoryUrl) {
         promptForComfyPythonPath();
         return;
     }
-    pluginInstallProgress_->setValue(0);
-    pluginInstallProgress_->setFormat("%p%  正在克隆插件仓库");
-    pluginInstallProgress_->show();
-    comfyPluginPage_->showRepositoryInstallResult(repository, "仓库安装状态：进行中",
-                                                  "正在克隆到 ComfyUI/custom_nodes。");
+    comfyPluginPage_->showRepositoryInstallProgress(
+        repository, 0, "正在克隆到 ComfyUI/custom_nodes。");
     status_->setText("正在使用 Git 克隆插件仓库…");
     pluginRepositoryCoordinator_->clone(parsedRepository.cloneUrl, repository, destination,
         gitProxyEnabled_ && gitProxyEnabled_->isChecked(),

@@ -17,7 +17,6 @@ struct InstalledComfyPlugin {
 
 class QLineEdit;
 class QPushButton;
-class QProgressBar;
 class QPlainTextEdit;
 class QLabel;
 class QStackedWidget;
@@ -35,7 +34,6 @@ public:
     QTableWidget *installedPlugins() const { return installedPlugins_; }
     QStackedWidget *views() const { return views_; }
     QTabBar *tabs() const { return tabs_; }
-    QProgressBar *installProgress() const { return installProgress_; }
     QPushButton *cancelDependenciesButton() const { return cancelDependenciesButton_; }
     QPlainTextEdit *dependencyOutput() const { return dependencyOutput_; }
     void setInstalledPlugins(const QVector<InstalledComfyPlugin> &plugins,
@@ -43,6 +41,8 @@ public:
     void clearSearchResults();
     void appendSearchResult(const QString &name, const QString &description, const QString &url);
     void beginDependencyInstall(const QString &name);
+    void showRepositoryInstallProgress(const QString &name, int percent,
+                                       const QString &message);
     void showRepositoryInstallResult(const QString &name, const QString &status,
                                      const QString &details = {});
     void showInstallNotice(const QString &name, const QString &status,
@@ -66,7 +66,6 @@ private:
     QTableWidget *installedPlugins_ = nullptr;
     QStackedWidget *views_ = nullptr;
     QTabBar *tabs_ = nullptr;
-    QProgressBar *installProgress_ = nullptr;
     QPushButton *cancelDependenciesButton_ = nullptr;
     QPlainTextEdit *dependencyOutput_ = nullptr;
     QLabel *dependencyOutputTitle_ = nullptr;

@@ -5,7 +5,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
-#include <QProgressBar>
 #include <QPushButton>
 #include <QTableWidgetItem>
 #include <QStackedWidget>
@@ -62,7 +61,9 @@ QString formatDependencySummary(const QString &name, const QString &output,
     if (!finished) {
         result << QString("依赖安装状态：进行中")
                << QString("插件：%1").arg(name)
-               << QString("pip 正在检查或安装依赖；完成后会在这里显示结果。");
+               << (packages.isEmpty()
+                       ? QString("正在检查或安装依赖…")
+                       : QString("已有 %1 项依赖就绪，正在继续检查…").arg(packages.size()));
     } else if (canceled) {
         result << "依赖安装状态：已取消" << QString("插件：%1").arg(name);
     } else if (success) {
@@ -150,32 +151,23 @@ ComfyPluginPage::ComfyPluginPage(QWidget *parent) : QWidget(parent) {
     tabs_->addTab("已安装插件");
     layout->addWidget(tabs_);
 
-    auto *progressRow = new QWidget(this);
-    auto *progressLayout = new QHBoxLayout(progressRow);
-    progressLayout->setContentsMargins(0, 0, 0, 0);
-    progressLayout->setSpacing(8);
-    installProgress_ = new QProgressBar(progressRow);
-    installProgress_->setObjectName("comfyPluginInstallProgress");
-    installProgress_->setRange(0, 100);
-    installProgress_->setValue(0);
-    installProgress_->setFormat("%p%  正在安装插件");
-    installProgress_->setTextVisible(true);
-    installProgress_->hide();
-    progressLayout->addWidget(installProgress_, 1);
-    cancelDependenciesButton_ = new QPushButton("取消依赖安装", progressRow);
-    cancelDependenciesButton_->setObjectName("cancelComfyDependencyInstall");
-    cancelDependenciesButton_->hide();
-    progressLayout->addWidget(cancelDependenciesButton_);
-    layout->addWidget(progressRow);
-
     auto *dependencyPanel = new QWidget(this);
     dependencyPanel->setObjectName("comfyDependencyLogPanel");
     auto *dependencyLayout = new QVBoxLayout(dependencyPanel);
     dependencyLayout->setContentsMargins(0, 0, 0, 0);
     dependencyLayout->setSpacing(5);
-    dependencyOutputTitle_ = new QLabel("插件安装结果", dependencyPanel);
+    auto *dependencyHeader = new QWidget(dependencyPanel);
+    auto *dependencyHeaderLayout = new QHBoxLayout(dependencyHeader);
+    dependencyHeaderLayout->setContentsMargins(0, 0, 0, 0);
+    dependencyHeaderLayout->setSpacing(8);
+    dependencyOutputTitle_ = new QLabel("插件安装结果", dependencyHeader);
     dependencyOutputTitle_->setObjectName("comfyDependencyOutputTitle");
-    dependencyLayout->addWidget(dependencyOutputTitle_);
+    dependencyHeaderLayout->addWidget(dependencyOutputTitle_, 1);
+    cancelDependenciesButton_ = new QPushButton("取消依赖安装", dependencyHeader);
+    cancelDependenciesButton_->setObjectName("cancelComfyDependencyInstall");
+    cancelDependenciesButton_->hide();
+    dependencyHeaderLayout->addWidget(cancelDependenciesButton_);
+    dependencyLayout->addWidget(dependencyHeader);
 
     dependencyOutput_ = new QPlainTextEdit(dependencyPanel);
     dependencyOutput_->setObjectName("comfyDependencyOutput");
@@ -244,12 +236,19 @@ void ComfyPluginPage::beginDependencyInstall(const QString &name) {
     const QString repositoryResult = repositoryResultByPlugin_.value(name);
     if (!repositoryResult.isEmpty()) summary = repositoryResult + "\n\n" + summary;
     dependencyOutput_->setPlainText(summary);
-    installProgress_->setRange(0, 0);
-    installProgress_->setFormat("正在安装依赖：" + name);
-    installProgress_->show();
     cancelDependenciesButton_->setText("取消依赖安装");
     cancelDependenciesButton_->setEnabled(true);
     cancelDependenciesButton_->show();
+}
+
+void ComfyPluginPage::showRepositoryInstallProgress(const QString &name, int percent,
+                                                    const QString &message) {
+    QString result = QString("仓库安装状态：进行中\n插件：%1").arg(name);
+    if (percent >= 0) result += QString("\n进度：%1%").arg(qBound(0, percent, 100));
+    if (!message.trimmed().isEmpty()) result += "\n" + message.trimmed();
+    repositoryResultByPlugin_.insert(name, result);
+    dependencyOutputTitle_->setText("安装结果 · " + name);
+    dependencyOutput_->setPlainText(result);
 }
 
 void ComfyPluginPage::showRepositoryInstallResult(const QString &name, const QString &status,
@@ -289,7 +288,7 @@ void ComfyPluginPage::appendSearchResult(const QString &name, const QString &des
 
 void ComfyPluginPage::cancelDependencyInstall() {
     cancelDependenciesButton_->setEnabled(false);
-    installProgress_->setFormat("正在取消依赖安装…");
+    dependencyOutput_->setPlainText("依赖安装状态：正在取消\n正在停止依赖安装进程…");
 }
 
 void ComfyPluginPage::appendDependencyOutput(const QString &name, const QString &text) {
@@ -315,15 +314,11 @@ void ComfyPluginPage::finishDependencyInstall(const QString &name, bool success,
     dependencyOutput_->setPlainText(summary);
     dependencyOutputByPlugin_.remove(name);
     if (activeCount == 0) {
-        installProgress_->setRange(0, 100);
-        installProgress_->setValue(success ? 100 : 0);
-        installProgress_->setFormat(canceled ? "依赖安装已取消" : success ? "依赖安装完成" : "依赖安装失败");
         cancelDependenciesButton_->hide();
         cancelDependenciesButton_->setEnabled(true);
         return;
     }
-    installProgress_->setRange(0, 0);
-    installProgress_->setFormat(QString("仍有 %1 项依赖安装运行中").arg(activeCount));
+    dependencyOutput_->appendPlainText(QString("另有 %1 项依赖安装仍在运行。").arg(activeCount));
     cancelDependenciesButton_->setText("取消全部依赖安装");
     cancelDependenciesButton_->setEnabled(true);
 }
