@@ -2206,11 +2206,13 @@ void ModelLinkTest::downloadTransferSessionWritesAndReportsCompletion() {
         DownloadJob job{"session.bin", temporary.filePath("session.bin"),
                          QUrl(QString("http://127.0.0.1:%1/file").arg(server.serverPort())),
                          payload.size(), 2, false, "直接链接"};
-        DownloadTransferSession session(&network, job, job.destination + ".part", job.destination + ".etag");
-        QSignalSpy completed(&session, &DownloadTransferSession::completed);
-        QVERIFY(session.start({}));
+        SingleTransferCoordinator coordinator(&network);
+        QSignalSpy completed(&coordinator, &SingleTransferCoordinator::completed);
+        QVERIFY(coordinator.start(job, job.destination + ".part", job.destination + ".etag", {}));
+        QCOMPARE(coordinator.activeCount(), 1);
         QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
-        const auto result = qvariant_cast<DownloadTransferResult>(completed.takeFirst().at(0));
+        QCOMPARE(coordinator.activeCount(), 0);
+        const auto result = qvariant_cast<DownloadTransferResult>(completed.takeFirst().at(1));
         QVERIFY(!result.canceled);
         QCOMPARE(result.httpStatus, 200);
         QCOMPARE(QFileInfo(job.destination + ".part").size(), qint64(payload.size()));

@@ -15,6 +15,7 @@
 #include "download_job.h"
 #include "download_task_controller.h"
 #include "download_transfer_session.h"
+#include "single_transfer_coordinator.h"
 #include "repository_resolver.h"
 #include "repository_file_page.h"
 #include "app_navigation_sidebar.h"
@@ -44,8 +45,7 @@ public:
 
         // Prevent queued network/downloader callbacks from touching the UI while it is being destroyed.
         if (network_) disconnect(network_, nullptr, this, nullptr);
-        for (auto *session : singleTransferSessions_)
-            if (session) disconnect(session, nullptr, this, nullptr);
+        if (singleTransferCoordinator_) singleTransferCoordinator_->shutdown();
         for (auto *worker : rangeDownloads_.values())
             if (worker) disconnect(worker, nullptr, this, nullptr);
 
@@ -126,7 +126,7 @@ private:
     void persistTaskHistory() const;
     void startRangeDownload(const DownloadJob &job, int rangeThreads);
     void handleSingleTransferCompleted(DownloadTransferSession *session,
-                                       const DownloadTransferResult &result);
+                                      const DownloadTransferResult &result);
     void verifyAndPlaceFile(const DownloadJob &job, const QString &temp,
                             const QStringList &metadataFiles);
     void completeFilePlacement(const DownloadJob &job, const QString &temp,
@@ -165,13 +165,13 @@ private:
     int comfyPluginSortColumn_ = 0;
     Qt::SortOrder comfyPluginSortOrder_ = Qt::AscendingOrder;
     DownloadTaskController taskController_;
+    SingleTransferCoordinator *singleTransferCoordinator_ = nullptr;
     QHash<int, DownloadJob> downloadJobs_;
     QHash<int, RangeTransferSession*> rangeDownloads_;
     QSet<int> rangeDisabledRows_;
     QSet<int> selectedRemoteFileIndexes_;
     QSet<int> canceledVerificationRows_;
     QHash<QNetworkReply*, QFile*> activeFiles_;
-    QHash<int, DownloadTransferSession*> singleTransferSessions_;
     bool shuttingDown_ = false;
     QSet<QNetworkReply*> canceledDownloadReplies_;
     QSet<QNetworkReply*> invalidRangeReplies_;

@@ -31,6 +31,7 @@
 #include "../src/download/download_transfer_session.h"
 #include "../src/download/download_completion_processor.h"
 #include "../src/download/download_start_planner.h"
+#include "../src/download/single_transfer_coordinator.h"
 #include <QLabel>
 #include <QApplication>
 #include <QCheckBox>
