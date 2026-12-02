@@ -75,6 +75,18 @@ void ModelLinkTest::downloadTaskControllerRemapsJobsAfterTaskRemoval() {
     QCOMPARE(remap.jobsByNewRow.value(1).path, QString("d.bin"));
 }
 
+void ModelLinkTest::downloadTaskControllerPlansClearFinishedTasks() {
+    const auto plan = DownloadTaskController::clearFinishedPlan(
+        {"完成", "失败：网络错误", "已取消", "排队中"});
+    QVERIFY(plan.blockedByActiveTasks);
+    QVERIFY(plan.rows.isEmpty());
+    const auto settled = DownloadTaskController::clearFinishedPlan(
+        {"完成", "失败：网络错误", "已取消"});
+    QVERIFY(!settled.blockedByActiveTasks);
+    QCOMPARE(settled.rows, QVector<int>({2, 0}));
+    QVERIFY(DownloadTaskController::clearFinishedPlan({"失败：网络错误"}).rows.isEmpty());
+}
+
 void ModelLinkTest::largeRangeTemporaryFilesUseSparseAllocation() {
 #ifdef Q_OS_WIN
         QTemporaryDir temporary;

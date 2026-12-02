@@ -1,6 +1,7 @@
 #include "download_task_controller.h"
 #include "network_error.h"
 
+#include <algorithm>
 #include <utility>
 
 DownloadTaskSelectionActions DownloadTaskController::selectionActions(const QStringList &states) {
@@ -84,6 +85,22 @@ DownloadTaskRowRemap DownloadTaskController::remapRemainingJobs(
         ++nextRow;
     }
     return result;
+}
+
+DownloadTaskClearFinishedPlan DownloadTaskController::clearFinishedPlan(const QStringList &states) {
+    DownloadTaskClearFinishedPlan plan;
+    for (int row = 0; row < states.size(); ++row) {
+        const QString &state = states[row];
+        if (state == "下载中" || state == "校验中" || state == "取消中" || state == "排队中" ||
+            state == "已暂停" || state.startsWith("等待自动重试")) {
+            plan.blockedByActiveTasks = true;
+            plan.rows.clear();
+            return plan;
+        }
+        if (state == "完成" || state == "已取消") plan.rows.append(row);
+    }
+    std::reverse(plan.rows.begin(), plan.rows.end());
+    return plan;
 }
 
 void DownloadTaskController::setGloballyPaused(bool paused) {

@@ -27,6 +27,11 @@ struct DownloadTaskRowRemap {
     QHash<int, DownloadJob> jobsByNewRow;
 };
 
+struct DownloadTaskClearFinishedPlan {
+    QVector<int> rows;
+    bool blockedByActiveTasks = false;
+};
+
 class DownloadTaskController final {
 public:
     static DownloadTaskSelectionActions selectionActions(const QStringList &states);
@@ -39,6 +44,7 @@ public:
     static DownloadTaskRowRemap remapRemainingJobs(const QHash<int, DownloadJob> &jobsByOldRow,
                                                    int oldRowCount,
                                                    const QSet<int> &removedRows);
+    static DownloadTaskClearFinishedPlan clearFinishedPlan(const QStringList &states);
     bool isGloballyPaused() const { return globallyPaused_; }
     void setGloballyPaused(bool paused);
     void toggleGlobalPause();

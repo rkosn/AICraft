@@ -389,6 +389,7 @@ private slots:
     void downloadTaskControllerFindsRestartableTaskRows();
     void downloadTaskControllerSummarizesStartAllResults();
     void downloadTaskControllerRemapsJobsAfterTaskRemoval();
+    void downloadTaskControllerPlansClearFinishedTasks();
     void downloadCompletionProcessorRequeuesSafeRedirectAndRewindsPartial();
     void downloadCompletionProcessorRetriesTransientFailureAndPreservesResumeState();
     void downloadCompletionProcessorCleansPartialAfterWriteFailure();
