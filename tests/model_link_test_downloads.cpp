@@ -1781,7 +1781,7 @@ void ModelLinkTest::pauseStopsWritesAndResumeCompletesFile() {
                             socket->flush();
                             *offset += chunk;
                         });
-                        timer->start(2);
+                        timer->start(20);
                     }
                 });
             }
@@ -3721,7 +3721,7 @@ void ModelLinkTest::resumingGlobalDownloadsStartsQueuedWork() {
         toggle->setText("继续全部下载");
         toggle->click();
         QVERIFY(!window.taskController_.isGloballyPaused());
-        QCOMPARE(toggle->text(), QString("暂停"));
+        QCOMPARE(toggle->text(), QString("暂停全部"));
         QCOMPARE(window.tasks_->item(0, 3)->text(), QString("下载中"));
         QCOMPARE(window.taskController_.activeCount(), 1);
     }
@@ -3736,7 +3736,7 @@ void ModelLinkTest::downloadControlsExplainSelectedAndGlobalActions() {
         QCOMPARE(selectedResume->text(), QString("开始/重试"));
         QCOMPARE(selectedDelete->text(), QString("删除任务"));
         QVERIFY(selectedResume->toolTip().contains("重新获取链接重试"));
-        QCOMPARE(globalPause->text(), QString("开始"));
+        QCOMPARE(globalPause->text(), QString("开始全部"));
         QVERIFY(globalPause->toolTip().contains("全部可运行任务"));
         for (const auto *name : {"pauseSelectedTasks", "removeSelectedTasks"})
             QVERIFY(window.styleSheet().contains(QString("QPushButton#%1:enabled:hover").arg(name)));

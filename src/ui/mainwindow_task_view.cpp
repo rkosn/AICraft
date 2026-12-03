@@ -133,7 +133,7 @@ void MainWindow::updateTaskSelectionActions() {
     const auto globalActions = DownloadTaskController::selectionActions(allStates);
     if (auto *button = findChild<QPushButton*>("allStartDownloads")) {
         const bool pausing = !taskController_.isGloballyPaused() && globalActions.canPause;
-        button->setText(pausing ? "暂停" : "开始");
+        button->setText(pausing ? "暂停全部" : "开始全部");
         button->setToolTip(pausing ? "暂停全部活动任务。" : "开始或继续全部可运行任务。");
     }
 }

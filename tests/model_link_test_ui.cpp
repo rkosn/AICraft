@@ -18,9 +18,9 @@ void ModelLinkTest::downloadTaskPageEmitsActionRequests() {
     page.startAllButton()->click();
     page.deleteAllButton()->click();
     page.clearFinishedButton()->click();
-    page.pauseAllButton()->setText("暂停");
+    page.pauseAllButton()->setText("暂停全部");
     page.pauseAllButton()->click();
-    page.pauseAllButton()->setText("开始");
+    page.pauseAllButton()->setText("开始全部");
     page.pauseAllButton()->click();
     page.cancelAllButton()->click();
     for (const QSignalSpy *spy : {&pauseSelected, &resumeSelected, &removeSelected,
@@ -266,28 +266,24 @@ void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() 
         auto *clearFinished = window.findChild<QPushButton*>("clearFinishedTasks");
         auto *pauseAll = start;
         auto *cancelAll = window.findChild<QPushButton*>("cancelDownloads");
-        auto *selectedLabel = window.findChild<QLabel*>("taskActionGroupLabel");
         auto *statusFilter = window.findChild<QComboBox*>("taskStatusFilter");
         auto *filterLabel = window.findChild<QLabel*>("taskFilterLabel");
-        const auto groupLabels = window.findChildren<QLabel*>("taskActionGroupLabel");
         QVERIFY(table && start && remove && pauseSelected && selectedStart && removeSelected && clearFinished && pauseAll && cancelAll);
-        QCOMPARE(groupLabels.size(), 2);
-        QVERIFY(selectedLabel && statusFilter && filterLabel);
-        QCOMPARE(start->text(), QString("开始"));
+        QVERIFY(window.findChildren<QLabel*>("taskActionGroupLabel").isEmpty());
+        QVERIFY(window.findChild<QLabel*>("taskHint") == nullptr);
+        QVERIFY(statusFilter && filterLabel);
+        QCOMPARE(statusFilter->itemText(0), QString("全部任务"));
+        QCOMPARE(start->text(), QString("开始全部"));
         QVERIFY(start->property("primaryAction").toBool());
         QVERIFY(remove->property("destructiveAction").toBool());
-        QCOMPARE(selectedLabel->text(), QString("批量操作"));
         QVERIFY(pauseSelected == selectedStart);
         QCOMPARE(pauseSelected->text(), QString("开始/重试"));
         QVERIFY(pauseAll == start);
         QCOMPARE(removeSelected->text(), QString("删除任务"));
         QVERIFY(start->mapTo(table->parentWidget(), QPoint(0, start->height())).y() < table->geometry().top());
         QVERIFY(remove->mapTo(table->parentWidget(), QPoint(0, remove->height())).y() < table->geometry().top());
-        QCOMPARE(groupLabels[0]->mapTo(table->parentWidget(), QPoint(0, 0)).y(),
-                 groupLabels[1]->mapTo(table->parentWidget(), QPoint(0, 0)).y());
-        QCOMPARE(filterLabel->mapTo(table->parentWidget(), QPoint(0, 0)).y(),
-                 groupLabels[0]->mapTo(table->parentWidget(), QPoint(0, 0)).y());
-        QVERIFY(groupLabels[1]->mapTo(table->parentWidget(), QPoint(0, groupLabels[1]->height())).y() < table->geometry().top());
+        QVERIFY(qAbs(filterLabel->mapTo(table->parentWidget(), QPoint(0, 0)).y() -
+                     start->mapTo(table->parentWidget(), QPoint(0, 0)).y()) <= 2);
         QVERIFY(remove->geometry().left() > start->geometry().right());
         QVERIFY(clearFinished->geometry().left() > remove->geometry().right());
         QVERIFY(cancelAll->geometry().left() > clearFinished->geometry().right());
@@ -295,8 +291,8 @@ void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() 
                 cancelAll->mapTo(table->parentWidget(), QPoint(cancelAll->width(), 0)).x());
         window.resize(900, 760);
         QCoreApplication::processEvents();
-        QVERIFY(groupLabels[1]->mapTo(table->parentWidget(), QPoint(0, 0)).y() >
-                groupLabels[0]->mapTo(table->parentWidget(), QPoint(0, 0)).y());
+        QVERIFY(start->mapTo(table->parentWidget(), QPoint(0, 0)).y() >
+                pauseSelected->mapTo(table->parentWidget(), QPoint(0, 0)).y());
     }
 void ModelLinkTest::downloadWithoutSelectionStaysOnParsePageAndExplainsWhy() {
         QTemporaryDir temporary;

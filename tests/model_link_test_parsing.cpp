@@ -560,7 +560,7 @@ void ModelLinkTest::canceledRepositoryTaskRequeuesWithFreshDownloadUrlAfterParti
             MainWindow window;
             window.taskController_.setGloballyPaused(true);
             auto *tasks = window.findChild<QTableWidget*>("taskTable");
-            auto *resume = window.findChild<QPushButton*>("resumeSelectedTasks");
+            auto *resume = window.findChild<QPushButton*>("pauseSelectedTasks");
             QVERIFY(tasks && resume);
             tasks->selectRow(0);
             resume->click();
