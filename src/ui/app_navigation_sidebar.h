@@ -11,6 +11,7 @@ public:
     explicit AppNavigationSidebar(QWidget *parent = nullptr);
 
     void setCurrentPage(int index);
+    void setDarkTheme(bool darkTheme);
     QString pageTitle(int index) const;
     QString pageDescription(int index) const;
 

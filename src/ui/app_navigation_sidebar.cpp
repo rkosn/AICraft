@@ -39,12 +39,6 @@ AppNavigationSidebar::AppNavigationSidebar(QWidget *parent) : QWidget(parent) {
     for (int index = 0; index < pageTitles.size(); ++index) {
         auto *button = new QPushButton(pageTitles[index], this);
         button->setObjectName("nav");
-        button->setStyleSheet(
-            "QPushButton#nav{color:#f1f6f7;background:transparent;border:0;"
-            "text-align:left;padding:12px}"
-            "QPushButton#nav:hover{color:#ffffff;background:#294653}"
-            "QPushButton#nav:checked{color:#ffffff;background:#087e83;"
-            "border-left:3px solid #51c5b0;padding-left:9px;font-weight:600}");
         button->setCheckable(true);
         group->addButton(button, index);
         buttons_.append(button);
@@ -53,11 +47,25 @@ AppNavigationSidebar::AppNavigationSidebar(QWidget *parent) : QWidget(parent) {
                 [this, index] { emit navigationRequested(index); });
     }
     setCurrentPage(0);
+    setDarkTheme(false);
 
     layout->addStretch();
     auto *footer = new QLabel("Windows · Qt 6", this);
     footer->setObjectName("muted");
     layout->addWidget(footer);
+}
+
+void AppNavigationSidebar::setDarkTheme(bool darkTheme) {
+    const QString textColor = darkTheme ? "#f1f6f7" : "#e5edf0";
+    const QString hoverBackground = darkTheme ? "#294653" : "#2b4652";
+    const QString selectedBackground = darkTheme ? "#087e83" : "#176a70";
+    const QString accent = darkTheme ? "#51c5b0" : "#81d9c6";
+    const QString style = QString(
+        "QPushButton#nav{color:%1;background:transparent;border:0;text-align:left;padding:12px}"
+        "QPushButton#nav:hover{color:#ffffff;background:%2}"
+        "QPushButton#nav:checked{color:#ffffff;background:%3;border-left:3px solid %4;"
+        "padding-left:9px;font-weight:600}").arg(textColor, hoverBackground, selectedBackground, accent);
+    for (auto *button : buttons_) button->setStyleSheet(style);
 }
 
 void AppNavigationSidebar::setCurrentPage(int index) {
