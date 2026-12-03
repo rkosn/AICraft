@@ -117,6 +117,7 @@ RepositoryFilePage::RepositoryFilePage(QWidget *parent) : QWidget(parent) {
     auto *none = new QPushButton("清除选择", this);
     none->setObjectName("clearFileSelection");
     auto *download = new QPushButton("下载所选文件", this);
+    download->setProperty("primaryAction", true);
     download->setObjectName("downloadSelectedFiles");
     auto *toolbar = new QWidget(this);
     toolbar->setObjectName("fileSelectionToolbar");

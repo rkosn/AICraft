@@ -2170,6 +2170,7 @@ void ModelLinkTest::modelAnalysisToolbarIsAboveFilesAndDownloadAction() {
         }
         QVERIFY(table && page && search && download && selectAll && clear);
         QCOMPARE(download->text(), QString("下载所选文件"));
+        QVERIFY(download->property("primaryAction").toBool());
         QCOMPARE(search->parentWidget()->objectName(), QString("fileSelectionToolbar"));
         QCOMPARE(download->parentWidget(), search->parentWidget());
         QVERIFY(download->mapTo(page, QPoint(0, download->height())).y() < table->mapTo(page, QPoint(0, 0)).y());

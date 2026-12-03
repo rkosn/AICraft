@@ -93,6 +93,7 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     resumeSelectedButton_->setObjectName("resumeSelectedTasks");
     removeSelectedButton_ = new QPushButton("删除任务", actions);
     removeSelectedButton_->setObjectName("removeSelectedTasks");
+    removeSelectedButton_->setProperty("destructiveAction", true);
     for (auto *button : {pauseSelectedButton_, resumeSelectedButton_, removeSelectedButton_})
         selectedActions->addWidget(button);
     selectedActions->addStretch();
@@ -102,8 +103,10 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     globalActions->addWidget(globalLabel);
     startAllButton_ = new QPushButton("全部开始下载", actions);
     startAllButton_->setObjectName("allStartDownloads");
+    startAllButton_->setProperty("primaryAction", true);
     deleteAllButton_ = new QPushButton("全部删除", actions);
     deleteAllButton_->setObjectName("deleteAllTasks");
+    deleteAllButton_->setProperty("destructiveAction", true);
     clearFinishedButton_ = new QPushButton("清除已完成", actions);
     clearFinishedButton_->setObjectName("clearFinishedTasks");
     pauseAllButton_ = new QPushButton("暂停全部下载", actions);
@@ -111,6 +114,7 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     pauseAllButton_->setObjectName("pauseDownloads");
     cancelAllButton_ = new QPushButton("取消全部下载", actions);
     cancelAllButton_->setObjectName("cancelDownloads");
+    cancelAllButton_->setProperty("destructiveAction", true);
     for (auto *button : {startAllButton_, deleteAllButton_, clearFinishedButton_, pauseAllButton_, cancelAllButton_})
         globalActions->addWidget(button);
     globalActions->addStretch();

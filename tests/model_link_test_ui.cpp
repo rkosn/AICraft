@@ -267,6 +267,8 @@ void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() 
         QCOMPARE(groupLabels.size(), 2);
         QVERIFY(selectedLabel);
         QCOMPARE(start->text(), QString("全部开始下载"));
+        QVERIFY(start->property("primaryAction").toBool());
+        QVERIFY(remove->property("destructiveAction").toBool());
         QCOMPARE(selectedLabel->text(), QString("批量操作"));
         QCOMPARE(pauseSelected->text(), QString("暂停任务"));
         QCOMPARE(selectedStart->text(), QString("继续/重试"));

@@ -105,6 +105,7 @@ void ComfyPluginPage::setInstalledPlugins(const QVector<InstalledComfyPlugin> &p
         auto *update = new QPushButton("更新", actions);
         auto *dependencies = new QPushButton("依赖", actions);
         auto *remove = new QPushButton("卸载", actions);
+        remove->setProperty("destructiveAction", true);
         open->setFixedSize(90, 36);
         update->setFixedSize(58, 36);
         dependencies->setFixedSize(58, 36);
@@ -192,6 +193,7 @@ ComfyPluginPage::ComfyPluginPage(QWidget *parent) : QWidget(parent) {
     searchInput_->setPlaceholderText("搜索关键词，或粘贴 GitHub / GitLab 仓库地址或 git clone 命令");
     searchButton_ = new QPushButton("搜索 / 安装", searchView);
     searchButton_->setObjectName("searchComfyPlugins");
+    searchButton_->setProperty("primaryAction", true);
     searchRow->addWidget(searchInput_, 1);
     searchRow->addWidget(searchButton_);
     searchLayout->addLayout(searchRow);
