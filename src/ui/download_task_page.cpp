@@ -11,9 +11,68 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QItemSelectionModel>
+#include <QLayoutItem>
 #include <QSettings>
+#include <QSizePolicy>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
+
+namespace {
+class FlowLayout final : public QLayout {
+public:
+    explicit FlowLayout(QWidget *parent, int spacing = 8) : QLayout(parent), spacing_(spacing) {
+        setContentsMargins(0, 0, 0, 0);
+    }
+    ~FlowLayout() override {
+        while (auto *item = takeAt(0)) delete item;
+    }
+    void addItem(QLayoutItem *item) override { items_.append(item); }
+    int count() const override { return items_.size(); }
+    QLayoutItem *itemAt(int index) const override { return items_.value(index); }
+    QLayoutItem *takeAt(int index) override {
+        return index >= 0 && index < items_.size() ? items_.takeAt(index) : nullptr;
+    }
+    Qt::Orientations expandingDirections() const override { return {}; }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override { return doLayout(QRect(0, 0, width, 0), true); }
+    QSize sizeHint() const override { return minimumSize(); }
+    QSize minimumSize() const override {
+        QSize size;
+        for (const auto *item : items_) size = size.expandedTo(item->minimumSize());
+        const auto margins = contentsMargins();
+        return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
+    }
+    void setGeometry(const QRect &rect) override {
+        QLayout::setGeometry(rect);
+        doLayout(rect, false);
+    }
+
+private:
+    int doLayout(const QRect &rect, bool testOnly) const {
+        const auto margins = contentsMargins();
+        QRect area = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom());
+        int x = area.x();
+        int y = area.y();
+        int lineHeight = 0;
+        for (auto *item : items_) {
+            const QSize size = item->sizeHint();
+            const int nextX = x + size.width() + spacing_;
+            if (nextX - spacing_ > area.right() + 1 && lineHeight > 0) {
+                x = area.x();
+                y += lineHeight + spacing_;
+                lineHeight = 0;
+            }
+            if (!testOnly) item->setGeometry(QRect(QPoint(x, y), size));
+            x += size.width() + spacing_;
+            lineHeight = qMax(lineHeight, size.height());
+        }
+        return y + lineHeight - rect.y() + margins.bottom();
+    }
+
+    QList<QLayoutItem *> items_;
+    int spacing_;
+};
+}
 
 DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     setObjectName("downloadTasksPage");
@@ -21,22 +80,25 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
 
-    auto *filterRow = new QHBoxLayout;
-    auto *filterLabel = new QLabel("状态", this);
+    auto *actions = new QWidget(this);
+    actions->setObjectName("taskActions");
+    auto *actionsLayout = new FlowLayout(actions, 8);
+    auto *filterGroup = new QWidget(actions);
+    filterGroup->setObjectName("taskFilterGroup");
+    auto *filterLayout = new QHBoxLayout(filterGroup);
+    filterLayout->setContentsMargins(0, 0, 0, 0);
+    filterLayout->setSpacing(6);
+    auto *filterLabel = new QLabel("状态", filterGroup);
     filterLabel->setObjectName("taskFilterLabel");
-    statusFilter_ = new QComboBox(this);
+    statusFilter_ = new QComboBox(filterGroup);
     statusFilter_->setObjectName("taskStatusFilter");
     statusFilter_->addItems({"全部任务", "下载中", "排队中", "已暂停", "已完成", "失败", "已取消"});
-    selectionSummary_ = new QLabel("已选 0 项", this);
+    selectionSummary_ = new QLabel("已选 0 项", filterGroup);
     selectionSummary_->setObjectName("taskSelectionSummary");
-    auto *hint = new QLabel("右键管理任务 · 拖动表头调整列宽", this);
-    hint->setObjectName("taskHint");
-    filterRow->addWidget(filterLabel);
-    filterRow->addWidget(statusFilter_);
-    filterRow->addWidget(selectionSummary_);
-    filterRow->addStretch();
-    filterRow->addWidget(hint);
-    layout->addLayout(filterRow);
+    filterLayout->addWidget(filterLabel);
+    filterLayout->addWidget(statusFilter_);
+    filterLayout->addWidget(selectionSummary_);
+    actionsLayout->addWidget(filterGroup);
 
     table_ = new TaskTableWidget(0, 9, this);
     table_->setObjectName("taskTable");
@@ -73,54 +135,56 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, "AICraft", "Downloader");
     table_->restoreColumnLayout(settings);
 
-    auto *actions = new QWidget(this);
-    actions->setObjectName("taskActions");
-    auto *actionsLayout = new QVBoxLayout(actions);
-    actionsLayout->setContentsMargins(0, 0, 0, 0);
-    actionsLayout->setSpacing(6);
-    auto *selectedActions = new QHBoxLayout;
-    selectedActions->setObjectName("taskSelectionActions");
-    auto *globalActions = new QHBoxLayout;
-    globalActions->setObjectName("taskGlobalActions");
-
-    auto *selectedLabel = new QLabel("批量操作", actions);
+    auto *selectedGroup = new QWidget(actions);
+    selectedGroup->setObjectName("taskSelectionActions");
+    auto *selectedActions = new QHBoxLayout(selectedGroup);
+    selectedActions->setContentsMargins(0, 0, 0, 0);
+    selectedActions->setSpacing(6);
+    auto *selectedLabel = new QLabel("批量操作", selectedGroup);
     selectedLabel->setObjectName("taskActionGroupLabel");
     selectedActions->addWidget(selectedLabel);
-    pauseSelectedButton_ = new QPushButton("暂停任务", actions);
+    pauseSelectedButton_ = new QPushButton("暂停任务", selectedGroup);
     pauseSelectedButton_->setObjectName("pauseSelectedTasks");
-    resumeSelectedButton_ = new QPushButton("继续/重试", actions);
+    resumeSelectedButton_ = new QPushButton("继续/重试", selectedGroup);
     resumeSelectedButton_->setToolTip("暂停任务从已有进度继续；失败或取消任务会重新获取下载链接后重试。");
     resumeSelectedButton_->setObjectName("resumeSelectedTasks");
-    removeSelectedButton_ = new QPushButton("删除任务", actions);
+    removeSelectedButton_ = new QPushButton("删除任务", selectedGroup);
     removeSelectedButton_->setObjectName("removeSelectedTasks");
     removeSelectedButton_->setProperty("destructiveAction", true);
     for (auto *button : {pauseSelectedButton_, resumeSelectedButton_, removeSelectedButton_})
         selectedActions->addWidget(button);
-    selectedActions->addStretch();
+    actionsLayout->addWidget(selectedGroup);
 
-    auto *globalLabel = new QLabel("全部任务", actions);
+    auto *globalGroup = new QWidget(actions);
+    globalGroup->setObjectName("taskGlobalActions");
+    auto *globalActions = new QHBoxLayout(globalGroup);
+    globalActions->setContentsMargins(0, 0, 0, 0);
+    globalActions->setSpacing(6);
+    auto *globalLabel = new QLabel("全部任务", globalGroup);
     globalLabel->setObjectName("taskActionGroupLabel");
     globalActions->addWidget(globalLabel);
-    startAllButton_ = new QPushButton("全部开始下载", actions);
+    startAllButton_ = new QPushButton("全部开始下载", globalGroup);
     startAllButton_->setObjectName("allStartDownloads");
     startAllButton_->setProperty("primaryAction", true);
-    deleteAllButton_ = new QPushButton("全部删除", actions);
+    deleteAllButton_ = new QPushButton("全部删除", globalGroup);
     deleteAllButton_->setObjectName("deleteAllTasks");
     deleteAllButton_->setProperty("destructiveAction", true);
-    clearFinishedButton_ = new QPushButton("清除已完成", actions);
+    clearFinishedButton_ = new QPushButton("清除已完成", globalGroup);
     clearFinishedButton_->setObjectName("clearFinishedTasks");
-    pauseAllButton_ = new QPushButton("暂停全部下载", actions);
+    pauseAllButton_ = new QPushButton("暂停全部下载", globalGroup);
     pauseAllButton_->setToolTip("暂停所有正在下载的任务；再次点击后继续全部任务。");
     pauseAllButton_->setObjectName("pauseDownloads");
-    cancelAllButton_ = new QPushButton("取消全部下载", actions);
+    cancelAllButton_ = new QPushButton("取消全部下载", globalGroup);
     cancelAllButton_->setObjectName("cancelDownloads");
     cancelAllButton_->setProperty("destructiveAction", true);
     for (auto *button : {startAllButton_, deleteAllButton_, clearFinishedButton_, pauseAllButton_, cancelAllButton_})
         globalActions->addWidget(button);
-    globalActions->addStretch();
-    actionsLayout->addLayout(selectedActions);
-    actionsLayout->addLayout(globalActions);
-    layout->insertWidget(1, actions);
+    actionsLayout->addWidget(globalGroup);
+    auto *hint = new QLabel("右键管理 · 拖动表头调整列宽", actions);
+    hint->setObjectName("taskHint");
+    actionsLayout->addWidget(hint);
+    layout->insertWidget(0, actions);
+    table_->setMinimumHeight(220);
 
     connect(pauseSelectedButton_, &QPushButton::clicked, this, &DownloadTaskPage::pauseSelectedRequested);
     connect(resumeSelectedButton_, &QPushButton::clicked, this, &DownloadTaskPage::resumeSelectedRequested);

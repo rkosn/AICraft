@@ -248,7 +248,7 @@ void ModelLinkTest::mainWindowHasSeparatedNavigationPages() {
     }
 void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() {
         MainWindow window;
-        window.resize(1280, 760);
+        window.resize(1600, 760);
         window.show();
         window.findChildren<QPushButton*>("nav")[1]->click();
         QCoreApplication::processEvents();
@@ -262,10 +262,12 @@ void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() 
         auto *pauseAll = window.findChild<QPushButton*>("pauseDownloads");
         auto *cancelAll = window.findChild<QPushButton*>("cancelDownloads");
         auto *selectedLabel = window.findChild<QLabel*>("taskActionGroupLabel");
+        auto *statusFilter = window.findChild<QComboBox*>("taskStatusFilter");
+        auto *filterLabel = window.findChild<QLabel*>("taskFilterLabel");
         const auto groupLabels = window.findChildren<QLabel*>("taskActionGroupLabel");
         QVERIFY(table && start && remove && pauseSelected && selectedStart && removeSelected && clearFinished && pauseAll && cancelAll);
         QCOMPARE(groupLabels.size(), 2);
-        QVERIFY(selectedLabel);
+        QVERIFY(selectedLabel && statusFilter && filterLabel);
         QCOMPARE(start->text(), QString("全部开始下载"));
         QVERIFY(start->property("primaryAction").toBool());
         QVERIFY(remove->property("destructiveAction").toBool());
@@ -275,12 +277,19 @@ void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() 
         QCOMPARE(removeSelected->text(), QString("删除任务"));
         QVERIFY(start->mapTo(table->parentWidget(), QPoint(0, start->height())).y() < table->geometry().top());
         QVERIFY(remove->mapTo(table->parentWidget(), QPoint(0, remove->height())).y() < table->geometry().top());
-        QVERIFY(groupLabels[0]->geometry().top() < groupLabels[1]->geometry().top());
+        QCOMPARE(groupLabels[0]->mapTo(table->parentWidget(), QPoint(0, 0)).y(),
+                 groupLabels[1]->mapTo(table->parentWidget(), QPoint(0, 0)).y());
+        QCOMPARE(filterLabel->mapTo(table->parentWidget(), QPoint(0, 0)).y(),
+                 groupLabels[0]->mapTo(table->parentWidget(), QPoint(0, 0)).y());
         QVERIFY(groupLabels[1]->mapTo(table->parentWidget(), QPoint(0, groupLabels[1]->height())).y() < table->geometry().top());
         QVERIFY(pauseAll->geometry().left() > clearFinished->geometry().right());
         QVERIFY(pauseAll->geometry().left() - clearFinished->geometry().right() < 40);
         QVERIFY(cancelAll->geometry().left() > pauseAll->geometry().right());
         QVERIFY(cancelAll->geometry().left() - pauseAll->geometry().right() < 40);
+        window.resize(900, 760);
+        QCoreApplication::processEvents();
+        QVERIFY(groupLabels[1]->mapTo(table->parentWidget(), QPoint(0, 0)).y() >
+                groupLabels[0]->mapTo(table->parentWidget(), QPoint(0, 0)).y());
     }
 void ModelLinkTest::downloadWithoutSelectionStaysOnParsePageAndExplainsWhy() {
         QTemporaryDir temporary;
