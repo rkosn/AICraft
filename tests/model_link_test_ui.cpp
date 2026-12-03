@@ -384,10 +384,18 @@ void ModelLinkTest::settingsFieldsAndThemeActionRemainVisible() {
         auto *scroll = window.findChild<QScrollArea*>("settingsScroll");
         auto *theme = window.findChild<QPushButton*>("themeToggle");
         auto *folder = window.findChild<QLineEdit*>("downloadDirectory");
+        auto *downloadBrowse = window.findChild<QPushButton*>("chooseDownloadDirectory");
         auto *comfyRoot = window.findChild<QLineEdit*>("comfyRootDirectory");
         auto *comfyPython = window.findChild<QLineEdit*>("comfyPythonPath");
+        auto *comfyBrowse = window.findChild<QPushButton*>("chooseComfyDirectory");
+        auto *pythonBrowse = window.findChild<QPushButton*>("chooseComfyPython");
         auto *autoDependencies = window.findChild<QCheckBox*>("autoInstallComfyDependencies");
-        QVERIFY(scroll && theme && folder && comfyRoot && comfyPython && autoDependencies);
+        QVERIFY(scroll && theme && folder && downloadBrowse && comfyRoot && comfyPython &&
+                comfyBrowse && pythonBrowse && autoDependencies);
+        QCOMPARE(downloadBrowse->width(), 108);
+        QCOMPARE(comfyBrowse->width(), 108);
+        QCOMPARE(pythonBrowse->width(), 108);
+        QVERIFY(downloadBrowse->height() >= 40);
         QVERIFY(!autoDependencies->isChecked());
         QVERIFY(autoDependencies->styleSheet().isEmpty());
         auto *gitProxy=window.findChild<QCheckBox*>("gitProxyEnabled");

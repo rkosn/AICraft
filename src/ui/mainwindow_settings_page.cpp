@@ -94,6 +94,9 @@ QWidget *MainWindow::buildSettingsPage() {
      saveDownloadDirectory(settings, effectiveDirectory);
  folder_->setObjectName("downloadDirectory");
  auto *browse = new QPushButton("选择目录");
+ browse->setObjectName("chooseDownloadDirectory");
+ browse->setFixedWidth(108);
+ browse->setMinimumHeight(40);
  auto *directoryRow = new QHBoxLayout;
  directoryRow->setContentsMargins(0, 0, 0, 0);
  directoryRow->setSpacing(8);
@@ -111,9 +114,11 @@ QWidget *MainWindow::buildSettingsPage() {
 
  comfyRoot_=new QLineEdit(settings.value("comfyUiRoot").toString()); comfyRoot_->setObjectName("comfyRootDirectory"); comfyRoot_->setPlaceholderText("选择 ComfyUI 根目录");
  auto *browseComfy=new QPushButton("浏览…"); browseComfy->setObjectName("chooseComfyDirectory");
+ browseComfy->setFixedWidth(108); browseComfy->setMinimumHeight(40);
  auto *comfyRootRow=new QHBoxLayout; comfyRootRow->addWidget(comfyRoot_,1); comfyRootRow->addWidget(browseComfy);
  comfyPython_=new QLineEdit(settings.value("comfyPythonPath").toString()); comfyPython_->setObjectName("comfyPythonPath"); comfyPython_->setPlaceholderText("例如 ComfyUI\\python_embeded\\python.exe");
  auto *browsePython=new QPushButton("浏览…"); browsePython->setObjectName("chooseComfyPython");
+ browsePython->setFixedWidth(108); browsePython->setMinimumHeight(40);
  auto *pythonRow=new QHBoxLayout; pythonRow->addWidget(comfyPython_,1); pythonRow->addWidget(browsePython);
  auto *comfyPanel=new QWidget; auto *comfyLayout=new QFormLayout(comfyPanel); comfyLayout->setContentsMargins(16,16,16,16); comfyLayout->setVerticalSpacing(14);
  comfyLayout->addRow("ComfyUI 目录",comfyRootRow); comfyLayout->addRow("ComfyUI Python",pythonRow);
