@@ -244,7 +244,7 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  connect(taskFilter_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateTaskFilter(); });
  connect(tasks_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
      if (item->column() == 0) item->setToolTip(item->text());
-     if (item->column() == 3) { item->setToolTip(item->text()); updateTaskFilter(); }
+     if (item->column() == 3) { item->setToolTip(item->text()); updateTaskFilter(); updateTaskSelectionActions(); }
  });
  auto *taskTable = static_cast<TaskTableWidget*>(tasks_);
  taskTable->selectionDragFinished = [this] { updateTaskSelectionActions(); };
@@ -362,7 +362,7 @@ taskHeader->setSectionsMovable(true); taskHeader->setSectionsClickable(true); ta
  connect(repositoryFilePage_, &RepositoryFilePage::columnsResized, this, [this] {
      if (columnWidthSaveTimer_) columnWidthSaveTimer_->start();
  });
- connect(taskPage,&DownloadTaskPage::cancelAllRequested,this,[this,pause]{taskController_.setGloballyPaused(false);pause->setText("暂停全部下载");while(taskController_.hasPending()){const auto job=taskController_.takeNext();tasks_->item(job.row,3)->setText("已取消");tasks_->item(job.row,2)->setText("—");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text().startsWith("等待自动重试")){tasks_->item(row,2)->setText("—");tasks_->item(row,3)->setText("已取消");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text()=="校验中"){verificationCoordinator_->cancel(row);tasks_->item(row,3)->setText("取消中");}rangeTransferCoordinator_->cancelAll();singleTransferCoordinator_->cancelAll(false);status_->setText("已取消下载任务。");persistTaskHistory();}); connect(taskPage,&DownloadTaskPage::pauseAllRequested,this,[this,pause]{taskController_.toggleGlobalPause();for(int row:rangeTransferCoordinator_->rows())rangeTransferCoordinator_->setPaused(row,taskController_.isTaskPaused(row));for(auto *session:singleTransferCoordinator_->sessions())session->setPaused(taskController_.isTaskPaused(session->reply()->property("taskRow").toInt()));for(int row=0;row<tasks_->rowCount();++row){const QString state=tasks_->item(row,3)->text();if(state!="下载中"&&state!="已暂停")continue;const bool rowPaused=taskController_.isTaskPaused(row);tasks_->item(row,3)->setText(rowPaused?"已暂停":"下载中");if(rowPaused){tasks_->item(row,6)->setText("—");tasks_->item(row,8)->setText("—");}}pause->setText(taskController_.isGloballyPaused()?"继续全部下载":"暂停全部下载");status_->setText(taskController_.isGloballyPaused()?"所有下载已暂停。":"所有下载已继续。");if(!taskController_.isGloballyPaused())startQueuedDownloads();persistTaskHistory();}); connect(taskPage,&DownloadTaskPage::clearFinishedRequested,this,[this]{QStringList states;for(int row=0;row<tasks_->rowCount();++row)states.append(tasks_->item(row,3)->text());const auto plan=DownloadTaskController::clearFinishedPlan(states);if(plan.blockedByActiveTasks){status_->setText("请等待活动任务结束后再清理已完成任务。");return;}if(plan.rows.isEmpty()){status_->setText("没有已完成或已取消的任务。");return;}if(QMessageBox::question(this,"清除已完成任务",QString("将删除 %1 条已完成或已取消记录；失败任务会保留。是否继续？").arg(plan.rows.size()),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){status_->setText("已取消清理。");return;}if (progressPresenter_) progressPresenter_->clearPending();const auto oldJobs=downloadJobs_;QSet<int> removedRows;for(const int row:plan.rows){removedRows.insert(row);tasks_->removeRow(row);}const auto remap=DownloadTaskController::remapRemainingJobs(oldJobs, tasks_->rowCount()+removedRows.size(), removedRows);downloadJobs_=remap.jobsByNewRow;rangeDisabledRows_=remapRowSet(rangeDisabledRows_,remap.oldToNew);taskController_.remapRows(remap.oldToNew);status_->setText("已清除完成和已取消的任务。");persistTaskHistory();});
+ connect(taskPage,&DownloadTaskPage::cancelAllRequested,this,[this,pause]{taskController_.setGloballyPaused(false);updateTaskSelectionActions();while(taskController_.hasPending()){const auto job=taskController_.takeNext();tasks_->item(job.row,3)->setText("已取消");tasks_->item(job.row,2)->setText("—");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text().startsWith("等待自动重试")){tasks_->item(row,2)->setText("—");tasks_->item(row,3)->setText("已取消");}for(int row=0;row<tasks_->rowCount();++row)if(tasks_->item(row,3)->text()=="校验中"){verificationCoordinator_->cancel(row);tasks_->item(row,3)->setText("取消中");}rangeTransferCoordinator_->cancelAll();singleTransferCoordinator_->cancelAll(false);status_->setText("已取消下载任务。");persistTaskHistory();}); connect(taskPage,&DownloadTaskPage::pauseAllRequested,this,&MainWindow::togglePauseAllDownloads); connect(taskPage,&DownloadTaskPage::clearFinishedRequested,this,[this]{QStringList states;for(int row=0;row<tasks_->rowCount();++row)states.append(tasks_->item(row,3)->text());const auto plan=DownloadTaskController::clearFinishedPlan(states);if(plan.blockedByActiveTasks){status_->setText("请等待活动任务结束后再清理已完成任务。");return;}if(plan.rows.isEmpty()){status_->setText("没有已完成或已取消的任务。");return;}if(QMessageBox::question(this,"清除已完成任务",QString("将删除 %1 条已完成或已取消记录；失败任务会保留。是否继续？").arg(plan.rows.size()),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){status_->setText("已取消清理。");return;}if (progressPresenter_) progressPresenter_->clearPending();const auto oldJobs=downloadJobs_;QSet<int> removedRows;for(const int row:plan.rows){removedRows.insert(row);tasks_->removeRow(row);}const auto remap=DownloadTaskController::remapRemainingJobs(oldJobs, tasks_->rowCount()+removedRows.size(), removedRows);downloadJobs_=remap.jobsByNewRow;rangeDisabledRows_=remapRowSet(rangeDisabledRows_,remap.oldToNew);taskController_.remapRows(remap.oldToNew);status_->setText("已清除完成和已取消的任务。");persistTaskHistory();});
  applyTheme();
  restoreTaskHistory();
 }
@@ -700,11 +700,30 @@ void MainWindow::removeSelectedTasks() {
     persistTaskHistory();
     startQueuedDownloads();
 }
-void MainWindow::startAllDownloads() {
-    if (taskController_.isGloballyPaused()) {
-        if (auto *globalPause = findChild<QPushButton*>("pauseDownloads")) globalPause->click();
-        else taskController_.setGloballyPaused(false);
+void MainWindow::togglePauseAllDownloads() {
+    taskController_.toggleGlobalPause();
+    for (int row : rangeTransferCoordinator_->rows())
+        rangeTransferCoordinator_->setPaused(row, taskController_.isTaskPaused(row));
+    for (auto *session : singleTransferCoordinator_->sessions())
+        session->setPaused(taskController_.isTaskPaused(session->reply()->property("taskRow").toInt()));
+    for (int row = 0; row < tasks_->rowCount(); ++row) {
+        const QString state = tasks_->item(row, 3)->text();
+        if (state != "下载中" && state != "已暂停") continue;
+        const bool rowPaused = taskController_.isTaskPaused(row);
+        tasks_->item(row, 3)->setText(rowPaused ? "已暂停" : "下载中");
+        if (rowPaused) {
+            tasks_->item(row, 6)->setText("—");
+            tasks_->item(row, 8)->setText("—");
+        }
     }
+    status_->setText(taskController_.isGloballyPaused() ? "所有下载已暂停。" : "所有下载已继续。");
+    if (!taskController_.isGloballyPaused()) startQueuedDownloads();
+    updateTaskSelectionActions();
+    persistTaskHistory();
+}
+
+void MainWindow::startAllDownloads() {
+    if (taskController_.isGloballyPaused()) togglePauseAllDownloads();
     int started = 0;
     int duplicateSkipped = 0;
     QStringList states;

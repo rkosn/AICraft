@@ -82,6 +82,7 @@ private slots:
     void pauseSelectedTasks();
     void removeSelectedTasks();
     void startAllDownloads();
+    void togglePauseAllDownloads();
     void deleteAllTasks();
     void pauseTask(int row);
     void continueTask(int row);

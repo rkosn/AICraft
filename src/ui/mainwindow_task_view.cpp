@@ -117,8 +117,24 @@ void MainWindow::updateTaskSelectionActions() {
         states.append(statusItem->text());
     }
     const auto actions = DownloadTaskController::selectionActions(states);
-    if (auto *button = findChild<QPushButton*>("pauseSelectedTasks")) button->setEnabled(actions.canPause);
-    if (auto *button = findChild<QPushButton*>("resumeSelectedTasks")) button->setEnabled(actions.canContinue);
+    if (auto *button = findChild<QPushButton*>("pauseSelectedTasks")) {
+        const bool pausing = actions.canPause;
+        button->setText(pausing ? "暂停" : "开始/重试");
+        button->setToolTip(pausing ? "暂停所选活动任务。" : "继续暂停任务，或重新获取链接重试失败/取消任务。");
+        button->setEnabled(actions.canPause || actions.canContinue);
+    }
     if (auto *button = findChild<QPushButton*>("removeSelectedTasks")) button->setEnabled(actions.canRemove);
+
+    QStringList allStates;
+    for (int row = 0; row < tasks_->rowCount(); ++row) {
+        const auto *item = tasks_->item(row, 3);
+        if (item) allStates.append(item->text());
+    }
+    const auto globalActions = DownloadTaskController::selectionActions(allStates);
+    if (auto *button = findChild<QPushButton*>("allStartDownloads")) {
+        const bool pausing = !taskController_.isGloballyPaused() && globalActions.canPause;
+        button->setText(pausing ? "暂停" : "开始");
+        button->setToolTip(pausing ? "暂停全部活动任务。" : "开始或继续全部可运行任务。");
+    }
 }
 

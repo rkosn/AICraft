@@ -12,16 +12,21 @@ void ModelLinkTest::downloadTaskPageEmitsActionRequests() {
     QSignalSpy pauseAll(&page, &DownloadTaskPage::pauseAllRequested);
     QSignalSpy cancelAll(&page, &DownloadTaskPage::cancelAllRequested);
     page.pauseSelectedButton()->click();
+    page.pauseSelectedButton()->setText("开始/重试");
     page.resumeSelectedButton()->click();
     page.removeSelectedButton()->click();
     page.startAllButton()->click();
     page.deleteAllButton()->click();
     page.clearFinishedButton()->click();
+    page.pauseAllButton()->setText("暂停");
+    page.pauseAllButton()->click();
+    page.pauseAllButton()->setText("开始");
     page.pauseAllButton()->click();
     page.cancelAllButton()->click();
-    for (const QSignalSpy *spy : {&pauseSelected, &resumeSelected, &removeSelected, &startAll,
+    for (const QSignalSpy *spy : {&pauseSelected, &resumeSelected, &removeSelected,
                                    &deleteAll, &clearFinished, &pauseAll, &cancelAll})
         QCOMPARE(spy->size(), 1);
+    QCOMPARE(startAll.size(), 2);
 }
 
 void ModelLinkTest::appNavigationSidebarEmitsRequestsAndTracksTheCurrentPage() {
@@ -256,10 +261,10 @@ void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() 
         auto *start = window.findChild<QPushButton*>("allStartDownloads");
         auto *pauseSelected = window.findChild<QPushButton*>("pauseSelectedTasks");
         auto *remove = window.findChild<QPushButton*>("deleteAllTasks");
-        auto *selectedStart = window.findChild<QPushButton*>("resumeSelectedTasks");
+        auto *selectedStart = pauseSelected;
         auto *removeSelected = window.findChild<QPushButton*>("removeSelectedTasks");
         auto *clearFinished = window.findChild<QPushButton*>("clearFinishedTasks");
-        auto *pauseAll = window.findChild<QPushButton*>("pauseDownloads");
+        auto *pauseAll = start;
         auto *cancelAll = window.findChild<QPushButton*>("cancelDownloads");
         auto *selectedLabel = window.findChild<QLabel*>("taskActionGroupLabel");
         auto *statusFilter = window.findChild<QComboBox*>("taskStatusFilter");
@@ -268,12 +273,13 @@ void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() 
         QVERIFY(table && start && remove && pauseSelected && selectedStart && removeSelected && clearFinished && pauseAll && cancelAll);
         QCOMPARE(groupLabels.size(), 2);
         QVERIFY(selectedLabel && statusFilter && filterLabel);
-        QCOMPARE(start->text(), QString("全部开始下载"));
+        QCOMPARE(start->text(), QString("开始"));
         QVERIFY(start->property("primaryAction").toBool());
         QVERIFY(remove->property("destructiveAction").toBool());
         QCOMPARE(selectedLabel->text(), QString("批量操作"));
-        QCOMPARE(pauseSelected->text(), QString("暂停任务"));
-        QCOMPARE(selectedStart->text(), QString("继续/重试"));
+        QVERIFY(pauseSelected == selectedStart);
+        QCOMPARE(pauseSelected->text(), QString("开始/重试"));
+        QVERIFY(pauseAll == start);
         QCOMPARE(removeSelected->text(), QString("删除任务"));
         QVERIFY(start->mapTo(table->parentWidget(), QPoint(0, start->height())).y() < table->geometry().top());
         QVERIFY(remove->mapTo(table->parentWidget(), QPoint(0, remove->height())).y() < table->geometry().top());
@@ -282,10 +288,11 @@ void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() 
         QCOMPARE(filterLabel->mapTo(table->parentWidget(), QPoint(0, 0)).y(),
                  groupLabels[0]->mapTo(table->parentWidget(), QPoint(0, 0)).y());
         QVERIFY(groupLabels[1]->mapTo(table->parentWidget(), QPoint(0, groupLabels[1]->height())).y() < table->geometry().top());
-        QVERIFY(pauseAll->geometry().left() > clearFinished->geometry().right());
-        QVERIFY(pauseAll->geometry().left() - clearFinished->geometry().right() < 40);
-        QVERIFY(cancelAll->geometry().left() > pauseAll->geometry().right());
-        QVERIFY(cancelAll->geometry().left() - pauseAll->geometry().right() < 40);
+        QVERIFY(remove->geometry().left() > start->geometry().right());
+        QVERIFY(clearFinished->geometry().left() > remove->geometry().right());
+        QVERIFY(cancelAll->geometry().left() > clearFinished->geometry().right());
+        QVERIFY(statusFilter->mapTo(table->parentWidget(), QPoint(0, 0)).x() >
+                cancelAll->mapTo(table->parentWidget(), QPoint(cancelAll->width(), 0)).x());
         window.resize(900, 760);
         QCoreApplication::processEvents();
         QVERIFY(groupLabels[1]->mapTo(table->parentWidget(), QPoint(0, 0)).y() >
@@ -746,12 +753,12 @@ void ModelLinkTest::downloadTaskPageBuildsTheExpectedTaskControls() {
         QCOMPARE(page.statusFilter()->count(), 7);
         QCOMPARE(page.selectionSummary()->text(), QString("已选 0 项"));
         QCOMPARE(page.pauseSelectedButton()->objectName(), QString("pauseSelectedTasks"));
-        QCOMPARE(page.resumeSelectedButton()->objectName(), QString("resumeSelectedTasks"));
+        QCOMPARE(page.resumeSelectedButton(), page.pauseSelectedButton());
         QCOMPARE(page.removeSelectedButton()->objectName(), QString("removeSelectedTasks"));
         QCOMPARE(page.startAllButton()->objectName(), QString("allStartDownloads"));
         QCOMPARE(page.deleteAllButton()->objectName(), QString("deleteAllTasks"));
         QCOMPARE(page.clearFinishedButton()->objectName(), QString("clearFinishedTasks"));
-        QCOMPARE(page.pauseAllButton()->objectName(), QString("pauseDownloads"));
+        QCOMPARE(page.pauseAllButton(), page.startAllButton());
         QCOMPARE(page.cancelAllButton()->objectName(), QString("cancelDownloads"));
     }
 void ModelLinkTest::mouseClicksDoNotLeaveFocusFramesOnButtonsOrTables() {
@@ -798,7 +805,7 @@ void ModelLinkTest::taskStatusFilterHidesUnmatchedRowsAndSelectionActionsTrackSe
         MainWindow window;
         auto *table = window.findChild<QTableWidget*>("taskTable");
         auto *filter = window.findChild<QComboBox*>("taskStatusFilter");
-        auto *resume = window.findChild<QPushButton*>("resumeSelectedTasks");
+        auto *resume = window.findChild<QPushButton*>("pauseSelectedTasks");
         auto *remove = window.findChild<QPushButton*>("removeSelectedTasks");
         auto *selectionSummary = window.findChild<QLabel*>("taskSelectionSummary");
         QVERIFY(table && filter && resume && remove && selectionSummary);

@@ -1795,7 +1795,7 @@ void ModelLinkTest::pauseStopsWritesAndResumeCompletesFile() {
             if (line->placeholderText().contains("粘贴")) input = line;
         auto *files = window.findChild<QTableWidget*>("fileTable");
         auto *tasks = window.findChild<QTableWidget*>("taskTable");
-        auto *pause = window.findChild<QPushButton*>("pauseDownloads");
+        auto *pause = window.findChild<QPushButton*>("allStartDownloads");
         QVERIFY(directory && input && files && tasks && pause);
         directory->setText(temporary.path());
         input->setText(QString("http://127.0.0.1:%1/pause.bin").arg(server.serverPort()));
@@ -3457,7 +3457,7 @@ void ModelLinkTest::selectedInterruptedTaskCanBeContinued() {
         {
             MainWindow window;
             auto *tasks = window.findChild<QTableWidget*>("taskTable");
-            auto *resume = window.findChild<QPushButton*>("resumeSelectedTasks");
+            auto *resume = window.findChild<QPushButton*>("pauseSelectedTasks");
             QVERIFY(tasks && resume);
             QCOMPARE(tasks->item(0, 3)->text(), QString("上次运行中断（未自动恢复）"));
             tasks->selectRow(0);
@@ -3489,7 +3489,7 @@ void ModelLinkTest::canceledDownloadCanBeQueuedAgain() {
             MainWindow window;
             window.taskController_.setGloballyPaused(true);
             auto *tasks = window.findChild<QTableWidget*>("taskTable");
-            auto *resume = window.findChild<QPushButton*>("resumeSelectedTasks");
+            auto *resume = window.findChild<QPushButton*>("pauseSelectedTasks");
             auto *filter = window.findChild<QComboBox*>("taskStatusFilter");
             QVERIFY(tasks && resume && filter);
             QCOMPARE(filter->findText("已取消") >= 0, true);
@@ -3715,30 +3715,30 @@ void ModelLinkTest::resumingGlobalDownloadsStartsQueuedWork() {
                         4, 0, false, "直接链接"};
         window.downloadJobs_.insert(0, job);
         window.taskController_.enqueue(job);
-        auto *toggle = window.findChild<QPushButton*>("pauseDownloads");
+        auto *toggle = window.findChild<QPushButton*>("allStartDownloads");
         QVERIFY(toggle);
         QVERIFY(toggle->isEnabled());
         toggle->setText("继续全部下载");
         toggle->click();
         QVERIFY(!window.taskController_.isGloballyPaused());
-        QCOMPARE(toggle->text(), QString("暂停全部下载"));
+        QCOMPARE(toggle->text(), QString("暂停"));
         QCOMPARE(window.tasks_->item(0, 3)->text(), QString("下载中"));
         QCOMPARE(window.taskController_.activeCount(), 1);
     }
 void ModelLinkTest::downloadControlsExplainSelectedAndGlobalActions() {
         MainWindow window;
-        auto *selectedResume = window.findChild<QPushButton*>("resumeSelectedTasks");
+        auto *selectedResume = window.findChild<QPushButton*>("pauseSelectedTasks");
         auto *selectedPause = window.findChild<QPushButton*>("pauseSelectedTasks");
         auto *selectedDelete = window.findChild<QPushButton*>("removeSelectedTasks");
-        auto *globalPause = window.findChild<QPushButton*>("pauseDownloads");
+        auto *globalPause = window.findChild<QPushButton*>("allStartDownloads");
         QVERIFY(selectedResume && selectedPause && selectedDelete && globalPause);
-        QCOMPARE(selectedResume->text(), QString("继续/重试"));
-        QCOMPARE(selectedPause->text(), QString("暂停任务"));
+        QCOMPARE(selectedResume, selectedPause);
+        QCOMPARE(selectedResume->text(), QString("开始/重试"));
         QCOMPARE(selectedDelete->text(), QString("删除任务"));
-        QVERIFY(selectedResume->toolTip().contains("已有进度继续"));
-        QCOMPARE(globalPause->text(), QString("暂停全部下载"));
-        QVERIFY(globalPause->toolTip().contains("所有正在下载"));
-        for (const auto *name : {"pauseSelectedTasks", "resumeSelectedTasks", "removeSelectedTasks"})
+        QVERIFY(selectedResume->toolTip().contains("重新获取链接重试"));
+        QCOMPARE(globalPause->text(), QString("开始"));
+        QVERIFY(globalPause->toolTip().contains("全部可运行任务"));
+        for (const auto *name : {"pauseSelectedTasks", "removeSelectedTasks"})
             QVERIFY(window.styleSheet().contains(QString("QPushButton#%1:enabled:hover").arg(name)));
     }
 void ModelLinkTest::taskHistoryPersistsUrlsWithoutCredentialsOnly() {

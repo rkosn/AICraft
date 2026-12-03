@@ -98,7 +98,6 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     filterLayout->addWidget(filterLabel);
     filterLayout->addWidget(statusFilter_);
     filterLayout->addWidget(selectionSummary_);
-    actionsLayout->addWidget(filterGroup);
 
     table_ = new TaskTableWidget(0, 9, this);
     table_->setObjectName("taskTable");
@@ -143,15 +142,14 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     auto *selectedLabel = new QLabel("批量操作", selectedGroup);
     selectedLabel->setObjectName("taskActionGroupLabel");
     selectedActions->addWidget(selectedLabel);
-    pauseSelectedButton_ = new QPushButton("暂停任务", selectedGroup);
+    pauseSelectedButton_ = new QPushButton("暂停", selectedGroup);
     pauseSelectedButton_->setObjectName("pauseSelectedTasks");
-    resumeSelectedButton_ = new QPushButton("继续/重试", selectedGroup);
-    resumeSelectedButton_->setToolTip("暂停任务从已有进度继续；失败或取消任务会重新获取下载链接后重试。");
-    resumeSelectedButton_->setObjectName("resumeSelectedTasks");
+    resumeSelectedButton_ = pauseSelectedButton_;
+    pauseSelectedButton_->setToolTip("暂停所选活动任务；没有活动任务时开始或重试所选任务。");
     removeSelectedButton_ = new QPushButton("删除任务", selectedGroup);
     removeSelectedButton_->setObjectName("removeSelectedTasks");
     removeSelectedButton_->setProperty("destructiveAction", true);
-    for (auto *button : {pauseSelectedButton_, resumeSelectedButton_, removeSelectedButton_})
+    for (auto *button : {pauseSelectedButton_, removeSelectedButton_})
         selectedActions->addWidget(button);
     actionsLayout->addWidget(selectedGroup);
 
@@ -163,36 +161,40 @@ DownloadTaskPage::DownloadTaskPage(QWidget *parent) : QWidget(parent) {
     auto *globalLabel = new QLabel("全部任务", globalGroup);
     globalLabel->setObjectName("taskActionGroupLabel");
     globalActions->addWidget(globalLabel);
-    startAllButton_ = new QPushButton("全部开始下载", globalGroup);
+    startAllButton_ = new QPushButton("开始", globalGroup);
     startAllButton_->setObjectName("allStartDownloads");
     startAllButton_->setProperty("primaryAction", true);
+    pauseAllButton_ = startAllButton_;
+    startAllButton_->setToolTip("有活动任务时暂停全部；暂停后开始或继续所有可运行任务。");
     deleteAllButton_ = new QPushButton("全部删除", globalGroup);
     deleteAllButton_->setObjectName("deleteAllTasks");
     deleteAllButton_->setProperty("destructiveAction", true);
     clearFinishedButton_ = new QPushButton("清除已完成", globalGroup);
     clearFinishedButton_->setObjectName("clearFinishedTasks");
-    pauseAllButton_ = new QPushButton("暂停全部下载", globalGroup);
-    pauseAllButton_->setToolTip("暂停所有正在下载的任务；再次点击后继续全部任务。");
-    pauseAllButton_->setObjectName("pauseDownloads");
     cancelAllButton_ = new QPushButton("取消全部下载", globalGroup);
     cancelAllButton_->setObjectName("cancelDownloads");
     cancelAllButton_->setProperty("destructiveAction", true);
-    for (auto *button : {startAllButton_, deleteAllButton_, clearFinishedButton_, pauseAllButton_, cancelAllButton_})
+    for (auto *button : {startAllButton_, deleteAllButton_, clearFinishedButton_, cancelAllButton_})
         globalActions->addWidget(button);
     actionsLayout->addWidget(globalGroup);
     auto *hint = new QLabel("右键管理 · 拖动表头调整列宽", actions);
     hint->setObjectName("taskHint");
     actionsLayout->addWidget(hint);
+    actionsLayout->addWidget(filterGroup);
     layout->insertWidget(0, actions);
     table_->setMinimumHeight(220);
 
-    connect(pauseSelectedButton_, &QPushButton::clicked, this, &DownloadTaskPage::pauseSelectedRequested);
-    connect(resumeSelectedButton_, &QPushButton::clicked, this, &DownloadTaskPage::resumeSelectedRequested);
+    connect(pauseSelectedButton_, &QPushButton::clicked, this, [this] {
+        if (pauseSelectedButton_->text() == "暂停") emit pauseSelectedRequested();
+        else emit resumeSelectedRequested();
+    });
     connect(removeSelectedButton_, &QPushButton::clicked, this, &DownloadTaskPage::removeSelectedRequested);
-    connect(startAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::startAllRequested);
+    connect(startAllButton_, &QPushButton::clicked, this, [this] {
+        if (startAllButton_->text() == "暂停") emit pauseAllRequested();
+        else emit startAllRequested();
+    });
     connect(deleteAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::deleteAllRequested);
     connect(clearFinishedButton_, &QPushButton::clicked, this, &DownloadTaskPage::clearFinishedRequested);
-    connect(pauseAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::pauseAllRequested);
     connect(cancelAllButton_, &QPushButton::clicked, this, &DownloadTaskPage::cancelAllRequested);
 }
 
