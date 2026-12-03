@@ -11,16 +11,16 @@
 #include <QTimer>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
-#include "download_job.h"
-#include "download_task_controller.h"
-#include "download_transfer_session.h"
-#include "single_transfer_coordinator.h"
-#include "range_transfer_coordinator.h"
-#include "download_verification_coordinator.h"
-#include "repository_resolver.h"
-#include "repository_file_page.h"
-#include "app_navigation_sidebar.h"
-#include "download_progress_presenter.h"
+#include "../download/download_job.h"
+#include "../download/download_task_controller.h"
+#include "../download/download_transfer_session.h"
+#include "../download/single_transfer_coordinator.h"
+#include "../download/range_transfer_coordinator.h"
+#include "../download/download_verification_coordinator.h"
+#include "../repository/repository_resolver.h"
+#include "../ui/repository_file_page.h"
+#include "../ui/app_navigation_sidebar.h"
+#include "../download/download_progress_presenter.h"
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QLineEdit; class QLabel; class QTableWidget; class QNetworkAccessManager; class QCheckBox; class QNetworkReply;
 class QSpinBox; class QStackedWidget; class QPushButton; class QComboBox;
@@ -32,8 +32,8 @@ class ComfyDependencyInstaller;
 class ComfyPluginSearchCoordinator;
 class ComfyPluginRepositoryCoordinator;
 class ComfyPluginPage;
-#include "hf_tree.h"
-#include "range_transfer_session.h"
+#include "../repository/hf_tree.h"
+#include "../download/range_transfer_session.h"
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
