@@ -4,6 +4,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QVBoxLayout>
+#include <QColor>
 
 namespace {
 const QStringList pageTitles{
@@ -56,16 +57,20 @@ AppNavigationSidebar::AppNavigationSidebar(QWidget *parent) : QWidget(parent) {
 }
 
 void AppNavigationSidebar::setDarkTheme(bool darkTheme) {
-    const QString textColor = darkTheme ? "#f1f6f7" : "#e5edf0";
-    const QString hoverBackground = darkTheme ? "#294653" : "#2b4652";
-    const QString selectedBackground = darkTheme ? "#087e83" : "#176a70";
-    const QString accent = darkTheme ? "#51c5b0" : "#81d9c6";
+    const QString textColor = darkTheme ? "#ffffff" : "#000000";
+    const QString hoverBackground = darkTheme ? "#294653" : "#dce8eb";
+    const QString selectedBackground = darkTheme ? "#087e83" : "#d5efec";
+    const QString accent = darkTheme ? "#51c5b0" : "#087e83";
+    setStyleSheet(darkTheme ? "QWidget#sidebar{background:#101b22}"
+                            : "QWidget#sidebar{background:#f1f4f5}");
     const QString style = QString(
         "QPushButton#nav{color:%1;background:transparent;border:0;text-align:left;padding:12px}"
-        "QPushButton#nav:hover{color:#ffffff;background:%2}"
-        "QPushButton#nav:checked{color:#ffffff;background:%3;border-left:3px solid %4;"
+        "QPushButton#nav:hover{color:%1;background:%2}"
+        "QPushButton#nav:checked{color:%1;background:%3;border-left:3px solid %4;"
         "padding-left:9px;font-weight:600}").arg(textColor, hoverBackground, selectedBackground, accent);
     for (auto *button : buttons_) button->setStyleSheet(style);
+    const QString labelStyle = QString("color:%1").arg(textColor);
+    for (auto *label : findChildren<QLabel *>()) label->setStyleSheet(labelStyle);
 }
 
 void AppNavigationSidebar::setCurrentPage(int index) {
