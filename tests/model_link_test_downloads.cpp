@@ -3733,7 +3733,7 @@ void ModelLinkTest::downloadControlsExplainSelectedAndGlobalActions() {
         auto *globalPause = window.findChild<QPushButton*>("allStartDownloads");
         QVERIFY(selectedResume && selectedPause && selectedDelete && globalPause);
         QCOMPARE(selectedResume, selectedPause);
-        QCOMPARE(selectedResume->text(), QString("开始/重试"));
+        QCOMPARE(selectedResume->text(), QString("开始"));
         QCOMPARE(selectedDelete->text(), QString("删除任务"));
         QVERIFY(selectedResume->toolTip().contains("重新获取链接重试"));
         QCOMPARE(globalPause->text(), QString("开始全部"));

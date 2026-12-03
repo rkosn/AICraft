@@ -12,7 +12,7 @@ void ModelLinkTest::downloadTaskPageEmitsActionRequests() {
     QSignalSpy pauseAll(&page, &DownloadTaskPage::pauseAllRequested);
     QSignalSpy cancelAll(&page, &DownloadTaskPage::cancelAllRequested);
     page.pauseSelectedButton()->click();
-    page.pauseSelectedButton()->setText("开始/重试");
+    page.pauseSelectedButton()->setText("开始");
     page.resumeSelectedButton()->click();
     page.removeSelectedButton()->click();
     page.startAllButton()->click();
@@ -277,7 +277,7 @@ void ModelLinkTest::taskActionsAreAboveTheTableAndIncludeGlobalStartAndDelete() 
         QVERIFY(start->property("primaryAction").toBool());
         QVERIFY(remove->property("destructiveAction").toBool());
         QVERIFY(pauseSelected == selectedStart);
-        QCOMPARE(pauseSelected->text(), QString("开始/重试"));
+        QCOMPARE(pauseSelected->text(), QString("开始"));
         QVERIFY(pauseAll == start);
         QCOMPARE(removeSelected->text(), QString("删除任务"));
         QVERIFY(start->mapTo(table->parentWidget(), QPoint(0, start->height())).y() < table->geometry().top());

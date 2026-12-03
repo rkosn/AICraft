@@ -228,7 +228,7 @@ void DownloadTaskPage::showContextMenu(const QPoint &position) {
             connect(resume, &QAction::triggered, this,
                     [this, row] { emit continueTaskRequested(row); });
         } else if (state.startsWith("失败") || state.startsWith("上次运行中断") || state == "已取消") {
-            auto *retry = menu.addAction(state == "已取消" ? "重新下载此任务" : "开始/重试此任务");
+            auto *retry = menu.addAction(state == "已取消" ? "重新下载此任务" : "开始此任务");
             retry->setObjectName("retryTaskAction");
             connect(retry, &QAction::triggered, this,
                     [this, row] { emit continueTaskRequested(row); });

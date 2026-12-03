@@ -119,7 +119,7 @@ void MainWindow::updateTaskSelectionActions() {
     const auto actions = DownloadTaskController::selectionActions(states);
     if (auto *button = findChild<QPushButton*>("pauseSelectedTasks")) {
         const bool pausing = actions.canPause;
-        button->setText(pausing ? "暂停" : "开始/重试");
+        button->setText(pausing ? "暂停" : "开始");
         button->setToolTip(pausing ? "暂停所选活动任务。" : "继续暂停任务，或重新获取链接重试失败/取消任务。");
         button->setEnabled(actions.canPause || actions.canContinue);
     }
