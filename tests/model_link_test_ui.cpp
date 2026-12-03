@@ -40,6 +40,8 @@ void ModelLinkTest::appNavigationSidebarEmitsRequestsAndTracksTheCurrentPage() {
     }
     QVERIFY(pluginsButton);
     QVERIFY(settingsButton);
+    QVERIFY(pluginsButton->styleSheet().contains("color:#f1f6f7"));
+    QVERIFY(pluginsButton->styleSheet().contains("background:#087e83"));
     pluginsButton->click();
     QCOMPARE(requested.size(), 1);
     QCOMPARE(requested.takeFirst().at(0).toInt(), 2);
