@@ -1,0 +1,667 @@
+use reqwest::{Client, Url};
+use serde_json::Value;
+use std::cmp::Ordering;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{oneshot, Semaphore};
+use tokio::task::JoinSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    HuggingFace,
+    ModelScope,
+    Civitai,
+}
+
+impl Source {
+    pub const ALL: [Self; 3] = [Self::HuggingFace, Self::ModelScope, Self::Civitai];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HuggingFace => "Hugging Face",
+            Self::ModelScope => "魔塔",
+            Self::Civitai => "Civitai",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ModelFile {
+    pub source: Source,
+    pub model: String,
+    pub repository: String,
+    pub path: String,
+    pub size: Option<u64>,
+    pub downloads: u64,
+    pub url: String,
+    pub relevance: u32,
+}
+
+#[derive(Debug)]
+pub struct SearchResult {
+    pub source: Source,
+    pub files: Vec<ModelFile>,
+    pub warning: Option<String>,
+}
+
+pub struct SearchHandle {
+    pub results: Receiver<SearchResult>,
+    cancel: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for SearchHandle {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
+    }
+}
+
+pub fn start_search(query: String) -> SearchHandle {
+    let (tx, results) = mpsc::channel();
+    let (cancel, cancelled) = oneshot::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build();
+        match runtime {
+            Ok(runtime) => runtime.block_on(async {
+                tokio::select! {
+                    _ = run_search(query, tx) => {}
+                    _ = cancelled => {}
+                }
+            }),
+            Err(error) => {
+                for source in Source::ALL {
+                    let _ = tx.send(SearchResult {
+                        source,
+                        files: vec![],
+                        warning: Some(format!("无法启动搜索任务：{error}")),
+                    });
+                }
+            }
+        }
+    });
+    SearchHandle {
+        results,
+        cancel: Some(cancel),
+    }
+}
+
+async fn run_search(query: String, tx: Sender<SearchResult>) {
+    let client = match Client::builder()
+        .timeout(Duration::from_secs(25))
+        .user_agent("AICraft/0.1")
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            for source in Source::ALL {
+                let _ = tx.send(SearchResult {
+                    source,
+                    files: vec![],
+                    warning: Some(error.to_string()),
+                });
+            }
+            return;
+        }
+    };
+    let mut tasks = JoinSet::new();
+    for source in Source::ALL {
+        let client = client.clone();
+        let query = query.clone();
+        tasks.spawn(async move { search_source(&client, source, &query).await });
+    }
+    while let Some(result) = tasks.join_next().await {
+        if let Ok(result) = result {
+            if tx.send(result).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+async fn json(response: reqwest::Response) -> Result<Value, String> {
+    response
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn search_source(client: &Client, source: Source, query: &str) -> SearchResult {
+    let result = match source {
+        Source::HuggingFace => search_hf(client, query).await,
+        Source::ModelScope => search_ms(client, query).await,
+        Source::Civitai => search_civitai(client, query).await,
+    };
+    match result {
+        Ok((mut files, failures)) => {
+            rank_files(&mut files, query);
+            SearchResult {
+                source,
+                files,
+                warning: (failures > 0).then(|| format!("{failures} 个仓库的文件清单加载失败")),
+            }
+        }
+        Err(error) => SearchResult {
+            source,
+            files: vec![],
+            warning: Some(error),
+        },
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Repository {
+    name: String,
+    id: String,
+    revision: String,
+    downloads: u64,
+}
+
+fn string(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| value.get(key)?.as_str().map(str::to_owned))
+}
+
+fn number(value: &Value, keys: &[&str]) -> u64 {
+    keys.iter()
+        .find_map(|key| value.get(key)?.as_u64())
+        .unwrap_or(0)
+}
+
+fn array_at<'a>(value: &'a Value, paths: &[&str]) -> &'a [Value] {
+    paths
+        .iter()
+        .find_map(|path| value.pointer(path)?.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn hf_repositories(value: &Value) -> Vec<Repository> {
+    array_at(value, &[""])
+        .iter()
+        .filter_map(|item| {
+            let id = string(item, &["id", "modelId"])?;
+            Some(Repository {
+                name: id.rsplit('/').next()?.to_owned(),
+                id,
+                revision: "main".into(),
+                downloads: number(item, &["downloads"]),
+            })
+        })
+        .collect()
+}
+
+fn ms_repositories(value: &Value) -> Vec<Repository> {
+    array_at(
+        value,
+        &[
+            "/Data/Model/Models",
+            "/Data/Models",
+            "/Data/ModelList",
+            "/Data/ModelsList",
+            "/data/models",
+            "/Data",
+            "",
+        ],
+    )
+    .iter()
+    .filter_map(|item| {
+        if let Some(id) = string(item, &["id"]) {
+            let name = string(item, &["display_name"])
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(&id).to_owned());
+            return Some(Repository {
+                name,
+                id,
+                revision: "master".into(),
+                downloads: number(item, &["downloads"]),
+            });
+        }
+        let name = string(item, &["Name", "name"])?;
+        let path = string(item, &["Path", "path"])?;
+        let id = if path.contains('/') {
+            path
+        } else {
+            format!("{path}/{name}")
+        };
+        Some(Repository {
+            name: string(item, &["ChineseName", "Name", "name"])
+                .filter(|s| !s.is_empty())
+                .unwrap_or(name),
+            id,
+            revision: string(item, &["Revision", "revision"])
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "master".into()),
+            downloads: number(item, &["Downloads", "downloads"]),
+        })
+    })
+    .collect()
+}
+
+async fn search_hf(client: &Client, query: &str) -> Result<(Vec<ModelFile>, usize), String> {
+    let response = client
+        .get("https://huggingface.co/api/models")
+        .query(&[
+            ("search", query),
+            ("limit", "20"),
+            ("sort", "downloads"),
+            ("direction", "-1"),
+        ])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let repos = hf_repositories(&json(response).await?);
+    list_repositories(client, Source::HuggingFace, repos).await
+}
+
+async fn search_ms(client: &Client, query: &str) -> Result<(Vec<ModelFile>, usize), String> {
+    let response = client
+        .get("https://modelscope.cn/openapi/v1/models")
+        .query(&[
+            ("search", query),
+            ("page_size", "20"),
+            ("page_number", "1"),
+            ("sort", "downloads"),
+        ])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let repos = ms_repositories(&json(response).await?);
+    list_repositories(client, Source::ModelScope, repos).await
+}
+
+async fn list_repositories(
+    client: &Client,
+    source: Source,
+    repos: Vec<Repository>,
+) -> Result<(Vec<ModelFile>, usize), String> {
+    let limit = Arc::new(Semaphore::new(5));
+    let mut tasks = JoinSet::new();
+    for repo in repos.into_iter().take(20) {
+        let client = client.clone();
+        let limit = limit.clone();
+        tasks.spawn(async move {
+            let _permit = limit.acquire_owned().await.map_err(|e| e.to_string())?;
+            list_files(&client, source, &repo).await
+        });
+    }
+    let mut files = Vec::new();
+    let mut failures = 0;
+    while let Some(result) = tasks.join_next().await {
+        match result {
+            Ok(Ok(mut found)) => files.append(&mut found),
+            _ => failures += 1,
+        }
+    }
+    Ok((files, failures))
+}
+
+async fn list_files(
+    client: &Client,
+    source: Source,
+    repo: &Repository,
+) -> Result<Vec<ModelFile>, String> {
+    let mut url = match source {
+        Source::HuggingFace => Url::parse("https://huggingface.co/api/models/"),
+        Source::ModelScope => Url::parse("https://www.modelscope.cn/api/v1/models/"),
+        Source::Civitai => unreachable!(),
+    }
+    .map_err(|e| e.to_string())?;
+    {
+        let mut segments = url.path_segments_mut().map_err(|_| "无法构建仓库地址")?;
+        segments.pop_if_empty().extend(repo.id.split('/'));
+        match source {
+            Source::HuggingFace => {
+                segments.extend(["tree", "main"]);
+            }
+            Source::ModelScope => {
+                segments.extend(["repo", "files"]);
+            }
+            Source::Civitai => unreachable!(),
+        }
+    }
+    match source {
+        Source::HuggingFace => {
+            url.query_pairs_mut().append_pair("recursive", "true");
+        }
+        Source::ModelScope => {
+            url.query_pairs_mut()
+                .append_pair("Revision", &repo.revision)
+                .append_pair("Recursive", "true");
+        }
+        Source::Civitai => unreachable!(),
+    }
+    let mut files = Vec::new();
+    // Limit each repository to five pages so a large repository cannot block search indefinitely.
+    for _ in 0..5 {
+        let response = client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let next = response
+            .headers()
+            .get(reqwest::header::LINK)
+            .and_then(|h| h.to_str().ok())
+            .and_then(next_link);
+        let body = json(response).await?;
+        let entries = match source {
+            Source::HuggingFace => array_at(&body, &[""]),
+            Source::ModelScope => {
+                array_at(&body, &["/Data/Files", "/Data/FileList", "/data/files", ""])
+            }
+            Source::Civitai => unreachable!(),
+        };
+        for entry in entries {
+            if let Some(file) = repository_file(source, repo, entry) {
+                files.push(file);
+            }
+        }
+        match next.and_then(|link| url.join(&link).ok()) {
+            Some(next) if next.origin() == url.origin() && next != url => url = next,
+            _ => break,
+        }
+    }
+    Ok(files)
+}
+
+fn next_link(header: &str) -> Option<String> {
+    header.split(',').find_map(|part| {
+        if part.contains("rel=\"next\"") || part.contains("rel=next") {
+            Some(part.split('<').nth(1)?.split('>').next()?.to_owned())
+        } else {
+            None
+        }
+    })
+}
+
+fn repository_file(source: Source, repo: &Repository, entry: &Value) -> Option<ModelFile> {
+    if string(entry, &["type", "Type"]).is_some_and(|kind| {
+        matches!(
+            kind.to_ascii_lowercase().as_str(),
+            "tree" | "directory" | "folder"
+        )
+    }) {
+        return None;
+    }
+    let path = string(entry, &["path", "Path"])?;
+    if !is_weight(&path) {
+        return None;
+    }
+    let url = match source {
+        Source::HuggingFace => {
+            let mut url = Url::parse("https://huggingface.co/").ok()?;
+            url.path_segments_mut()
+                .ok()?
+                .pop_if_empty()
+                .extend(repo.id.split('/'))
+                .extend(["resolve", &repo.revision])
+                .extend(path.split('/'));
+            url
+        }
+        Source::ModelScope => {
+            let mut url = Url::parse("https://www.modelscope.cn/api/v1/models/").ok()?;
+            url.path_segments_mut()
+                .ok()?
+                .pop_if_empty()
+                .extend(repo.id.split('/'))
+                .push("repo");
+            url.query_pairs_mut()
+                .append_pair("Revision", &repo.revision)
+                .append_pair("FilePath", &path);
+            url
+        }
+        Source::Civitai => return None,
+    };
+    Some(ModelFile {
+        source,
+        model: repo.name.clone(),
+        repository: repo.id.clone(),
+        path,
+        size: entry
+            .get("size")
+            .or_else(|| entry.get("Size"))
+            .and_then(Value::as_u64),
+        downloads: repo.downloads,
+        url: url.into(),
+        relevance: 0,
+    })
+}
+
+async fn search_civitai(client: &Client, query: &str) -> Result<(Vec<ModelFile>, usize), String> {
+    let response = client
+        .get("https://civitai.com/api/v1/models")
+        .query(&[
+            ("query", query),
+            ("limit", "20"),
+            ("sort", "Most Downloaded"),
+            ("nsfw", "false"),
+        ])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((civitai_files(&json(response).await?), 0))
+}
+
+fn civitai_files(body: &Value) -> Vec<ModelFile> {
+    let mut files = Vec::new();
+    for model in array_at(body, &["/items"]) {
+        let Some(name) = string(model, &["name"]) else {
+            continue;
+        };
+        let id = number(model, &["id"]).to_string();
+        let downloads = number(&model["stats"], &["downloadCount"]);
+        for version in array_at(model, &["/modelVersions"]) {
+            for file in array_at(version, &["/files"]) {
+                let Some(path) = string(file, &["name"]) else {
+                    continue;
+                };
+                let Some(url) = string(file, &["downloadUrl"]) else {
+                    continue;
+                };
+                if !is_weight(&path) || string(file, &["type"]).is_some_and(|t| t != "Model") {
+                    continue;
+                }
+                files.push(ModelFile {
+                    source: Source::Civitai,
+                    model: name.clone(),
+                    repository: id.clone(),
+                    path,
+                    size: file
+                        .get("sizeKB")
+                        .and_then(Value::as_f64)
+                        .map(|n| (n * 1024.0) as u64),
+                    downloads,
+                    url,
+                    relevance: 0,
+                });
+            }
+        }
+    }
+    files
+}
+
+pub fn is_weight(path: &str) -> bool {
+    let extension = path
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    matches!(
+        extension.as_deref(),
+        Some("safetensors" | "gguf" | "ckpt" | "pt" | "pth" | "bin")
+    )
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+pub fn relevance(query: &str, model: &str, repository: &str, path: &str) -> u32 {
+    let terms = words(query);
+    if terms.is_empty() {
+        return 0;
+    }
+    let names = format!("{model} {repository} {path}").to_lowercase();
+    let hits = terms
+        .iter()
+        .filter(|term| names.contains(term.as_str()))
+        .count();
+    (hits * 100 / terms.len()) as u32
+}
+
+pub fn rank_files(files: &mut Vec<ModelFile>, query: &str) {
+    for file in files.iter_mut() {
+        file.relevance = relevance(query, &file.model, &file.repository, &file.path);
+    }
+    files.retain(|file| file.relevance > 0 && is_weight(&file.path));
+    files.sort_by(|a, b| {
+        b.relevance
+            .cmp(&a.relevance)
+            .then_with(|| b.downloads.cmp(&a.downloads))
+            .then_with(|| a.source.cmp(&b.source))
+            .then_with(|| {
+                let order = a.repository.cmp(&b.repository);
+                if order == Ordering::Equal {
+                    a.path.cmp(&b.path)
+                } else {
+                    order
+                }
+            })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    #[ignore = "requires access to public model services"]
+    async fn live_public_search() {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(25))
+            .build()
+            .unwrap();
+        let (hf, ms, civitai) = tokio::join!(
+            search_source(&client, Source::HuggingFace, "flux"),
+            search_source(&client, Source::ModelScope, "flux"),
+            search_source(&client, Source::Civitai, "flux"),
+        );
+        let mut passed = true;
+        for result in [hf, ms, civitai] {
+            let source = result.source;
+            println!(
+                "{}: {} files, warning: {:?}",
+                source.label(),
+                result.files.len(),
+                result.warning
+            );
+            passed &= result.warning.is_none() && !result.files.is_empty();
+        }
+        assert!(passed, "one or more public sources failed");
+    }
+
+    #[test]
+    fn repository_match_includes_generic_weight_names() {
+        let repos = hf_repositories(&json!([{"id":"org/Flux-Dev","downloads":42}]));
+        let file = repository_file(
+            Source::HuggingFace,
+            &repos[0],
+            &json!({"type":"file","path":"model.safetensors","size":123}),
+        )
+        .unwrap();
+        assert_eq!(file.size, Some(123));
+        assert!(file
+            .url
+            .contains("/org/Flux-Dev/resolve/main/model.safetensors"));
+        assert_eq!(
+            relevance("flux dev", &file.model, &file.repository, &file.path),
+            100
+        );
+        assert!(
+            repository_file(Source::HuggingFace, &repos[0], &json!({"path":"README.md"})).is_none()
+        );
+    }
+
+    #[test]
+    fn modelscope_files_and_names_are_preserved() {
+        let openapi = ms_repositories(&json!({"success":true,"data":{"models":[
+            {"id":"Qwen/Qwen2.5-0.5B-Instruct","display_name":"千问","downloads":123}
+        ]}}));
+        assert_eq!(openapi[0].id, "Qwen/Qwen2.5-0.5B-Instruct");
+        assert_eq!(openapi[0].name, "千问");
+        assert_eq!(openapi[0].downloads, 123);
+        let repos = ms_repositories(&json!({"Data":{"Models":[
+            {"Path":"owner","Name":"Example","ChineseName":"示例","Downloads":10}
+        ]}}));
+        assert_eq!(repos[0].id, "owner/Example");
+        assert_eq!(repos[0].name, "示例");
+        let file = repository_file(
+            Source::ModelScope,
+            &repos[0],
+            &json!({"Path":"weights/model.gguf","Size":200}),
+        )
+        .unwrap();
+        assert!(file.url.contains("FilePath=weights%2Fmodel.gguf"));
+        assert_eq!(file.size, Some(200));
+    }
+
+    #[test]
+    fn civitai_returns_only_model_weights() {
+        let files = civitai_files(&json!({"items":[{
+            "id":1,"name":"Flux","stats":{"downloadCount":20},
+            "modelVersions":[{"files":[
+                {"name":"flux.safetensors","type":"Model","sizeKB":2.5,"downloadUrl":"https://example.com/model"},
+                {"name":"preview.png","type":"Image","downloadUrl":"https://example.com/image"}
+            ]}]
+        }]}));
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].size, Some(2560));
+        assert_eq!(files[0].downloads, 20);
+    }
+
+    #[test]
+    fn ranking_filters_auxiliary_files_and_breaks_ties_by_downloads() {
+        let make = |path: &str, model: &str, downloads| ModelFile {
+            source: Source::HuggingFace,
+            model: model.into(),
+            repository: model.into(),
+            path: path.into(),
+            size: None,
+            downloads,
+            url: String::new(),
+            relevance: 0,
+        };
+        let mut files = vec![
+            make("model.gguf", "flux", 1),
+            make("model.gguf", "flux", 9),
+            make("flux.json", "flux", 99),
+            make("other.bin", "other", 100),
+        ];
+        rank_files(&mut files, "flux");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].downloads, 9);
+        assert_eq!(relevance("", "flux", "flux", "flux"), 0);
+    }
+
+    #[test]
+    fn pagination_extracts_next_link() {
+        assert_eq!(
+            next_link(
+                "<https://example.com/2>; rel=\"next\", <https://example.com/3>; rel=\"last\""
+            ),
+            Some("https://example.com/2".into())
+        );
+        assert_eq!(next_link("<https://example.com/3>; rel=\"last\""), None);
+    }
+}

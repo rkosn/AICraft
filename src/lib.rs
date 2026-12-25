@@ -1,5 +1,8 @@
 use eframe::egui;
 
+pub mod search;
+mod search_ui;
+
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -16,7 +19,7 @@ impl Page {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Models => "模型解析",
+            Self::Models => "模型搜索",
             Self::Downloads => "下载任务",
             Self::Plugins => "ComfyUI 插件",
             Self::Settings => "设置",
@@ -46,10 +49,19 @@ pub fn application_icon() -> Result<egui::IconData, image::ImageError> {
 #[derive(Default)]
 pub struct App {
     page: Page,
+    search: search_ui::SearchUi,
+    initialized: bool,
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.initialized {
+            let mut visuals = egui::Visuals::light();
+            visuals.selection.bg_fill = egui::Color32::from_rgb(31, 105, 128);
+            visuals.hyperlink_color = egui::Color32::from_rgb(25, 100, 124);
+            ctx.set_visuals(visuals);
+            self.initialized = true;
+        }
         egui::SidePanel::left("navigation")
             .exact_width(200.0)
             .show(ctx, |ui| {
@@ -69,10 +81,14 @@ impl eframe::App for App {
             ui.label("就绪");
         });
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading(self.page.title());
-            ui.label(self.page.description());
-            ui.separator();
-            ui.label("此页面功能待实现");
+            if self.page == Page::Models {
+                self.search.show(ui);
+            } else {
+                ui.heading(self.page.title());
+                ui.label(self.page.description());
+                ui.separator();
+                ui.label("此页面功能待实现");
+            }
         });
     }
 }

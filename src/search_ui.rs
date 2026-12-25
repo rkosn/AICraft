@@ -1,0 +1,224 @@
+use crate::search::{rank_files, start_search, ModelFile, SearchHandle, Source};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Vec2};
+use std::time::Duration;
+
+#[derive(Default)]
+pub struct SearchUi {
+    query: String,
+    submitted: String,
+    handle: Option<SearchHandle>,
+    files: Vec<ModelFile>,
+    completed: usize,
+    warnings: Vec<String>,
+    selected: Option<usize>,
+}
+
+impl SearchUi {
+    fn submit(&mut self) {
+        let query = self.query.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.handle = Some(start_search(query.clone()));
+        self.submitted = query;
+        self.files.clear();
+        self.completed = 0;
+        self.warnings.clear();
+        self.selected = None;
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(handle) = &self.handle else { return };
+        let results: Vec<_> = handle.results.try_iter().collect();
+        if results.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        for result in results {
+            self.completed += 1;
+            self.files.extend(result.files);
+            if let Some(warning) = result.warning {
+                self.warnings
+                    .push(format!("{}：{}", result.source.label(), warning));
+            }
+        }
+        rank_files(&mut self.files, &self.submitted);
+        // Rows can move as each source finishes.
+        self.selected = None;
+        if self.completed == Source::ALL.len() {
+            self.handle = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.poll(ui.ctx());
+        ui.add_space(24.0);
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.vertical(|ui| {
+                ui.heading(RichText::new("模型搜索").size(26.0));
+                ui.label("从 Hugging Face、魔塔和 Civitai 查找模型权重文件");
+            });
+        });
+        ui.add_space(24.0);
+        let submit = ui
+            .horizontal(|ui| {
+                ui.add_space(24.0);
+                let width = (ui.available_width() - 120.0).clamp(160.0, 640.0);
+                let input = ui.add_sized(
+                    [width, 36.0],
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("输入模型名、仓库名或关键词"),
+                );
+                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let button = egui::Button::new(RichText::new("搜索").color(Color32::WHITE))
+                    .fill(Color32::from_rgb(31, 105, 128));
+                let clicked = ui
+                    .add_enabled(!self.query.trim().is_empty(), button)
+                    .clicked();
+                enter || clicked
+            })
+            .inner;
+        if submit {
+            self.submit();
+        }
+        ui.add_space(20.0);
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.label(RichText::new("搜索结果").strong());
+            if self.handle.is_some() {
+                ui.spinner();
+                ui.label(format!("已完成 {}/3 个来源", self.completed));
+            } else if !self.submitted.is_empty() {
+                ui.label(format!("{} 个文件", self.files.len()));
+            }
+        });
+        for warning in &self.warnings {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.colored_label(Color32::from_rgb(157, 76, 36), warning);
+            });
+        }
+        ui.add_space(8.0);
+        if self.files.is_empty() {
+            let message = if self.handle.is_some() {
+                "正在搜索模型文件…"
+            } else if self.submitted.is_empty() {
+                "输入关键词开始搜索"
+            } else {
+                "没有找到匹配的权重文件"
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.label(message);
+            });
+            return;
+        }
+        let available = (ui.available_width() - 48.0).max(500.0);
+        let widths = [
+            available * 0.32,
+            available * 0.25,
+            available * 0.17,
+            available * 0.13,
+            available * 0.10,
+        ];
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            for (title, width) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
+                .into_iter()
+                .zip(widths)
+            {
+                cell(ui, width, title, true);
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("model_results")
+            .show(ui, |ui| {
+                for (index, file) in self.files.iter().enumerate() {
+                    let mut clicked = false;
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        let label = ui
+                            .allocate_ui_with_layout(
+                                Vec2::new(widths[0], 28.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(&file.path)
+                                            .truncate()
+                                            .sense(egui::Sense::click()),
+                                    )
+                                    .on_hover_text(&file.path)
+                                },
+                            )
+                            .inner;
+                        clicked = label.clicked();
+                        label.context_menu(|ui| {
+                            if ui.button("复制文件链接").clicked() {
+                                ui.ctx().copy_text(file.url.clone());
+                                ui.close_menu();
+                            }
+                        });
+                        let model = if file.repository == file.model {
+                            file.model.clone()
+                        } else {
+                            format!("{} · {}", file.model, file.repository)
+                        };
+                        cell(ui, widths[1], &model, false);
+                        cell(ui, widths[2], file.source.label(), false);
+                        cell(ui, widths[3], &format_size(file.size), false);
+                        cell(ui, widths[4], &format!("{}%", file.relevance), false);
+                    });
+                    if clicked {
+                        self.selected = Some(index);
+                    }
+                    if self.selected == Some(index) {
+                        ui.colored_label(
+                            Color32::from_rgb(31, 105, 128),
+                            format!("已选择：{}", file.path),
+                        );
+                    }
+                    ui.separator();
+                }
+            });
+    }
+}
+
+fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 28.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            let label_text = if heading {
+                RichText::new(text).strong()
+            } else {
+                RichText::new(text)
+            };
+            ui.add(egui::Label::new(label_text).truncate())
+                .on_hover_text(text);
+        },
+    );
+}
+
+fn format_size(size: Option<u64>) -> String {
+    match size {
+        Some(bytes) if bytes >= 1 << 30 => format!("{:.2} GB", bytes as f64 / (1u64 << 30) as f64),
+        Some(bytes) => format!("{:.2} MB", bytes as f64 / (1u64 << 20) as f64),
+        None => "未知".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_labels() {
+        assert_eq!(format_size(None), "未知");
+        assert_eq!(format_size(Some(1 << 30)), "1.00 GB");
+        assert_eq!(format_size(Some(1 << 20)), "1.00 MB");
+    }
+}
