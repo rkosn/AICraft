@@ -1,0 +1,99 @@
+use eframe::egui;
+
+pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Models,
+    Downloads,
+    Plugins,
+    Settings,
+}
+
+impl Page {
+    pub const ALL: [Self; 4] = [Self::Models, Self::Downloads, Self::Plugins, Self::Settings];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Models => "模型解析",
+            Self::Downloads => "下载任务",
+            Self::Plugins => "ComfyUI 插件",
+            Self::Settings => "设置",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Models => "搜索模型并浏览仓库文件",
+            Self::Downloads => "查看和管理下载任务",
+            Self::Plugins => "管理 ComfyUI 自定义节点",
+            Self::Settings => "配置保存目录和应用偏好",
+        }
+    }
+}
+
+pub fn application_icon() -> Result<egui::IconData, image::ImageError> {
+    let image = image::load_from_memory(ICON_PNG)?.into_rgba8();
+    let (width, height) = image.dimensions();
+    Ok(egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    })
+}
+
+#[derive(Default)]
+pub struct App {
+    page: Page,
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::SidePanel::left("navigation")
+            .exact_width(200.0)
+            .show(ctx, |ui| {
+                ui.heading("AICraft");
+                ui.label("AI 模型下载器");
+                ui.separator();
+                for page in Page::ALL {
+                    if ui
+                        .selectable_label(self.page == page, page.title())
+                        .clicked()
+                    {
+                        self.page = page;
+                    }
+                }
+            });
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.label("就绪");
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading(self.page.title());
+            ui.label(self.page.description());
+            ui.separator();
+            ui.label("此页面功能待实现");
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_has_four_distinct_pages() {
+        assert_eq!(Page::default(), Page::Models);
+        let titles: std::collections::HashSet<_> =
+            Page::ALL.iter().map(|page| page.title()).collect();
+        assert_eq!(titles.len(), 4);
+        assert!(Page::ALL.iter().all(|page| !page.description().is_empty()));
+    }
+
+    #[test]
+    fn icon_decodes_to_rgba() {
+        let icon = application_icon().unwrap();
+        assert!(icon.width > 0 && icon.height > 0);
+        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+    }
+}
