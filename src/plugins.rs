@@ -172,6 +172,86 @@ impl Manager {
         ]);
     }
 
+    pub fn install_dependencies(&mut self, python: &Path, plugin: &Plugin) {
+        if self.busy {
+            return;
+        }
+        if !python.is_file() {
+            self.message = Some("请在设置中填写有效的 ComfyUI Python 路径".into());
+            return;
+        }
+        let Some(requirements) = plugin
+            .requirements
+            .iter()
+            .find(|p| p.file_name().is_some_and(|name| name == "requirements.txt"))
+        else {
+            self.message = Some("未找到 requirements.txt".into());
+            return;
+        };
+        let requirements = match requirements.canonicalize() {
+            Ok(path) => path,
+            Err(error) => {
+                self.message = Some(error.to_string());
+                return;
+            }
+        };
+        self.busy = true;
+        self.message = Some("正在安装 Python 依赖…".into());
+        let tx = self.tx.clone();
+        let mut command = std::process::Command::new(python);
+        command
+            .args([
+                "-m",
+                "pip",
+                "--disable-pip-version-check",
+                "--no-input",
+                "install",
+                "-r",
+            ])
+            .arg(requirements)
+            .current_dir(&plugin.path);
+        std::thread::spawn(move || {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x08000000);
+            }
+            let result = command
+                .output()
+                .map_err(|e| e.to_string())
+                .and_then(|output| {
+                    if output.status.success() {
+                        Ok("Python 依赖安装完成".into())
+                    } else {
+                        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+                    }
+                });
+            let _ = tx.send(ResultEvent::Operation(result));
+        });
+    }
+
+    pub fn uninstall(&mut self, root: &Path, path: &Path) {
+        if self.busy {
+            return;
+        }
+        let target = match plugin_directory(root, path) {
+            Ok(target) => target,
+            Err(error) => {
+                self.message = Some(error);
+                return;
+            }
+        };
+        self.busy = true;
+        self.message = Some("正在卸载插件…".into());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = std::fs::remove_dir_all(target)
+                .map(|()| "插件已卸载".into())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(ResultEvent::Operation(result));
+        });
+    }
+
     fn run_git(&mut self, args: Vec<String>) {
         self.busy = true;
         self.message = Some("正在执行 Git 操作…".into());
@@ -197,6 +277,23 @@ impl Manager {
             let _ = tx.send(ResultEvent::Operation(result));
         });
     }
+}
+
+fn plugin_directory(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let nodes = comfy_directory(root)
+        .ok_or("未找到 ComfyUI 的 main.py")?
+        .join("custom_nodes")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("请选择普通插件目录".into());
+    }
+    let target = path.canonicalize().map_err(|e| e.to_string())?;
+    if target.parent() != Some(nodes.as_path()) {
+        return Err("插件目录不在 custom_nodes 下".into());
+    }
+    Ok(target)
 }
 
 async fn search_repositories(query: &str) -> (Vec<Repository>, Vec<String>) {
@@ -325,6 +422,25 @@ pub fn installed(root: &Path) -> Result<Vec<Plugin>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninstall_only_accepts_direct_plugin_directories() {
+        let root =
+            std::env::temp_dir().join(format!("aicraft-uninstall-test-{}", std::process::id()));
+        let nodes = root.join("custom_nodes");
+        let plugin = nodes.join("example");
+        let nested = plugin.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(root.join("main.py"), "").unwrap();
+        assert_eq!(
+            plugin_directory(&root, &plugin).unwrap(),
+            plugin.canonicalize().unwrap()
+        );
+        assert!(plugin_directory(&root, &nested).is_err());
+        assert!(plugin_directory(&root, &root).is_err());
+        assert!(plugin_directory(&root, &nodes).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn accepts_repository_addresses() {

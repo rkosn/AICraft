@@ -58,6 +58,7 @@ pub struct App {
     settings_message: Option<String>,
     plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
     plugin_manager: plugins::Manager,
+    pending_uninstall: Option<std::path::PathBuf>,
 }
 
 impl Default for App {
@@ -75,6 +76,7 @@ impl Default for App {
             settings_message: None,
             plugin_list: None,
             plugin_manager: plugins::Manager::default(),
+            pending_uninstall: None,
         }
     }
 }
@@ -207,6 +209,54 @@ impl eframe::App for App {
                                         .clicked()
                                 {
                                     self.plugin_manager.update(plugin);
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            !self.plugin_manager.busy
+                                                && plugin.requirements.iter().any(|p| {
+                                                    p.file_name()
+                                                        .is_some_and(|n| n == "requirements.txt")
+                                                }),
+                                            egui::Button::new("安装依赖"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.plugin_manager.install_dependencies(
+                                            std::path::Path::new(&self.settings.comfy_python),
+                                            plugin,
+                                        );
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !self.plugin_manager.busy,
+                                            egui::Button::new("卸载"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.pending_uninstall = Some(plugin.path.clone());
+                                    }
+                                });
+                                if self.pending_uninstall.as_ref() == Some(&plugin.path) {
+                                    ui.label("将永久删除此插件目录及其中的文件。");
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !self.plugin_manager.busy,
+                                                egui::Button::new("确认卸载"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.plugin_manager.uninstall(
+                                                std::path::Path::new(&self.settings.comfy_root),
+                                                &plugin.path,
+                                            );
+                                            self.pending_uninstall = None;
+                                        }
+                                        if ui.button("取消").clicked() {
+                                            self.pending_uninstall = None;
+                                        }
+                                    });
                                 }
                                 if let Some(modified) = plugin.modified {
                                     if let Ok(age) = modified.elapsed() {
