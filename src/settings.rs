@@ -34,6 +34,32 @@ pub fn log(message: &str) {
     let _ = append_log(&log_file(), message);
 }
 
+pub fn recent_log() -> Result<String, String> {
+    read_recent_log(&log_file())
+}
+
+fn read_recent_log(path: &std::path::Path) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !path.exists() {
+        return Ok(String::new());
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let length = file.metadata().map_err(|e| e.to_string())?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(if length > 64 * 1024 {
+        text.split_once('\n')
+            .map(|(_, rest)| rest)
+            .unwrap_or("")
+            .to_owned()
+    } else {
+        text.into_owned()
+    })
+}
+
 pub fn open_log_directory() -> Result<(), String> {
     let file = log_file();
     let directory = file.parent().ok_or("日志目录无效")?;
@@ -222,7 +248,7 @@ mod tests {
         let file = root.join("logs/aicraft.log");
         append_log(&file, "first").unwrap();
         append_log(&file, "second").unwrap();
-        let contents = std::fs::read_to_string(file).unwrap();
+        let contents = read_recent_log(&file).unwrap();
         assert!(contents.contains("first") && contents.contains("second"));
         std::fs::remove_dir_all(root).unwrap();
     }

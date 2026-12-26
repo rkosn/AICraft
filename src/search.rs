@@ -726,7 +726,12 @@ async fn list_files_pages(
             Source::Civitai | Source::Direct => unreachable!(),
         };
         for entry in entries {
-            if let Some(file) = repository_file(source, repo, entry) {
+            let file = if max_pages > 5 {
+                repository_entry(source, repo, entry)
+            } else {
+                repository_file(source, repo, entry)
+            };
+            if let Some(file) = file {
                 if paths.insert(file.path.clone()) {
                     files.push(file);
                 }
@@ -796,7 +801,7 @@ async fn list_modelscope_tree(
                             directories.push_back(path);
                         }
                     }
-                } else if let Some(file) = repository_file(Source::ModelScope, repo, entry) {
+                } else if let Some(file) = repository_entry(Source::ModelScope, repo, entry) {
                     if paths.insert(file.path.clone()) {
                         files.push(file);
                     }
@@ -829,6 +834,11 @@ fn next_link(header: &str) -> Option<String> {
 }
 
 fn repository_file(source: Source, repo: &Repository, entry: &Value) -> Option<ModelFile> {
+    let file = repository_entry(source, repo, entry)?;
+    is_weight(&file.path).then_some(file)
+}
+
+fn repository_entry(source: Source, repo: &Repository, entry: &Value) -> Option<ModelFile> {
     if string(entry, &["type", "Type"]).is_some_and(|kind| {
         matches!(
             kind.to_ascii_lowercase().as_str(),
@@ -838,9 +848,6 @@ fn repository_file(source: Source, repo: &Repository, entry: &Value) -> Option<M
         return None;
     }
     let path = string(entry, &["path", "Path"])?;
-    if !is_weight(&path) {
-        return None;
-    }
     let url = match source {
         Source::HuggingFace => {
             let mut url = Url::parse("https://huggingface.co/").ok()?;

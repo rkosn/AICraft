@@ -12,6 +12,7 @@ pub struct SearchUi {
     completed: usize,
     expected: usize,
     browse_directory: String,
+    show_auxiliary: bool,
     directory_cache: BTreeMap<String, (Vec<usize>, BTreeSet<String>)>,
     warnings: Vec<String>,
     selected: HashSet<usize>,
@@ -28,6 +29,7 @@ impl SearchUi {
             || crate::search::bare_repository(&query);
         self.expected = if is_link { 1 } else { Source::ALL.len() };
         self.browse_directory.clear();
+        self.show_auxiliary = false;
         self.directory_cache.clear();
         self.handle = Some(if is_link {
             start_link(query.clone())
@@ -121,7 +123,12 @@ impl SearchUi {
                     if self.expected == 1 {
                         if let Some((indices, _)) = self.directory_cache.get(&self.browse_directory)
                         {
-                            self.selected.extend(indices.iter().copied());
+                            self.selected.extend(
+                                indices
+                                    .iter()
+                                    .copied()
+                                    .filter(|&i| crate::search::is_weight(&self.files[i].path)),
+                            );
                         }
                     } else {
                         self.selected.extend(0..self.files.len());
@@ -171,6 +178,7 @@ impl SearchUi {
         if self.expected == 1 {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("目录：/{}", self.browse_directory));
+                ui.checkbox(&mut self.show_auxiliary, "显示辅助文件");
                 if !self.browse_directory.is_empty() && ui.button("上一级").clicked() {
                     self.browse_directory = self
                         .browse_directory
@@ -226,10 +234,17 @@ impl SearchUi {
                 };
                 for index in indices {
                     let file = &self.files[index];
+                    let weight = crate::search::is_weight(&file.path);
+                    if !weight && !self.show_auxiliary {
+                        continue;
+                    }
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
                         let mut checked = self.selected.contains(&index);
-                        if ui.checkbox(&mut checked, "").changed() {
+                        if ui
+                            .add_enabled(weight, egui::Checkbox::new(&mut checked, ""))
+                            .changed()
+                        {
                             if checked {
                                 self.selected.insert(index);
                             } else {
@@ -250,7 +265,7 @@ impl SearchUi {
                                 },
                             )
                             .inner;
-                        if label.clicked() {
+                        if weight && label.clicked() {
                             if !self.selected.remove(&index) {
                                 self.selected.insert(index);
                             }

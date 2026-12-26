@@ -56,6 +56,7 @@ pub struct App {
     initialized: bool,
     settings: settings::Settings,
     settings_message: Option<String>,
+    log_view: Option<Result<String, String>>,
     plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
     plugin_manager: plugins::Manager,
     pending_uninstall: Option<std::path::PathBuf>,
@@ -81,6 +82,7 @@ impl Default for App {
             initialized: false,
             settings,
             settings_message: None,
+            log_view: None,
             plugin_list: None,
             plugin_manager: plugins::Manager::default(),
             pending_uninstall: None,
@@ -428,6 +430,31 @@ impl eframe::App for App {
                                 if let Err(error) = settings::open_log_directory() {
                                     self.settings_message =
                                         Some(format!("打开日志目录失败：{error}"));
+                                }
+                            }
+                            if ui.button("查看 / 刷新最近日志").clicked() {
+                                self.log_view = Some(settings::recent_log());
+                            }
+                            if let Some(log) = &self.log_view {
+                                match log {
+                                    Ok(text) if text.is_empty() => {
+                                        ui.label("暂无日志");
+                                    }
+                                    Ok(text) => {
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("recent_log")
+                                            .max_height(200.0)
+                                            .stick_to_bottom(true)
+                                            .show(ui, |ui| {
+                                                ui.label(egui::RichText::new(text).monospace());
+                                            });
+                                    }
+                                    Err(error) => {
+                                        ui.label(format!("读取日志失败：{error}"));
+                                    }
+                                }
+                                if ui.button("关闭日志预览").clicked() {
+                                    self.log_view = None;
                                 }
                             }
                         });
