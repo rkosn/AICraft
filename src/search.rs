@@ -12,6 +12,7 @@ pub enum Source {
     HuggingFace,
     ModelScope,
     Civitai,
+    Direct,
 }
 
 impl Source {
@@ -22,6 +23,7 @@ impl Source {
             Self::HuggingFace => "Hugging Face",
             Self::ModelScope => "魔塔",
             Self::Civitai => "Civitai",
+            Self::Direct => "直链",
         }
     }
 }
@@ -135,6 +137,53 @@ pub fn start_link(input: String) -> SearchHandle {
     let (tx, results) = mpsc::channel();
     let (cancel, cancelled) = oneshot::channel();
     std::thread::spawn(move || {
+        if let Ok(url) = Url::parse(&input) {
+            if matches!(url.scheme(), "http" | "https")
+                && (!matches!(
+                    url.host_str(),
+                    Some(
+                        "huggingface.co"
+                            | "hf.co"
+                            | "modelscope.cn"
+                            | "www.modelscope.cn"
+                            | "civitai.com"
+                            | "www.civitai.com"
+                            | "civitai.red"
+                            | "www.civitai.red"
+                    )
+                ) || (matches!(
+                    url.host_str(),
+                    Some("civitai.com" | "www.civitai.com" | "civitai.red" | "www.civitai.red")
+                ) && url.path().starts_with("/api/download/models/")))
+            {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())
+                    .and_then(|rt| {
+                        rt.block_on(async {
+                            let client = Client::builder()
+                                .timeout(Duration::from_secs(30))
+                                .build()
+                                .map_err(|e| e.to_string())?;
+                            tokio::select! {
+                                result = direct_file(&client, url) => result,
+                                _ = cancelled => Err("已取消".into()),
+                            }
+                        })
+                    });
+                let (files, warning) = match result {
+                    Ok(file) => (vec![file], None),
+                    Err(error) => (vec![], Some(error)),
+                };
+                let _ = tx.send(SearchResult {
+                    source: Source::Direct,
+                    files,
+                    warning,
+                });
+                return;
+            }
+        }
         if bare_repository(&input) {
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
                 .map_err(|e| e.to_string()).and_then(|rt| rt.block_on(async {
@@ -226,6 +275,75 @@ pub fn start_link(input: String) -> SearchHandle {
         results,
         cancel: Some(cancel),
     }
+}
+
+fn disposition_filename(header: &str) -> Option<String> {
+    let mut plain = None;
+    for part in header.split(';').skip(1).map(str::trim) {
+        if let Some(value) = part
+            .strip_prefix("filename*=UTF-8''")
+            .or_else(|| part.strip_prefix("filename*=utf-8''"))
+        {
+            return Some(
+                percent_encoding::percent_decode_str(value)
+                    .decode_utf8_lossy()
+                    .into_owned(),
+            );
+        }
+        if let Some(value) = part.strip_prefix("filename=") {
+            plain = Some(value.trim_matches('"').to_owned());
+        }
+    }
+    plain
+}
+
+async fn direct_file(client: &Client, url: Url) -> Result<ModelFile, String> {
+    let response = client
+        .head(url.clone())
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?;
+    if response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html") || v.starts_with("application/json"))
+    {
+        return Err("链接返回网页或 JSON，请输入模型文件直链".into());
+    }
+    let name = response
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .and_then(disposition_filename)
+        .or_else(|| {
+            url.path_segments()?
+                .filter(|s| !s.is_empty())
+                .last()
+                .map(|s| {
+                    percent_encoding::percent_decode_str(s)
+                        .decode_utf8_lossy()
+                        .into_owned()
+                })
+        })
+        .ok_or("无法识别文件名")?;
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
+    if !is_weight(&name) {
+        return Err("直链未提供可识别的模型文件名".into());
+    }
+    Ok(ModelFile {
+        source: Source::Direct,
+        model: name.clone(),
+        repository: String::new(),
+        path: name,
+        size: response.content_length(),
+        sha256: None,
+        downloads: 0,
+        url: url.into(),
+        relevance: 0,
+    })
 }
 
 fn civitai_link(input: &str) -> Option<(Url, bool)> {
@@ -351,6 +469,7 @@ async fn search_source(client: &Client, source: Source, query: &str) -> SearchRe
         Source::HuggingFace => search_hf(client, query).await,
         Source::ModelScope => search_ms(client, query).await,
         Source::Civitai => search_civitai(client, query).await,
+        Source::Direct => unreachable!(),
     };
     match result {
         Ok((mut files, failures)) => {
@@ -536,7 +655,7 @@ async fn list_files_pages(
     let mut url = match source {
         Source::HuggingFace => Url::parse("https://huggingface.co/api/models/"),
         Source::ModelScope => Url::parse("https://www.modelscope.cn/api/v1/models/"),
-        Source::Civitai => unreachable!(),
+        Source::Civitai | Source::Direct => unreachable!(),
     }
     .map_err(|e| e.to_string())?;
     {
@@ -549,7 +668,7 @@ async fn list_files_pages(
             Source::ModelScope => {
                 segments.extend(["repo", "files"]);
             }
-            Source::Civitai => unreachable!(),
+            Source::Civitai | Source::Direct => unreachable!(),
         }
     }
     match source {
@@ -561,7 +680,7 @@ async fn list_files_pages(
                 .append_pair("Revision", &repo.revision)
                 .append_pair("Recursive", "true");
         }
-        Source::Civitai => unreachable!(),
+        Source::Civitai | Source::Direct => unreachable!(),
     }
     let mut files = Vec::new();
     let mut visited = std::collections::HashSet::new();
@@ -586,7 +705,7 @@ async fn list_files_pages(
             Source::ModelScope => {
                 array_at(&body, &["/Data/Files", "/Data/FileList", "/data/files", ""])
             }
-            Source::Civitai => unreachable!(),
+            Source::Civitai | Source::Direct => unreachable!(),
         };
         for entry in entries {
             if let Some(file) = repository_file(source, repo, entry) {
@@ -727,7 +846,7 @@ fn repository_file(source: Source, repo: &Repository, entry: &Value) -> Option<M
                 .append_pair("FilePath", &path);
             url
         }
-        Source::Civitai => return None,
+        Source::Civitai | Source::Direct => return None,
     };
     Some(ModelFile {
         source,
@@ -867,6 +986,14 @@ mod tests {
 
     #[test]
     fn parses_model_links() {
+        assert_eq!(
+            disposition_filename("attachment; filename=\"model.gguf\"").as_deref(),
+            Some("model.gguf")
+        );
+        assert_eq!(
+            disposition_filename("attachment; filename*=UTF-8''a%20b.gguf").as_deref(),
+            Some("a b.gguf")
+        );
         assert!(is_directory_entry(
             &serde_json::json!({"Type": "tree", "Path": "weights"})
         ));
