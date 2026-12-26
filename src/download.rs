@@ -377,6 +377,7 @@ fn download_url(original: &str) -> String {
 fn cleanup(target: &Path) {
     let _ = fs::remove_file(partial(target));
     let _ = fs::remove_file(tag_file(target));
+    cleanup_segments(target);
 }
 
 async fn transfer(
@@ -395,6 +396,9 @@ async fn transfer(
         } else {
             0
         };
+        if offset > 0 && task.total == Some(offset) {
+            return finish_download(task, control);
+        }
         let client = reqwest::Client::builder()
             .build()
             .map_err(|e| e.to_string())?;
@@ -403,7 +407,7 @@ async fn transfer(
             match segmented(&client, &url, task, control, index, tx).await {
                 SegmentResult::Complete => return finish_download(task, control),
                 SegmentResult::Stopped(state) => return Ok(state),
-                SegmentResult::Fallback => {}
+                SegmentResult::Fallback => cleanup_segments(&task.target),
             }
         }
         let mut request = client.get(url);
@@ -527,6 +531,24 @@ fn segment_path(target: &Path, index: usize) -> PathBuf {
     PathBuf::from(format!("{}.part.segment-{index}", target.display()))
 }
 
+fn segment_manifest(target: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.part.segments.json", target.display()))
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct SegmentManifest {
+    url: String,
+    total: u64,
+    etag: String,
+}
+
+fn cleanup_segments(target: &Path) {
+    for i in 0..4 {
+        let _ = fs::remove_file(segment_path(target, i));
+    }
+    let _ = fs::remove_file(segment_manifest(target));
+}
+
 async fn segmented(
     client: &reqwest::Client,
     url: &str,
@@ -568,17 +590,47 @@ async fn segmented(
     }
     drop(probe);
     let tag = tag.unwrap();
+    let manifest = SegmentManifest {
+        url: url.into(),
+        total,
+        etag: tag.clone(),
+    };
+    let previous = fs::read(segment_manifest(&task.target))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<SegmentManifest>(&bytes).ok());
+    if previous.as_ref() != Some(&manifest) {
+        cleanup_segments(&task.target);
+    }
+    if fs::write(
+        segment_manifest(&task.target),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .is_err()
+    {
+        return SegmentResult::Fallback;
+    }
     let received = Arc::new(AtomicU64::new(0));
     let mut workers = tokio::task::JoinSet::new();
     for segment in 0..4 {
         let start = total * segment as u64 / 4;
         let end = total * (segment as u64 + 1) / 4 - 1;
         let path = segment_path(&task.target, segment);
+        let length = end - start + 1;
+        let mut existing = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if existing > length {
+            let _ = fs::remove_file(&path);
+            existing = 0;
+        }
+        received.fetch_add(existing, Ordering::Relaxed);
         let client = client.clone();
         let url = url.to_owned();
         let tag = tag.clone();
         let received = received.clone();
         workers.spawn(async move {
+            if existing == length {
+                return Ok(());
+            }
+            let start = start + existing;
             let mut response = client
                 .get(url)
                 .header("Range", format!("bytes={start}-{end}"))
@@ -597,7 +649,11 @@ async fn segmented(
             {
                 return Err(());
             }
-            let mut file = fs::File::create(path).map_err(|_| ())?;
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|_| ())?;
             let mut count = 0u64;
             while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
                 count += chunk.len() as u64;
@@ -614,7 +670,7 @@ async fn segmented(
         });
     }
     let mut last = Instant::now();
-    let mut sample = 0;
+    let mut sample = received.load(Ordering::Relaxed);
     let mut result = SegmentResult::Complete;
     while !workers.is_empty() {
         tokio::select! {
@@ -657,10 +713,13 @@ async fn segmented(
             let _ = tx.send(Event::Progress(index, total, Some(total), 0.0));
         }
     }
-    for i in 0..4 {
-        let _ = fs::remove_file(segment_path(&task.target, i));
+    if !matches!(result, SegmentResult::Stopped(State::Paused)) {
+        cleanup_segments(&task.target);
     }
-    if !matches!(result, SegmentResult::Complete) {
+    if matches!(
+        result,
+        SegmentResult::Fallback | SegmentResult::Stopped(State::Cancelled)
+    ) {
         cleanup(&task.target);
     }
     result
@@ -757,13 +816,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn downloads_ranges_in_parallel() {
+    async fn resumes_ranges_in_parallel() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let total = 16 * 1024 * 1024u64;
         let server = std::thread::spawn(move || {
             let mut connections = Vec::new();
-            for _ in 0..5 {
+            for _ in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 connections.push(std::thread::spawn(move || {
                     let mut buffer = [0; 4096];
@@ -802,6 +861,22 @@ mod tests {
             error: None,
             speed: 0.0,
         };
+        fs::write(
+            segment_manifest(&task.target),
+            serde_json::to_vec(&SegmentManifest {
+                url: task.url.clone(),
+                total,
+                etag: "\"v1\"".into(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            segment_path(&task.target, 0),
+            vec![b'x'; (total / 4) as usize],
+        )
+        .unwrap();
+        fs::write(segment_path(&task.target, 1), b"x").unwrap();
         let (tx, _) = mpsc::channel();
         let result = segmented(
             &reqwest::Client::new(),
