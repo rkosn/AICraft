@@ -1060,6 +1060,14 @@ async fn transfer(
             }
             .into());
         }
+        if response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(is_error_content_type)
+        {
+            return Err("服务器返回网页或 JSON，无法作为模型下载".into());
+        }
         let resumed = offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         if resumed {
             let range = response
@@ -1299,6 +1307,11 @@ async fn segmented(
             if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
                 || response
                     .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(is_error_content_type)
+                || response
+                    .headers()
                     .get("content-range")
                     .and_then(|v| v.to_str().ok())
                     != Some(&expected)
@@ -1384,6 +1397,15 @@ async fn segmented(
 
 fn finish_download(task: &Task, control: &AtomicU8) -> Result<State, String> {
     let part = partial(&task.target);
+    let length = fs::metadata(&part).map_err(|e| e.to_string())?.len();
+    if task.total.is_some_and(|total| total != length) {
+        cleanup(&task.target);
+        return Err("文件大小校验失败".into());
+    }
+    if is_html_file(&part)? || is_json_response(&part, length)? {
+        cleanup(&task.target);
+        return Err("下载内容是网页或 JSON，无法作为模型保存".into());
+    }
     if let Some(expected) = &task.sha256 {
         if !verify_sha256(&part, expected, control)? {
             if control.load(Ordering::Relaxed) == 1 {
@@ -1400,6 +1422,49 @@ fn finish_download(task: &Task, control: &AtomicU8) -> Result<State, String> {
     place_download(&part, &task.target, task.overwrite)?;
     let _ = fs::remove_file(tag_file(&task.target));
     Ok(State::Complete)
+}
+
+fn is_error_content_type(content_type: &str) -> bool {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        mime.as_str(),
+        "text/html" | "application/xhtml+xml" | "application/json"
+    ) || mime.ends_with("+json")
+}
+
+fn is_html_file(path: &Path) -> Result<bool, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(512)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&bytes);
+    let prefix = text
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .to_ascii_lowercase();
+    Ok(["<!doctype html", "<html", "<head", "<body"]
+        .iter()
+        .any(|marker| prefix.starts_with(marker)))
+}
+
+fn is_json_response(path: &Path, length: u64) -> Result<bool, String> {
+    if length > 1024 * 1024 {
+        return Ok(false);
+    }
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let first = bytes.iter().find(|b| !b.is_ascii_whitespace());
+    if !matches!(first, Some(b'{') | Some(b'[')) {
+        return Ok(false);
+    }
+    Ok(serde_json::from_slice::<serde_json::Value>(&bytes).is_ok())
 }
 
 fn place_download(part: &Path, target: &Path, overwrite: bool) -> Result<(), String> {
@@ -1455,6 +1520,23 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn detects_web_responses_before_placement() {
+        assert!(is_error_content_type("Application/JSON; charset=utf-8"));
+        assert!(is_error_content_type("text/html"));
+        assert!(!is_error_content_type("application/octet-stream"));
+        let path = std::env::temp_dir().join(format!("aicraft-html-test-{}", std::process::id()));
+        fs::write(&path, "\u{feff}  <!DOCTYPE HTML><html>").unwrap();
+        assert!(is_html_file(&path).unwrap());
+        fs::write(&path, b"model weights").unwrap();
+        assert!(!is_html_file(&path).unwrap());
+        fs::write(&path, br#"{"error":"not found"}"#).unwrap();
+        assert!(is_json_response(&path, 21).unwrap());
+        fs::write(&path, b"[binary").unwrap();
+        assert!(!is_json_response(&path, 7).unwrap());
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn mirror_changes_only_hugging_face_host() {
