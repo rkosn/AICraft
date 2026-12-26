@@ -8,6 +8,43 @@ pub enum PathField {
     Python,
 }
 
+pub fn log_file() -> PathBuf {
+    Settings::path()
+        .parent()
+        .unwrap()
+        .join("logs")
+        .join("aicraft.log")
+}
+
+fn append_log(path: &std::path::Path, message: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    writeln!(file, "[{timestamp}] {message}")
+}
+
+pub fn log(message: &str) {
+    let _ = append_log(&log_file(), message);
+}
+
+pub fn open_log_directory() -> Result<(), String> {
+    let file = log_file();
+    let directory = file.parent().ok_or("日志目录无效")?;
+    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    std::process::Command::new("explorer.exe")
+        .arg(directory)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 pub fn choose_path(field: PathField) -> std::sync::mpsc::Receiver<Result<Option<String>, String>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -139,6 +176,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_appends_without_replacing_existing_entries() {
+        let root = std::env::temp_dir().join(format!("aicraft-log-test-{}", std::process::id()));
+        let file = root.join("logs/aicraft.log");
+        append_log(&file, "first").unwrap();
+        append_log(&file, "second").unwrap();
+        let contents = std::fs::read_to_string(file).unwrap();
+        assert!(contents.contains("first") && contents.contains("second"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn validates_optional_environment_and_trims_paths() {

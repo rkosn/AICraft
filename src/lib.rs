@@ -365,6 +365,13 @@ impl eframe::App for App {
                             ui.set_width(ui.available_width());
                             ui.strong("界面");
                             ui.checkbox(&mut self.settings.dark, "深色主题");
+                            ui.label(format!("日志文件：{}", settings::log_file().display()));
+                            if ui.button("打开日志目录").clicked() {
+                                if let Err(error) = settings::open_log_directory() {
+                                    self.settings_message =
+                                        Some(format!("打开日志目录失败：{error}"));
+                                }
+                            }
                         });
                     });
                 if ui.button("恢复默认设置").clicked() {
@@ -376,6 +383,7 @@ impl eframe::App for App {
                         Err(error) => self.settings_message = Some(error),
                         Ok(settings) => match settings.save() {
                             Ok(()) => {
+                                settings::log("设置已保存");
                                 self.settings = settings;
                                 self.plugin_list = None;
                                 self.downloads.directory = self.settings.directory.trim().into();

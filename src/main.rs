@@ -3,6 +3,7 @@
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    aicraft::settings::log("AICraft 启动");
     let icon = aicraft::application_icon().expect("invalid application icon");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
