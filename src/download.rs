@@ -62,6 +62,7 @@ pub struct Downloads {
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     pub message: Option<String>,
+    confirm_cancel_all: bool,
 }
 
 impl Default for Downloads {
@@ -93,6 +94,7 @@ impl Default for Downloads {
             tx,
             rx,
             message: None,
+            confirm_cancel_all: false,
         }
     }
 }
@@ -109,6 +111,38 @@ impl Downloads {
         ui.label("管理模型文件下载和保存目录");
         ui.add_space(12.0);
         ui.label(format!("默认保存目录：{}", self.directory));
+        ui.horizontal(|ui| {
+            if ui.button("全部暂停").clicked() {
+                self.pause_all();
+            }
+            if ui.button("全部继续").clicked() {
+                self.resume_all();
+            }
+            if ui.button("取消全部").clicked() {
+                self.confirm_cancel_all = true;
+            }
+            if ui
+                .add_enabled(
+                    self.controls.is_empty(),
+                    eframe::egui::Button::new("清除已完成"),
+                )
+                .clicked()
+            {
+                self.clear_completed();
+            }
+        });
+        if self.confirm_cancel_all {
+            ui.label("取消全部将清理未完成任务的临时文件。");
+            ui.horizontal(|ui| {
+                if ui.button("确认取消全部").clicked() {
+                    self.cancel_all();
+                    self.confirm_cancel_all = false;
+                }
+                if ui.button("返回").clicked() {
+                    self.confirm_cancel_all = false;
+                }
+            });
+        }
         if let Some(message) = &self.message {
             ui.colored_label(eframe::egui::Color32::DARK_RED, message);
         }
@@ -309,6 +343,50 @@ impl Downloads {
         self.tasks[index].state = State::Queued;
         self.tasks[index].error = None;
         self.schedule();
+    }
+
+    fn pause_all(&mut self) {
+        for (index, task) in self.tasks.iter_mut().enumerate() {
+            if let Some(control) = self.controls.get(&index) {
+                control.store(1, Ordering::Relaxed);
+            } else if task.state == State::Queued {
+                task.state = State::Paused;
+            }
+        }
+        self.save();
+    }
+
+    fn resume_all(&mut self) {
+        for (index, task) in self.tasks.iter_mut().enumerate() {
+            if !self.controls.contains_key(&index)
+                && matches!(task.state, State::Paused | State::Interrupted)
+            {
+                task.state = State::Queued;
+                task.error = None;
+            }
+        }
+        self.schedule();
+    }
+
+    fn cancel_all(&mut self) {
+        for (index, task) in self.tasks.iter_mut().enumerate() {
+            if let Some(control) = self.controls.get(&index) {
+                control.store(2, Ordering::Relaxed);
+            } else if !matches!(task.state, State::Complete | State::Cancelled) {
+                cleanup(&task.target);
+                task.state = State::Cancelled;
+                task.speed = 0.0;
+            }
+        }
+        self.save();
+    }
+
+    fn clear_completed(&mut self) {
+        if !self.controls.is_empty() {
+            return;
+        }
+        self.tasks.retain(|task| task.state != State::Complete);
+        self.save();
     }
 }
 
@@ -776,6 +854,58 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn global_actions_preserve_completed_and_active_indices() {
+        let root = std::env::temp_dir().join(format!("aicraft-global-test-{}", std::process::id()));
+        let (tx, rx) = mpsc::channel();
+        let tasks = [
+            State::Complete,
+            State::Downloading,
+            State::Queued,
+            State::Failed,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, state)| Task {
+            name: i.to_string(),
+            url: String::new(),
+            target: root.join(i.to_string()),
+            state,
+            received: 0,
+            total: None,
+            sha256: None,
+            error: None,
+            speed: 0.0,
+        })
+        .collect();
+        let control = Arc::new(AtomicU8::new(0));
+        let mut downloads = Downloads {
+            tasks,
+            directory: root.display().to_string(),
+            concurrency: 1,
+            history: root.join("tasks.json"),
+            controls: HashMap::from([(1, control.clone())]),
+            tx,
+            rx,
+            message: None,
+            confirm_cancel_all: false,
+        };
+        downloads.pause_all();
+        assert_eq!(control.load(Ordering::Relaxed), 1);
+        assert_eq!(downloads.tasks[2].state, State::Paused);
+        downloads.clear_completed();
+        assert_eq!(downloads.tasks.len(), 4);
+        downloads.cancel_all();
+        assert_eq!(control.load(Ordering::Relaxed), 2);
+        assert_eq!(downloads.tasks[0].state, State::Complete);
+        assert_eq!(downloads.tasks[2].state, State::Cancelled);
+        assert_eq!(downloads.tasks[3].state, State::Cancelled);
+        downloads.controls.clear();
+        downloads.clear_completed();
+        assert_eq!(downloads.tasks.len(), 3);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires AICRAFT_TEST_DOWNLOAD_URL and network"]
