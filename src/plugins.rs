@@ -133,11 +133,19 @@ impl Manager {
         });
     }
 
-    pub fn install(&mut self, root: &Path, url: &str) {
+    pub fn install(&mut self, root: &Path, url: &str, auto_python: Option<&Path>) {
         if self.busy {
             return;
         }
         let result = (|| {
+            let python = auto_python
+                .map(|path| {
+                    if !path.is_file() {
+                        return Err("请先配置有效的 ComfyUI Python 路径".to_owned());
+                    }
+                    path.canonicalize().map_err(|e| e.to_string())
+                })
+                .transpose()?;
             let (url, name) = repository_url(url)?;
             let comfy = comfy_directory(root).ok_or("未找到 ComfyUI 的 main.py")?;
             let dest = comfy.join("custom_nodes").join(name);
@@ -145,17 +153,20 @@ impl Manager {
                 return Err("插件目录已存在".to_owned());
             }
             std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
-            Ok((url, dest))
+            Ok((url, dest, python))
         })();
         match result {
-            Ok((url, dest)) => self.run_git(vec![
-                "clone".into(),
-                "--depth".into(),
-                "1".into(),
-                "--".into(),
-                url,
-                dest.to_string_lossy().into_owned(),
-            ]),
+            Ok((url, dest, python)) => self.run_git(
+                vec![
+                    "clone".into(),
+                    "--depth".into(),
+                    "1".into(),
+                    "--".into(),
+                    url,
+                    dest.to_string_lossy().into_owned(),
+                ],
+                python.map(|python| (dest, python)),
+            ),
             Err(error) => self.message = Some(error),
         }
     }
@@ -164,12 +175,15 @@ impl Manager {
         if self.busy || !plugin.git {
             return;
         }
-        self.run_git(vec![
-            "-C".into(),
-            plugin.path.to_string_lossy().into_owned(),
-            "pull".into(),
-            "--ff-only".into(),
-        ]);
+        self.run_git(
+            vec![
+                "-C".into(),
+                plugin.path.to_string_lossy().into_owned(),
+                "pull".into(),
+                "--ff-only".into(),
+            ],
+            None,
+        );
     }
 
     pub fn install_dependencies(&mut self, python: &Path, plugin: &Plugin) {
@@ -195,37 +209,20 @@ impl Manager {
                 return;
             }
         };
+        let python = match python.canonicalize() {
+            Ok(path) => path,
+            Err(error) => {
+                self.message = Some(error.to_string());
+                return;
+            }
+        };
+        let directory = plugin.path.clone();
         self.busy = true;
         self.message = Some("正在安装 Python 依赖…".into());
         let tx = self.tx.clone();
-        let mut command = std::process::Command::new(python);
-        command
-            .args([
-                "-m",
-                "pip",
-                "--disable-pip-version-check",
-                "--no-input",
-                "install",
-                "-r",
-            ])
-            .arg(requirements)
-            .current_dir(&plugin.path);
         std::thread::spawn(move || {
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x08000000);
-            }
-            let result = command
-                .output()
-                .map_err(|e| e.to_string())
-                .and_then(|output| {
-                    if output.status.success() {
-                        Ok("Python 依赖安装完成".into())
-                    } else {
-                        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-                    }
-                });
+            let result = install_requirements(&python, &directory, &requirements)
+                .map(|()| "Python 依赖安装完成".into());
             let _ = tx.send(ResultEvent::Operation(result));
         });
     }
@@ -252,7 +249,7 @@ impl Manager {
         });
     }
 
-    fn run_git(&mut self, args: Vec<String>) {
+    fn run_git(&mut self, args: Vec<String>, auto_dependencies: Option<(PathBuf, PathBuf)>) {
         self.busy = true;
         self.message = Some("正在执行 Git 操作…".into());
         let tx = self.tx.clone();
@@ -269,6 +266,14 @@ impl Manager {
                 .map_err(|e| format!("无法运行 Git：{e}"))
                 .and_then(|output| {
                     if output.status.success() {
+                        if let Some((directory, python)) = auto_dependencies {
+                            let requirements = directory.join("requirements.txt");
+                            if requirements.is_file() {
+                                install_requirements(&python, &directory, &requirements)
+                                    .map_err(|e| format!("插件已安装，依赖安装失败：{e}"))?;
+                                return Ok("插件及 Python 依赖安装完成".into());
+                            }
+                        }
                         Ok("Git 操作完成".into())
                     } else {
                         Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
@@ -276,6 +281,37 @@ impl Manager {
                 });
             let _ = tx.send(ResultEvent::Operation(result));
         });
+    }
+}
+
+fn install_requirements(
+    python: &Path,
+    directory: &Path,
+    requirements: &Path,
+) -> Result<(), String> {
+    let requirements = requirements.canonicalize().map_err(|e| e.to_string())?;
+    let mut command = std::process::Command::new(python);
+    command
+        .args([
+            "-m",
+            "pip",
+            "--disable-pip-version-check",
+            "--no-input",
+            "install",
+            "-r",
+        ])
+        .arg(requirements)
+        .current_dir(directory);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command.output().map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }
 }
 
@@ -422,6 +458,21 @@ pub fn installed(root: &Path) -> Result<Vec<Plugin>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_dependencies_require_python_before_install() {
+        let mut manager = Manager::default();
+        manager.install(
+            Path::new(""),
+            "https://github.com/example/node",
+            Some(Path::new("")),
+        );
+        assert!(!manager.busy);
+        assert_eq!(
+            manager.message.as_deref(),
+            Some("请先配置有效的 ComfyUI Python 路径")
+        );
+    }
 
     #[test]
     fn uninstall_only_accepts_direct_plugin_directories() {

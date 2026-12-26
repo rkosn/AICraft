@@ -9,6 +9,7 @@ pub struct Settings {
     pub dark: bool,
     pub comfy_root: String,
     pub comfy_python: String,
+    pub auto_install_comfy_dependencies: bool,
 }
 
 impl Default for Settings {
@@ -22,6 +23,7 @@ impl Default for Settings {
             dark: false,
             comfy_root: String::new(),
             comfy_python: String::new(),
+            auto_install_comfy_dependencies: false,
         }
     }
 }
@@ -68,5 +70,6 @@ mod tests {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.concurrency, 3);
         assert!(!settings.dark);
+        assert!(!settings.auto_install_comfy_dependencies);
     }
 }

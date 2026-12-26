@@ -163,8 +163,13 @@ impl eframe::App for App {
                         });
                 }
                 if let Some(url) = install {
-                    self.plugin_manager
-                        .install(std::path::Path::new(&self.settings.comfy_root), &url);
+                    self.plugin_manager.install(
+                        std::path::Path::new(&self.settings.comfy_root),
+                        &url,
+                        self.settings
+                            .auto_install_comfy_dependencies
+                            .then(|| std::path::Path::new(&self.settings.comfy_python)),
+                    );
                 }
                 ui.separator();
                 ui.label("已安装的自定义节点");
@@ -278,6 +283,10 @@ impl eframe::App for App {
                 ui.text_edit_singleline(&mut self.settings.comfy_root);
                 ui.label("ComfyUI Python 路径");
                 ui.text_edit_singleline(&mut self.settings.comfy_python);
+                ui.checkbox(
+                    &mut self.settings.auto_install_comfy_dependencies,
+                    "安装插件后自动安装 requirements.txt",
+                );
                 ui.add_space(12.0);
                 ui.add(
                     egui::Slider::new(&mut self.settings.concurrency, 1..=8).text("同时下载文件数"),
