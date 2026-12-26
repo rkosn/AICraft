@@ -12,6 +12,7 @@ use std::time::Instant;
 pub enum State {
     Queued,
     Downloading,
+    Retrying(u8),
     Paused,
     Interrupted,
     Complete,
@@ -24,6 +25,7 @@ impl State {
         match self {
             Self::Queued => "等待中",
             Self::Downloading => "下载中",
+            Self::Retrying(_) => "等待自动重试",
             Self::Paused => "已暂停",
             Self::Interrupted => "已中断",
             Self::Complete => "已完成",
@@ -50,6 +52,8 @@ pub struct Task {
 
 enum Event {
     Progress(usize, u64, Option<u64>, f64),
+    Retrying(usize, u8),
+    Started(usize),
     Finished(usize, State, Option<String>),
     Deleted(usize, Result<(), String>),
 }
@@ -84,7 +88,10 @@ impl Default for Downloads {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         for task in &mut tasks {
-            if matches!(task.state, State::Downloading | State::Queued) {
+            if matches!(
+                task.state,
+                State::Downloading | State::Queued | State::Retrying(_)
+            ) {
                 task.state = State::Interrupted;
             }
         }
@@ -190,13 +197,18 @@ impl Downloads {
                     .unwrap_or_else(|| "—".into());
                 ui.add(eframe::egui::ProgressBar::new(fraction).show_percentage());
                 ui.horizontal(|ui| {
-                    ui.label(task.state.label());
+                    match task.state {
+                        State::Retrying(n) => ui.label(format!("等待自动重试（{n}/3）")),
+                        state => ui.label(state.label()),
+                    };
                     ui.label(format!("{:.2} MB/s", task.speed / 1_048_576.0));
                     ui.label(format!("剩余 {remaining}"));
-                    if matches!(task.state, State::Queued | State::Downloading)
-                        && ui
-                            .add_enabled(!self.deleting, eframe::egui::Button::new("暂停"))
-                            .clicked()
+                    if matches!(
+                        task.state,
+                        State::Queued | State::Downloading | State::Retrying(_)
+                    ) && ui
+                        .add_enabled(!self.deleting, eframe::egui::Button::new("暂停"))
+                        .clicked()
                     {
                         action = Some((index, 0));
                     }
@@ -356,7 +368,7 @@ impl Downloads {
                     .enable_all()
                     .build()
                     .map_err(|e| e.to_string())
-                    .and_then(|rt| rt.block_on(transfer(index, &task, &control, &tx)));
+                    .and_then(|rt| rt.block_on(transfer_with_retries(index, &task, &control, &tx)));
                 let (state, error) = match result {
                     Ok(state) => (state, None),
                     Err(error) => (State::Failed, Some(error)),
@@ -375,7 +387,13 @@ impl Downloads {
                     self.tasks[i].received = received;
                     self.tasks[i].total = total;
                     self.tasks[i].speed = speed;
+                    self.tasks[i].state = State::Downloading;
                 }
+                Event::Retrying(i, attempt) => {
+                    self.tasks[i].state = State::Retrying(attempt);
+                    self.tasks[i].speed = 0.0;
+                }
+                Event::Started(i) => self.tasks[i].state = State::Downloading,
                 Event::Finished(i, state, error) => {
                     self.controls.remove(&i);
                     self.tasks[i].state = state;
@@ -638,12 +656,93 @@ fn available_space(_: &Path) -> Result<Option<u64>, String> {
     Ok(None)
 }
 
-async fn transfer(
+#[derive(Debug)]
+struct TransferError {
+    message: String,
+    retryable: bool,
+}
+
+impl From<String> for TransferError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retryable: false,
+        }
+    }
+}
+
+impl From<&str> for TransferError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl TransferError {
+    fn temporary(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: true,
+        }
+    }
+
+    fn network(error: reqwest::Error) -> Self {
+        let retryable = !error.is_builder();
+        Self {
+            message: error.without_url().to_string(),
+            retryable,
+        }
+    }
+}
+
+async fn transfer_with_retries(
     index: usize,
     task: &Task,
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
 ) -> Result<State, String> {
+    for attempt in 0..=3 {
+        match control.load(Ordering::Relaxed) {
+            1 => return Ok(State::Paused),
+            2 => {
+                cleanup(&task.target);
+                return Ok(State::Cancelled);
+            }
+            _ => {}
+        }
+        if attempt > 0 {
+            let _ = tx.send(Event::Started(index));
+        }
+        match transfer(index, task, control, tx).await {
+            Ok(state) => return Ok(state),
+            Err(error) if error.retryable && attempt < 3 => {
+                let retry = attempt + 1;
+                let _ = tx.send(Event::Retrying(index, retry));
+                let delay = std::time::Duration::from_millis(500 * u64::from(retry));
+                let until = tokio::time::Instant::now() + delay;
+                while tokio::time::Instant::now() < until {
+                    match control.load(Ordering::Relaxed) {
+                        1 => return Ok(State::Paused),
+                        2 => {
+                            cleanup(&task.target);
+                            return Ok(State::Cancelled);
+                        }
+                        _ => {}
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+            Err(error) => return Err(error.message),
+        }
+    }
+    unreachable!()
+}
+
+async fn transfer(
+    index: usize,
+    task: &Task,
+    control: &AtomicU8,
+    tx: &mpsc::Sender<Event>,
+) -> Result<State, TransferError> {
     let run = || async {
         let directory = task.target.parent().ok_or("保存目录无效")?;
         fs::create_dir_all(directory).map_err(|e| e.to_string())?;
@@ -655,7 +754,7 @@ async fn transfer(
             0
         };
         if offset > 0 && task.total == Some(offset) {
-            return finish_download(task, control);
+            return finish_download(task, control).map_err(Into::into);
         }
         if let Some(total) = task.total {
             check_space(directory, required_space(total, offset))?;
@@ -666,7 +765,9 @@ async fn transfer(
         let url = download_url(&task.url);
         if offset == 0 {
             match segmented(&client, &url, task, control, index, tx).await {
-                SegmentResult::Complete => return finish_download(task, control),
+                SegmentResult::Complete => {
+                    return finish_download(task, control).map_err(Into::into)
+                }
                 SegmentResult::Stopped(state) => return Ok(state),
                 SegmentResult::Fallback => cleanup_segments(&task.target),
             }
@@ -679,15 +780,21 @@ async fn transfer(
         }
         let mut response = tokio::time::timeout(std::time::Duration::from_secs(30), request.send())
             .await
-            .map_err(|_| "连接超时")?
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| TransferError::temporary("连接超时"))?
+            .map_err(TransferError::network)?;
         let status = response.status();
         if !status.is_success() {
+            if matches!(status.as_u16(), 408 | 429 | 500..=599) {
+                return Err(TransferError::temporary(format!(
+                    "下载失败（HTTP {status}）"
+                )));
+            }
             return Err(match status.as_u16() {
                 401 => "平台要求登录或有效的访问凭据（HTTP 401）".into(),
                 403 => "平台拒绝下载，请检查模型访问权限或重新搜索后重试（HTTP 403）".into(),
                 _ => format!("下载失败（HTTP {status}）"),
-            });
+            }
+            .into());
         }
         let resumed = offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         if resumed {
@@ -749,7 +856,7 @@ async fn transfer(
             tokio::pin!(read);
             let chunk = loop {
                 tokio::select! {
-                    result = &mut read => break result.map_err(|_| "传输超时")?.map_err(|e| e.to_string())?,
+                    result = &mut read => break result.map_err(|_| TransferError::temporary("传输超时"))?.map_err(TransferError::network)?,
                     _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
                         if control.load(Ordering::Relaxed) != 0 { break None; }
                     }
@@ -1050,6 +1157,88 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[tokio::test]
+    async fn retries_temporary_status_and_resumes_partial_file() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0; 4096];
+                let count = stream.read(&mut buffer).unwrap();
+                let request = String::from_utf8_lossy(&buffer[..count]).to_lowercase();
+                assert!(request.contains("range: bytes=3-"));
+                if attempt == 0 {
+                    stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                } else {
+                    stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nETag: \"v1\"\r\nConnection: close\r\n\r\ndef").unwrap();
+                }
+            }
+        });
+        let directory =
+            std::env::temp_dir().join(format!("aicraft-retry-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("model.bin");
+        fs::write(partial(&target), b"abc").unwrap();
+        fs::write(tag_file(&target), "\"v1\"").unwrap();
+        let task = Task {
+            name: "model.bin".into(),
+            url: format!("http://{address}/model"),
+            target: target.clone(),
+            state: State::Queued,
+            received: 3,
+            total: Some(6),
+            sha256: None,
+            error: None,
+            speed: 0.0,
+        };
+        let (tx, rx) = mpsc::channel();
+        assert_eq!(
+            transfer_with_retries(0, &task, &AtomicU8::new(0), &tx)
+                .await
+                .unwrap(),
+            State::Complete
+        );
+        assert!(matches!(rx.try_recv(), Ok(Event::Retrying(0, 1))));
+        assert_eq!(fs::read(target).unwrap(), b"abcdef");
+        server.join().unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn permanent_http_errors_are_not_retried() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 4096];
+            stream.read(&mut buffer).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        });
+        let task = Task {
+            name: "model.bin".into(),
+            url: format!("http://{address}/model"),
+            target: std::env::temp_dir().join("aicraft-unused-retry-test.bin"),
+            state: State::Queued,
+            received: 0,
+            total: None,
+            sha256: None,
+            error: None,
+            speed: 0.0,
+        };
+        let (tx, rx) = mpsc::channel();
+        assert!(transfer_with_retries(0, &task, &AtomicU8::new(0), &tx)
+            .await
+            .unwrap_err()
+            .contains("403"));
+        assert!(rx.try_recv().is_err());
+        server.join().unwrap();
+    }
 
     #[test]
     fn disk_space_accounts_for_resumed_bytes() {
