@@ -1,6 +1,6 @@
 use crate::search::ModelFile;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -75,6 +75,51 @@ pub struct Downloads {
     deleting: bool,
     conflicts: Vec<Task>,
     conflict_name: String,
+    view: TaskView,
+    confirm_selected_delete: bool,
+}
+
+#[derive(Default)]
+struct TaskView {
+    filter: usize,
+    sort: usize,
+    descending: bool,
+    selected: HashSet<usize>,
+}
+
+impl TaskView {
+    fn indices(&self, tasks: &[Task]) -> Vec<usize> {
+        let mut rows: Vec<_> = (0..tasks.len())
+            .filter(|&i| {
+                let state = tasks[i].state;
+                match self.filter {
+                    1 => state == State::Downloading,
+                    2 => matches!(state, State::Queued | State::Retrying(_)),
+                    3 => state == State::Paused,
+                    4 => state == State::Complete,
+                    5 => matches!(state, State::Failed | State::Interrupted),
+                    6 => state == State::Cancelled,
+                    _ => true,
+                }
+            })
+            .collect();
+        rows.sort_by(|&a, &b| {
+            let order = match self.sort {
+                1 => tasks[a].received.cmp(&tasks[b].received),
+                2 => tasks[a].total.cmp(&tasks[b].total),
+                _ => tasks[a]
+                    .name
+                    .to_lowercase()
+                    .cmp(&tasks[b].name.to_lowercase()),
+            };
+            if self.descending {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+        rows
+    }
 }
 
 impl Default for Downloads {
@@ -115,6 +160,8 @@ impl Default for Downloads {
             deleting: false,
             conflicts: Vec::new(),
             conflict_name: String::new(),
+            view: TaskView::default(),
+            confirm_selected_delete: false,
         }
     }
 }
@@ -192,12 +239,117 @@ impl Downloads {
             ui.colored_label(eframe::egui::Color32::DARK_RED, message);
         }
         ui.separator();
+        ui.horizontal(|ui| {
+            eframe::egui::ComboBox::from_id_salt("task_filter")
+                .selected_text(
+                    [
+                        "全部任务",
+                        "下载中",
+                        "排队中",
+                        "已暂停",
+                        "已完成",
+                        "失败 / 中断",
+                        "已取消",
+                    ][self.view.filter],
+                )
+                .show_ui(ui, |ui| {
+                    for (i, label) in [
+                        "全部任务",
+                        "下载中",
+                        "排队中",
+                        "已暂停",
+                        "已完成",
+                        "失败 / 中断",
+                        "已取消",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        ui.selectable_value(&mut self.view.filter, i, *label);
+                    }
+                });
+            eframe::egui::ComboBox::from_id_salt("task_sort")
+                .selected_text(["文件名", "已下载大小", "总大小"][self.view.sort])
+                .show_ui(ui, |ui| {
+                    for (i, label) in ["文件名", "已下载大小", "总大小"].iter().enumerate()
+                    {
+                        ui.selectable_value(&mut self.view.sort, i, *label);
+                    }
+                });
+            ui.checkbox(&mut self.view.descending, "降序");
+            if ui.button("全选可见").clicked() {
+                self.view.selected.extend(self.view.indices(&self.tasks));
+            }
+            if ui.button("清除选择").clicked() {
+                self.view.selected.clear();
+            }
+            ui.label(format!("已选 {} 项", self.view.selected.len()));
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!self.deleting, eframe::egui::Button::new("暂停所选"))
+                .clicked()
+            {
+                for i in self.view.selected.clone() {
+                    self.pause(i);
+                }
+            }
+            if ui
+                .add_enabled(!self.deleting, eframe::egui::Button::new("继续所选"))
+                .clicked()
+            {
+                for i in self.view.selected.clone() {
+                    if matches!(
+                        self.tasks[i].state,
+                        State::Paused | State::Interrupted | State::Failed
+                    ) {
+                        self.resume(i);
+                    }
+                }
+            }
+            if ui
+                .add_enabled(
+                    self.controls.is_empty() && !self.deleting && !self.view.selected.is_empty(),
+                    eframe::egui::Button::new("删除所选记录"),
+                )
+                .clicked()
+            {
+                self.confirm_selected_delete = true;
+            }
+        });
+        if self.confirm_selected_delete {
+            ui.label("删除所选记录将保留本地文件。");
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        self.controls.is_empty() && !self.deleting,
+                        eframe::egui::Button::new("确认删除所选"),
+                    )
+                    .clicked()
+                {
+                    self.delete_selected_records();
+                    self.confirm_selected_delete = false;
+                }
+                if ui.button("取消").clicked() {
+                    self.confirm_selected_delete = false;
+                }
+            });
+        }
         if self.tasks.is_empty() {
             ui.label("暂无下载任务，请从模型搜索添加文件");
         }
         let mut action = None;
         eframe::egui::ScrollArea::vertical().show(ui, |ui| {
-            for (index, task) in self.tasks.iter().enumerate() {
+            for index in self.view.indices(&self.tasks) {
+                let task = &self.tasks[index];
+                let mut selected = self.view.selected.contains(&index);
+                if ui.checkbox(&mut selected, &task.name).changed() {
+                    if selected {
+                        self.view.selected.insert(index);
+                    } else {
+                        self.view.selected.remove(&index);
+                    }
+                }
                 ui.label(eframe::egui::RichText::new(&task.name).strong());
                 ui.label(task.target.display().to_string());
                 let fraction = task
@@ -473,6 +625,7 @@ impl Downloads {
                     match result {
                         Ok(()) => {
                             self.tasks.remove(index);
+                            self.view.selected.clear();
                             self.message = Some("下载记录已删除".into());
                         }
                         Err(error) => {
@@ -560,6 +713,23 @@ impl Downloads {
             return;
         }
         self.tasks.retain(|task| task.state != State::Complete);
+        self.view.selected.clear();
+        self.confirm_selected_delete = false;
+        self.save();
+    }
+
+    fn delete_selected_records(&mut self) {
+        if !self.controls.is_empty() || self.deleting {
+            return;
+        }
+        let selected = std::mem::take(&mut self.view.selected);
+        self.tasks = self
+            .tasks
+            .drain(..)
+            .enumerate()
+            .filter_map(|(i, task)| (!selected.contains(&i)).then_some(task))
+            .collect();
+        self.pending_delete = None;
         self.save();
     }
 
@@ -569,6 +739,7 @@ impl Downloads {
         }
         if !delete_local {
             self.tasks.remove(index);
+            self.view.selected.clear();
             self.save();
             return;
         }
@@ -1395,6 +1566,8 @@ mod tests {
             deleting: false,
             conflicts: Vec::new(),
             conflict_name: String::new(),
+            view: TaskView::default(),
+            confirm_selected_delete: false,
         };
         downloads.delete_task(0, false);
         assert!(target.is_file());
@@ -1452,7 +1625,14 @@ mod tests {
             deleting: false,
             conflicts: Vec::new(),
             conflict_name: String::new(),
+            view: TaskView::default(),
+            confirm_selected_delete: false,
         };
+        downloads.view.filter = 5;
+        assert_eq!(downloads.view.indices(&downloads.tasks), vec![3]);
+        downloads.view.filter = 0;
+        downloads.view.sort = 1;
+        assert_eq!(downloads.view.indices(&downloads.tasks).len(), 4);
         downloads.pause_all();
         assert_eq!(control.load(Ordering::Relaxed), 1);
         assert_eq!(downloads.tasks[2].state, State::Paused);
