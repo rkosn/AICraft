@@ -89,6 +89,10 @@ impl Default for App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.downloads.shutdown();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some((field, receiver)) = &self.path_picker {
             match receiver.try_recv() {

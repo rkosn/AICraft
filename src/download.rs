@@ -85,6 +85,7 @@ pub struct Downloads {
     conflict_name: String,
     view: TaskView,
     confirm_selected_delete: bool,
+    last_history_save: Instant,
 }
 
 #[derive(Default)]
@@ -147,7 +148,7 @@ impl Default for Downloads {
         for task in &mut tasks {
             if matches!(
                 task.state,
-                State::Downloading | State::Queued | State::Retrying(_)
+                State::Downloading | State::Queued | State::Retrying(_) | State::Paused
             ) {
                 task.state = State::Interrupted;
             }
@@ -172,6 +173,7 @@ impl Default for Downloads {
             conflict_name: String::new(),
             view: TaskView::default(),
             confirm_selected_delete: false,
+            last_history_save: Instant::now(),
         }
     }
 }
@@ -487,6 +489,23 @@ impl Downloads {
         if let Err(error) = result {
             self.message = Some(format!("保存任务历史失败：{error}"));
         }
+        self.last_history_save = Instant::now();
+    }
+
+    pub fn shutdown(&mut self) {
+        for control in self.controls.values() {
+            control.store(1, Ordering::Relaxed);
+        }
+        for task in &mut self.tasks {
+            if matches!(
+                task.state,
+                State::Queued | State::Downloading | State::Retrying(_) | State::Paused
+            ) {
+                task.state = State::Interrupted;
+                task.speed = 0.0;
+            }
+        }
+        self.save();
     }
 
     pub fn enqueue(&mut self, files: Vec<ModelFile>) {
@@ -616,9 +635,11 @@ impl Downloads {
 
     pub fn poll(&mut self, ctx: &eframe::egui::Context) {
         let mut finished = false;
+        let mut progressed = false;
         for event in self.rx.try_iter() {
             match event {
                 Event::Progress(i, received, total, speed) => {
+                    progressed = true;
                     self.tasks[i].received = received;
                     self.tasks[i].total = total;
                     self.tasks[i].speed = speed;
@@ -654,6 +675,8 @@ impl Downloads {
         }
         if finished {
             self.schedule();
+        } else if progressed && self.last_history_save.elapsed().as_secs() >= 5 {
+            self.save();
         }
         if !self.controls.is_empty() || self.deleting {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -1701,6 +1724,7 @@ mod tests {
             conflict_name: String::new(),
             view: TaskView::default(),
             confirm_selected_delete: false,
+            last_history_save: Instant::now(),
         };
         downloads.delete_task(0, false);
         assert!(target.is_file());
@@ -1763,6 +1787,7 @@ mod tests {
             conflict_name: String::new(),
             view: TaskView::default(),
             confirm_selected_delete: false,
+            last_history_save: Instant::now(),
         };
         downloads.view.filter = 5;
         assert_eq!(downloads.view.indices(&downloads.tasks), vec![3]);
@@ -1782,6 +1807,12 @@ mod tests {
         downloads.controls.clear();
         downloads.clear_completed();
         assert_eq!(downloads.tasks.len(), 3);
+        downloads.tasks[0].state = State::Paused;
+        downloads.shutdown();
+        assert_eq!(downloads.tasks[0].state, State::Interrupted);
+        let saved: Vec<Task> =
+            serde_json::from_slice(&fs::read(&downloads.history).unwrap()).unwrap();
+        assert_eq!(saved[0].state, State::Interrupted);
         fs::remove_dir_all(root).unwrap();
     }
 
