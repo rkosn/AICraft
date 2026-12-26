@@ -9,6 +9,7 @@ eframe = { version = "0.31.1", default-features = false, features = ["default_fo
 image = { version = "0.25", default-features = false, features = ["png"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 [target.'cfg(windows)'.build-dependencies]

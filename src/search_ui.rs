@@ -1,5 +1,6 @@
 use crate::search::{rank_files, start_search, ModelFile, SearchHandle, Source};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Vec2};
+use std::collections::HashSet;
 use std::time::Duration;
 
 #[derive(Default)]
@@ -10,7 +11,7 @@ pub struct SearchUi {
     files: Vec<ModelFile>,
     completed: usize,
     warnings: Vec<String>,
-    selected: Option<usize>,
+    selected: HashSet<usize>,
 }
 
 impl SearchUi {
@@ -24,7 +25,7 @@ impl SearchUi {
         self.files.clear();
         self.completed = 0;
         self.warnings.clear();
-        self.selected = None;
+        self.selected.clear();
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -44,7 +45,7 @@ impl SearchUi {
         }
         rank_files(&mut self.files, &self.submitted);
         // Rows can move as each source finishes.
-        self.selected = None;
+        self.selected.clear();
         if self.completed == Source::ALL.len() {
             self.handle = None;
         } else {
@@ -52,7 +53,7 @@ impl SearchUi {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    pub fn show(&mut self, ui: &mut egui::Ui, directory: &str) -> Option<Vec<ModelFile>> {
         self.poll(ui.ctx());
         ui.add_space(24.0);
         ui.horizontal(|ui| {
@@ -85,6 +86,7 @@ impl SearchUi {
             self.submit();
         }
         ui.add_space(20.0);
+        let mut enqueue = false;
         ui.horizontal(|ui| {
             ui.add_space(24.0);
             ui.label(RichText::new("搜索结果").strong());
@@ -94,7 +96,30 @@ impl SearchUi {
             } else if !self.submitted.is_empty() {
                 ui.label(format!("{} 个文件", self.files.len()));
             }
+            if !self.files.is_empty() {
+                if ui.button("全选").clicked() {
+                    self.selected = (0..self.files.len()).collect();
+                }
+                if ui.button("清除选择").clicked() {
+                    self.selected.clear();
+                }
+                enqueue = ui
+                    .add_enabled(!self.selected.is_empty(), egui::Button::new("加入下载队列"))
+                    .clicked();
+            }
         });
+        if enqueue {
+            let files = self
+                .selected
+                .iter()
+                .filter_map(|&i| self.files.get(i).cloned())
+                .collect();
+            self.selected.clear();
+            return Some(files);
+        }
+        if !self.files.is_empty() {
+            ui.label(format!("保存至：{directory}"));
+        }
         for warning in &self.warnings {
             ui.horizontal(|ui| {
                 ui.add_space(24.0);
@@ -114,7 +139,7 @@ impl SearchUi {
                 ui.add_space(24.0);
                 ui.label(message);
             });
-            return;
+            return None;
         }
         let available = (ui.available_width() - 48.0).max(500.0);
         let widths = [
@@ -138,9 +163,16 @@ impl SearchUi {
             .id_salt("model_results")
             .show(ui, |ui| {
                 for (index, file) in self.files.iter().enumerate() {
-                    let mut clicked = false;
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
+                        let mut checked = self.selected.contains(&index);
+                        if ui.checkbox(&mut checked, "").changed() {
+                            if checked {
+                                self.selected.insert(index);
+                            } else {
+                                self.selected.remove(&index);
+                            }
+                        }
                         let label = ui
                             .allocate_ui_with_layout(
                                 Vec2::new(widths[0], 28.0),
@@ -155,7 +187,11 @@ impl SearchUi {
                                 },
                             )
                             .inner;
-                        clicked = label.clicked();
+                        if label.clicked() {
+                            if !self.selected.remove(&index) {
+                                self.selected.insert(index);
+                            }
+                        }
                         label.context_menu(|ui| {
                             if ui.button("复制文件链接").clicked() {
                                 ui.ctx().copy_text(file.url.clone());
@@ -172,18 +208,10 @@ impl SearchUi {
                         cell(ui, widths[3], &format_size(file.size), false);
                         cell(ui, widths[4], &format!("{}%", file.relevance), false);
                     });
-                    if clicked {
-                        self.selected = Some(index);
-                    }
-                    if self.selected == Some(index) {
-                        ui.colored_label(
-                            Color32::from_rgb(31, 105, 128),
-                            format!("已选择：{}", file.path),
-                        );
-                    }
                     ui.separator();
                 }
             });
+        None
     }
 }
 

@@ -1,5 +1,6 @@
 use eframe::egui;
 
+pub mod download;
 pub mod search;
 mod search_ui;
 
@@ -50,11 +51,13 @@ pub fn application_icon() -> Result<egui::IconData, image::ImageError> {
 pub struct App {
     page: Page,
     search: search_ui::SearchUi,
+    downloads: download::Downloads,
     initialized: bool,
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.downloads.poll(ctx);
         if !self.initialized {
             let mut visuals = egui::Visuals::light();
             visuals.selection.bg_fill = egui::Color32::from_rgb(31, 105, 128);
@@ -82,7 +85,12 @@ impl eframe::App for App {
         });
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.page == Page::Models {
-                self.search.show(ui);
+                if let Some(files) = self.search.show(ui, &self.downloads.directory) {
+                    self.downloads.enqueue(files);
+                    self.page = Page::Downloads;
+                }
+            } else if self.page == Page::Downloads {
+                self.downloads.show(ui);
             } else {
                 ui.heading(self.page.title());
                 ui.label(self.page.description());

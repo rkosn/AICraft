@@ -1,0 +1,519 @@
+use crate::search::ModelFile;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum State {
+    Queued,
+    Downloading,
+    Paused,
+    Interrupted,
+    Complete,
+    Failed,
+    Cancelled,
+}
+
+impl State {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "等待中",
+            Self::Downloading => "下载中",
+            Self::Paused => "已暂停",
+            Self::Interrupted => "已中断",
+            Self::Complete => "已完成",
+            Self::Failed => "失败",
+            Self::Cancelled => "已取消",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Task {
+    pub name: String,
+    pub url: String,
+    pub target: PathBuf,
+    pub state: State,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub error: Option<String>,
+    #[serde(skip)]
+    pub speed: f64,
+}
+
+enum Event {
+    Progress(usize, u64, Option<u64>, f64),
+    Finished(usize, State, Option<String>),
+}
+
+pub struct Downloads {
+    pub tasks: Vec<Task>,
+    pub directory: String,
+    history: PathBuf,
+    controls: HashMap<usize, Arc<AtomicU8>>,
+    tx: mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    pub message: Option<String>,
+}
+
+impl Default for Downloads {
+    fn default() -> Self {
+        let home = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let history = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.clone())
+            .join("AICraft")
+            .join("tasks.json");
+        let mut tasks: Vec<Task> = fs::read(&history)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        for task in &mut tasks {
+            if matches!(task.state, State::Downloading | State::Queued) {
+                task.state = State::Interrupted;
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        Self {
+            tasks,
+            directory: home.join("Downloads").display().to_string(),
+            history,
+            controls: HashMap::new(),
+            tx,
+            rx,
+            message: None,
+        }
+    }
+}
+
+impl Downloads {
+    pub fn show(&mut self, ui: &mut eframe::egui::Ui) {
+        ui.add_space(16.0);
+        ui.heading("下载任务");
+        ui.label("管理模型文件下载和保存目录");
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label("默认保存目录");
+            ui.text_edit_singleline(&mut self.directory);
+        });
+        if let Some(message) = &self.message {
+            ui.colored_label(eframe::egui::Color32::DARK_RED, message);
+        }
+        ui.separator();
+        if self.tasks.is_empty() {
+            ui.label("暂无下载任务，请从模型搜索添加文件");
+        }
+        let mut action = None;
+        eframe::egui::ScrollArea::vertical().show(ui, |ui| {
+            for (index, task) in self.tasks.iter().enumerate() {
+                ui.label(eframe::egui::RichText::new(&task.name).strong());
+                ui.label(task.target.display().to_string());
+                let fraction = task
+                    .total
+                    .filter(|n| *n > 0)
+                    .map(|n| (task.received as f64 / n as f64).clamp(0.0, 1.0) as f32)
+                    .unwrap_or(0.0);
+                let remaining = task
+                    .total
+                    .and_then(|n| {
+                        (task.speed > 0.0).then(|| {
+                            format!(
+                                "{:.0} 秒",
+                                n.saturating_sub(task.received) as f64 / task.speed
+                            )
+                        })
+                    })
+                    .unwrap_or_else(|| "—".into());
+                ui.add(eframe::egui::ProgressBar::new(fraction).show_percentage());
+                ui.horizontal(|ui| {
+                    ui.label(task.state.label());
+                    ui.label(format!("{:.2} MB/s", task.speed / 1_048_576.0));
+                    ui.label(format!("剩余 {remaining}"));
+                    if matches!(task.state, State::Queued | State::Downloading)
+                        && ui.button("暂停").clicked()
+                    {
+                        action = Some((index, 0));
+                    }
+                    if matches!(
+                        task.state,
+                        State::Paused | State::Interrupted | State::Failed
+                    ) && ui.button("继续 / 重试").clicked()
+                    {
+                        action = Some((index, 1));
+                    }
+                    if !matches!(task.state, State::Complete | State::Cancelled)
+                        && ui.button("取消").clicked()
+                    {
+                        action = Some((index, 2));
+                    }
+                });
+                if let Some(error) = &task.error {
+                    ui.colored_label(eframe::egui::Color32::DARK_RED, error);
+                }
+                ui.separator();
+            }
+        });
+        if let Some((index, operation)) = action {
+            match operation {
+                0 => self.pause(index),
+                1 => self.resume(index),
+                _ => self.cancel(index),
+            }
+        }
+    }
+
+    fn save(&mut self) {
+        let result = (|| -> std::io::Result<()> {
+            fs::create_dir_all(self.history.parent().unwrap())?;
+            let tmp = self.history.with_extension("tmp");
+            fs::write(&tmp, serde_json::to_vec_pretty(&self.tasks)?)?;
+            fs::rename(tmp, &self.history)
+        })();
+        if let Err(error) = result {
+            self.message = Some(format!("保存任务历史失败：{error}"));
+        }
+    }
+
+    pub fn enqueue(&mut self, files: Vec<ModelFile>) {
+        if self.directory.trim().is_empty() {
+            self.message = Some("请填写保存目录".into());
+            return;
+        }
+        let root = PathBuf::from(self.directory.trim());
+        if !root.is_absolute() {
+            self.message = Some("保存目录必须是绝对路径".into());
+            return;
+        }
+        for file in files {
+            let Some(name) = safe_name(&file.path) else {
+                self.message = Some("文件名无效".into());
+                continue;
+            };
+            let target = root.join(&name);
+            if target.exists()
+                || self
+                    .tasks
+                    .iter()
+                    .any(|t| t.target == target && t.state != State::Cancelled)
+            {
+                self.message = Some(format!("文件已存在或已加入队列：{name}"));
+                continue;
+            }
+            self.tasks.push(Task {
+                name,
+                url: file.url,
+                target,
+                state: State::Queued,
+                received: 0,
+                total: file.size,
+                error: None,
+                speed: 0.0,
+            });
+        }
+        self.save();
+        self.schedule();
+    }
+
+    fn schedule(&mut self) {
+        for index in 0..self.tasks.len() {
+            if self.controls.len() >= 3 {
+                break;
+            }
+            if self.tasks[index].state != State::Queued {
+                continue;
+            }
+            let control = Arc::new(AtomicU8::new(0));
+            self.controls.insert(index, control.clone());
+            self.tasks[index].state = State::Downloading;
+            let task = self.tasks[index].clone();
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())
+                    .and_then(|rt| rt.block_on(transfer(index, &task, &control, &tx)));
+                let (state, error) = match result {
+                    Ok(state) => (state, None),
+                    Err(error) => (State::Failed, Some(error)),
+                };
+                let _ = tx.send(Event::Finished(index, state, error));
+            });
+        }
+        self.save();
+    }
+
+    pub fn poll(&mut self, ctx: &eframe::egui::Context) {
+        let mut finished = false;
+        for event in self.rx.try_iter() {
+            match event {
+                Event::Progress(i, received, total, speed) => {
+                    self.tasks[i].received = received;
+                    self.tasks[i].total = total;
+                    self.tasks[i].speed = speed;
+                }
+                Event::Finished(i, state, error) => {
+                    self.controls.remove(&i);
+                    self.tasks[i].state = state;
+                    self.tasks[i].error = error;
+                    self.tasks[i].speed = 0.0;
+                    finished = true;
+                }
+            }
+        }
+        if finished {
+            self.schedule();
+        }
+        if !self.controls.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    pub fn pause(&mut self, index: usize) {
+        if let Some(control) = self.controls.get(&index) {
+            control.store(1, Ordering::Relaxed);
+        } else if self.tasks[index].state == State::Queued {
+            self.tasks[index].state = State::Paused;
+            self.save();
+        }
+    }
+
+    pub fn cancel(&mut self, index: usize) {
+        if let Some(control) = self.controls.get(&index) {
+            control.store(2, Ordering::Relaxed);
+        } else {
+            cleanup(&self.tasks[index].target);
+            self.tasks[index].state = State::Cancelled;
+            self.save();
+        }
+    }
+
+    pub fn resume(&mut self, index: usize) {
+        if self.controls.contains_key(&index) {
+            return;
+        }
+        self.tasks[index].state = State::Queued;
+        self.tasks[index].error = None;
+        self.schedule();
+    }
+}
+
+fn safe_name(path: &str) -> Option<String> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.ends_with([' ', '.'])
+        || name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"|?*".contains(c))
+    {
+        return None;
+    }
+    let stem = name.split('.').next()?.to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+    {
+        return None;
+    }
+    Some(name.into())
+}
+
+fn partial(target: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.part", target.display()))
+}
+fn tag_file(target: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.part.etag", target.display()))
+}
+fn cleanup(target: &Path) {
+    let _ = fs::remove_file(partial(target));
+    let _ = fs::remove_file(tag_file(target));
+}
+
+async fn transfer(
+    index: usize,
+    task: &Task,
+    control: &AtomicU8,
+    tx: &mpsc::Sender<Event>,
+) -> Result<State, String> {
+    let run = || async {
+        fs::create_dir_all(task.target.parent().ok_or("保存目录无效")?)
+            .map_err(|e| e.to_string())?;
+        let part = partial(&task.target);
+        let tag = fs::read_to_string(tag_file(&task.target)).ok();
+        let offset = if tag.is_some() {
+            fs::metadata(&part).map(|m| m.len()).unwrap_or(0)
+        } else {
+            0
+        };
+        let client = reqwest::Client::builder()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut request = client.get(&task.url);
+        if offset > 0 {
+            request = request
+                .header("Range", format!("bytes={offset}-"))
+                .header("If-Range", tag.as_deref().unwrap_or_default());
+        }
+        let mut response = tokio::time::timeout(std::time::Duration::from_secs(30), request.send())
+            .await
+            .map_err(|_| "连接超时")?
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?;
+        let resumed = offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        if resumed {
+            let range = response
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if !range.starts_with(&format!("bytes {offset}-")) {
+                return Err("续传位置不匹配".into());
+            }
+        }
+        let start = if resumed { offset } else { 0 };
+        let total = response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.rsplit('/').next()?.parse::<u64>().ok())
+            .or_else(|| response.content_length().map(|n| n + start));
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.starts_with("W/"))
+            .map(str::to_owned);
+        if resumed
+            && etag
+                .as_deref()
+                .is_some_and(|value| Some(value) != tag.as_deref())
+        {
+            return Err("文件版本已变化，请取消后重新下载".into());
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(resumed)
+            .truncate(!resumed)
+            .open(&part)
+            .map_err(|e| e.to_string())?;
+        if let Some(etag) = etag {
+            fs::write(tag_file(&task.target), etag).map_err(|e| e.to_string())?;
+        } else if !resumed {
+            let _ = fs::remove_file(tag_file(&task.target));
+        }
+        let mut received = start;
+        let mut last = Instant::now();
+        let mut sample = received;
+        loop {
+            match control.load(Ordering::Relaxed) {
+                1 => return Ok(State::Paused),
+                2 => {
+                    drop(file);
+                    cleanup(&task.target);
+                    return Ok(State::Cancelled);
+                }
+                _ => {}
+            }
+            let read = tokio::time::timeout(std::time::Duration::from_secs(60), response.chunk());
+            tokio::pin!(read);
+            let chunk = loop {
+                tokio::select! {
+                    result = &mut read => break result.map_err(|_| "传输超时")?.map_err(|e| e.to_string())?,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
+                        if control.load(Ordering::Relaxed) != 0 { break None; }
+                    }
+                }
+            };
+            if control.load(Ordering::Relaxed) != 0 {
+                continue;
+            }
+            let Some(chunk) = chunk else { break };
+            file.write_all(&chunk).map_err(|e| e.to_string())?;
+            received += chunk.len() as u64;
+            if last.elapsed().as_millis() >= 200 {
+                let speed = (received - sample) as f64 / last.elapsed().as_secs_f64();
+                let _ = tx.send(Event::Progress(index, received, total, speed));
+                last = Instant::now();
+                sample = received;
+            }
+        }
+        file.flush().map_err(|e| e.to_string())?;
+        drop(file);
+        if total.is_some_and(|n| n != received) {
+            return Err("文件大小校验失败".into());
+        }
+        if task.target.exists() {
+            return Err("目标文件已存在".into());
+        }
+        fs::rename(&part, &task.target).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(tag_file(&task.target));
+        let _ = tx.send(Event::Progress(index, received, Some(received), 0.0));
+        Ok(State::Complete)
+    };
+    run().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    #[test]
+    fn filenames_are_normalized() {
+        assert_eq!(
+            safe_name("weights/model.gguf").as_deref(),
+            Some("model.gguf")
+        );
+        assert!(safe_name("CON.bin").is_none());
+        assert!(safe_name("bad:name").is_none());
+    }
+
+    #[tokio::test]
+    async fn resumes_partial_file() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 4096];
+            let count = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..count]).to_lowercase();
+            assert!(request.contains("range: bytes=3-"));
+            stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nETag: \"v1\"\r\nConnection: close\r\n\r\ndef").unwrap();
+        });
+        let directory = std::env::temp_dir().join(format!("aicraft-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("model.bin");
+        fs::write(partial(&target), b"abc").unwrap();
+        fs::write(tag_file(&target), "\"v1\"").unwrap();
+        let task = Task {
+            name: "model.bin".into(),
+            url: format!("http://{address}/model"),
+            target: target.clone(),
+            state: State::Queued,
+            received: 3,
+            total: Some(6),
+            error: None,
+            speed: 0.0,
+        };
+        let (tx, _) = mpsc::channel();
+        let result = transfer(0, &task, &AtomicU8::new(0), &tx).await.unwrap();
+        assert_eq!(result, State::Complete);
+        assert_eq!(fs::read(&target).unwrap(), b"abcdef");
+        server.join().unwrap();
+        fs::remove_file(target).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+}
