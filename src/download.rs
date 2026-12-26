@@ -496,6 +496,22 @@ impl Downloads {
         for control in self.controls.values() {
             control.store(1, Ordering::Relaxed);
         }
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        while !self.controls.is_empty() && Instant::now() < deadline {
+            match self.rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(Event::Progress(i, received, total, _)) => {
+                    self.tasks[i].received = received;
+                    self.tasks[i].total = total;
+                }
+                Ok(Event::Finished(i, state, error)) => {
+                    self.controls.remove(&i);
+                    self.tasks[i].state = state;
+                    self.tasks[i].error = error;
+                }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
         for task in &mut self.tasks {
             if matches!(
                 task.state,
@@ -1807,9 +1823,21 @@ mod tests {
         downloads.controls.clear();
         downloads.clear_completed();
         assert_eq!(downloads.tasks.len(), 3);
-        downloads.tasks[0].state = State::Paused;
+        downloads.tasks[0].state = State::Downloading;
+        let stop = Arc::new(AtomicU8::new(0));
+        downloads.controls.insert(0, stop.clone());
+        let tx = downloads.tx.clone();
+        let worker = std::thread::spawn(move || {
+            while stop.load(Ordering::Relaxed) == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            tx.send(Event::Progress(0, 42, Some(100), 0.0)).unwrap();
+            tx.send(Event::Finished(0, State::Paused, None)).unwrap();
+        });
         downloads.shutdown();
+        worker.join().unwrap();
         assert_eq!(downloads.tasks[0].state, State::Interrupted);
+        assert_eq!(downloads.tasks[0].received, 42);
         let saved: Vec<Task> =
             serde_json::from_slice(&fs::read(&downloads.history).unwrap()).unwrap();
         assert_eq!(saved[0].state, State::Interrupted);

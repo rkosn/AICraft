@@ -1,5 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::SystemTime;
 
 #[derive(Clone, Debug)]
@@ -12,6 +16,8 @@ pub struct Repository {
 pub enum ResultEvent {
     Search(Vec<Repository>, Vec<String>),
     Operation(Result<String, String>),
+    Progress(String),
+    GitFinished,
 }
 
 pub struct Manager {
@@ -19,6 +25,8 @@ pub struct Manager {
     pub results: Vec<Repository>,
     pub message: Option<String>,
     pub busy: bool,
+    pub progress: Option<String>,
+    cancel: Option<Arc<AtomicBool>>,
     tx: mpsc::Sender<ResultEvent>,
     rx: mpsc::Receiver<ResultEvent>,
 }
@@ -31,6 +39,8 @@ impl Default for Manager {
             results: Vec::new(),
             message: None,
             busy: false,
+            progress: None,
+            cancel: None,
             tx,
             rx,
         }
@@ -78,9 +88,11 @@ impl Manager {
     pub fn poll(&mut self, ctx: &eframe::egui::Context) -> bool {
         let mut refresh = false;
         for event in self.rx.try_iter() {
-            self.busy = false;
             match event {
+                ResultEvent::Progress(message) => self.progress = Some(message),
+                ResultEvent::GitFinished => self.cancel = None,
                 ResultEvent::Search(results, errors) => {
+                    self.busy = false;
                     self.results = results;
                     self.message = Some(if errors.is_empty() {
                         format!("找到 {} 个仓库", self.results.len())
@@ -89,6 +101,9 @@ impl Manager {
                     });
                 }
                 ResultEvent::Operation(result) => {
+                    self.busy = false;
+                    self.cancel = None;
+                    self.progress = None;
                     self.message = Some(result.unwrap_or_else(|e| format!("操作失败：{e}")));
                     refresh = true;
                 }
@@ -98,6 +113,17 @@ impl Manager {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         refresh
+    }
+
+    pub fn cancel_git(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+            self.progress = Some("正在取消…".into());
+        }
+    }
+
+    pub fn can_cancel(&self) -> bool {
+        self.cancel.is_some()
     }
 
     pub fn search(&mut self) {
@@ -161,6 +187,7 @@ impl Manager {
                     "clone".into(),
                     "--depth".into(),
                     "1".into(),
+                    "--progress".into(),
                     "--".into(),
                     url,
                     dest.to_string_lossy().into_owned(),
@@ -251,37 +278,102 @@ impl Manager {
 
     fn run_git(&mut self, args: Vec<String>, auto_dependencies: Option<(PathBuf, PathBuf)>) {
         self.busy = true;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
         self.message = Some("正在执行 Git 操作…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let mut command = std::process::Command::new("git");
-            command.args(args);
+            let destination = if args.first().is_some_and(|a| a == "clone") {
+                args.last().map(PathBuf::from)
+            } else {
+                None
+            };
+            let git_result = run_git_process(&args, &cancel, &tx);
+            if cancel.load(Ordering::Relaxed) && git_result.is_err() {
+                if let Some(directory) = destination {
+                    let _ = std::fs::remove_dir_all(directory);
+                }
+                let _ = tx.send(ResultEvent::Operation(Ok("Git 操作已取消".into())));
+                return;
+            }
+            let result = git_result.and_then(|()| {
+                let _ = tx.send(ResultEvent::GitFinished);
+                if let Some((directory, python)) = auto_dependencies {
+                    let requirements = directory.join("requirements.txt");
+                    if requirements.is_file() {
+                        let summary = install_requirements(&python, &directory, &requirements)
+                            .map_err(|e| format!("插件已安装，依赖安装失败：{e}"))?;
+                        return Ok(format!("插件及 Python 依赖安装完成：{summary}"));
+                    }
+                }
+                Ok("Git 操作完成".into())
+            });
+            let _ = tx.send(ResultEvent::Operation(result));
+        });
+    }
+}
+
+fn run_git_process(
+    args: &[String],
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<ResultEvent>,
+) -> Result<(), String> {
+    use std::io::Read;
+    let mut command = std::process::Command::new("git");
+    command
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn().map_err(|e| format!("无法运行 Git：{e}"))?;
+    let mut stderr = child.stderr.take().ok_or("无法读取 Git 进度")?;
+    let progress = tx.clone();
+    let reader = std::thread::spawn(move || {
+        let mut line = Vec::new();
+        let mut last = String::new();
+        let mut byte = [0u8; 1];
+        while stderr.read(&mut byte).unwrap_or(0) != 0 {
+            if byte[0] == b'\r' || byte[0] == b'\n' {
+                if !line.is_empty() {
+                    last = String::from_utf8_lossy(&line).chars().take(180).collect();
+                    let _ = progress.send(ResultEvent::Progress(last.clone()));
+                    line.clear();
+                }
+            } else if line.len() < 4096 {
+                line.push(byte[0]);
+            }
+        }
+        last
+    });
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
-                command.creation_flags(0x08000000);
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                    .creation_flags(0x08000000)
+                    .output();
             }
-            let result = command
-                .output()
-                .map_err(|e| format!("无法运行 Git：{e}"))
-                .and_then(|output| {
-                    if output.status.success() {
-                        if let Some((directory, python)) = auto_dependencies {
-                            let requirements = directory.join("requirements.txt");
-                            if requirements.is_file() {
-                                let summary =
-                                    install_requirements(&python, &directory, &requirements)
-                                        .map_err(|e| format!("插件已安装，依赖安装失败：{e}"))?;
-                                return Ok(format!("插件及 Python 依赖安装完成：{summary}"));
-                            }
-                        }
-                        Ok("Git 操作完成".into())
-                    } else {
-                        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-                    }
-                });
-            let _ = tx.send(ResultEvent::Operation(result));
-        });
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err("已取消".into());
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let last = reader.join().unwrap_or_default();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("Git 操作失败：{last}"))
     }
 }
 
@@ -531,6 +623,13 @@ pub fn installed(root: &Path) -> Result<Vec<Plugin>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_process_honors_cancellation() {
+        let (tx, _) = mpsc::channel();
+        let cancel = AtomicBool::new(true);
+        assert!(run_git_process(&["--version".into()], &cancel, &tx).is_err());
+    }
 
     #[test]
     fn summarizes_pip_output() {
