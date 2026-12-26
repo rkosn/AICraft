@@ -125,6 +125,7 @@ pub struct Settings {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaskColumns {
+    pub table_view: bool,
     pub location: bool,
     pub speed: bool,
     pub remaining: bool,
@@ -135,6 +136,7 @@ pub struct TaskColumns {
 impl Default for TaskColumns {
     fn default() -> Self {
         Self {
+            table_view: false,
             location: true,
             speed: true,
             remaining: true,

@@ -353,45 +353,246 @@ impl Downloads {
             ui.label("暂无下载任务，请从模型搜索添加文件");
         }
         let mut action = None;
-        eframe::egui::ScrollArea::vertical().show(ui, |ui| {
-            for index in self.view.indices(&self.tasks) {
-                let task = &self.tasks[index];
-                let mut selected = self.view.selected.contains(&index);
-                if ui.checkbox(&mut selected, &task.name).changed() {
-                    if selected {
-                        self.view.selected.insert(index);
-                    } else {
-                        self.view.selected.remove(&index);
-                    }
-                }
-                ui.label(eframe::egui::RichText::new(&task.name).strong())
-                    .context_menu(|ui| {
-                        if ui.button("打开文件位置").clicked() {
-                            if let Some(parent) = task.target.parent() {
-                                if let Err(error) = std::process::Command::new("explorer.exe")
-                                    .arg(parent)
-                                    .spawn()
-                                {
-                                    self.message = Some(format!("打开目录失败：{error}"));
+        if self.columns.table_view {
+            eframe::egui::ScrollArea::both()
+                .id_salt("download_table")
+                .show(ui, |ui| {
+                    eframe::egui::Grid::new("download_rows")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.label("选择");
+                            ui.label("文件");
+                            ui.label("状态");
+                            ui.label("进度");
+                            for column in self.columns.order {
+                                let visible = [
+                                    self.columns.location,
+                                    self.columns.speed,
+                                    self.columns.remaining,
+                                ][column];
+                                if visible {
+                                    ui.add_sized(
+                                        [self.columns.widths[column] as f32, 20.0],
+                                        eframe::egui::Label::new(
+                                            ["保存位置", "速度", "剩余时间"][column],
+                                        )
+                                        .truncate(),
+                                    );
                                 }
                             }
-                            ui.close_menu();
+                            ui.end_row();
+                            for index in self.view.indices(&self.tasks) {
+                                let task = &self.tasks[index];
+                                let mut selected = self.view.selected.contains(&index);
+                                if ui.checkbox(&mut selected, "").changed() {
+                                    if selected {
+                                        self.view.selected.insert(index);
+                                    } else {
+                                        self.view.selected.remove(&index);
+                                    }
+                                }
+                                ui.label(&task.name).context_menu(|ui| {
+                                    if matches!(
+                                        task.state,
+                                        State::Queued | State::Downloading | State::Retrying(_)
+                                    ) && ui.button("暂停").clicked()
+                                    {
+                                        action = Some((index, 0));
+                                        ui.close_menu();
+                                    }
+                                    if matches!(
+                                        task.state,
+                                        State::Paused | State::Interrupted | State::Failed
+                                    ) && ui.button("继续").clicked()
+                                    {
+                                        action = Some((index, 1));
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.controls.is_empty() && !self.deleting,
+                                            eframe::egui::Button::new("删除记录"),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some((index, 3));
+                                        ui.close_menu();
+                                    }
+                                });
+                                ui.label(task.state.label());
+                                let fraction = task
+                                    .total
+                                    .filter(|n| *n > 0)
+                                    .map(|n| {
+                                        (task.received as f64 / n as f64).clamp(0.0, 1.0) as f32
+                                    })
+                                    .unwrap_or(0.0);
+                                ui.add(eframe::egui::ProgressBar::new(fraction).show_percentage());
+                                for column in self.columns.order {
+                                    let text = match column {
+                                        0 if self.columns.location => {
+                                            Some(task.target.display().to_string())
+                                        }
+                                        1 if self.columns.speed => {
+                                            Some(format!("{:.2} MB/s", task.speed / 1_048_576.0))
+                                        }
+                                        2 if self.columns.remaining => Some(
+                                            task.total
+                                                .filter(|_| task.speed > 0.0)
+                                                .map(|n| {
+                                                    format!(
+                                                        "{:.0} 秒",
+                                                        n.saturating_sub(task.received) as f64
+                                                            / task.speed
+                                                    )
+                                                })
+                                                .unwrap_or_else(|| "—".into()),
+                                        ),
+                                        _ => None,
+                                    };
+                                    if let Some(text) = text {
+                                        ui.add_sized(
+                                            [self.columns.widths[column] as f32, 20.0],
+                                            eframe::egui::Label::new(&text).truncate(),
+                                        )
+                                        .on_hover_text(text);
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        } else {
+            eframe::egui::ScrollArea::vertical().show(ui, |ui| {
+                for index in self.view.indices(&self.tasks) {
+                    let task = &self.tasks[index];
+                    let mut selected = self.view.selected.contains(&index);
+                    if ui.checkbox(&mut selected, &task.name).changed() {
+                        if selected {
+                            self.view.selected.insert(index);
+                        } else {
+                            self.view.selected.remove(&index);
                         }
+                    }
+                    ui.label(eframe::egui::RichText::new(&task.name).strong())
+                        .context_menu(|ui| {
+                            if ui.button("打开文件位置").clicked() {
+                                if let Some(parent) = task.target.parent() {
+                                    if let Err(error) = std::process::Command::new("explorer.exe")
+                                        .arg(parent)
+                                        .spawn()
+                                    {
+                                        self.message = Some(format!("打开目录失败：{error}"));
+                                    }
+                                }
+                                ui.close_menu();
+                            }
+                            if matches!(
+                                task.state,
+                                State::Queued | State::Downloading | State::Retrying(_)
+                            ) && ui.button("暂停此任务").clicked()
+                            {
+                                action = Some((index, 0));
+                                ui.close_menu();
+                            }
+                            if matches!(
+                                task.state,
+                                State::Paused | State::Interrupted | State::Failed
+                            ) && ui.button("继续此任务").clicked()
+                            {
+                                action = Some((index, 1));
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.controls.is_empty() && !self.deleting,
+                                    eframe::egui::Button::new("删除记录"),
+                                )
+                                .clicked()
+                            {
+                                action = Some((index, 3));
+                                ui.close_menu();
+                            }
+                        });
+                    let fraction = task
+                        .total
+                        .filter(|n| *n > 0)
+                        .map(|n| (task.received as f64 / n as f64).clamp(0.0, 1.0) as f32)
+                        .unwrap_or(0.0);
+                    let remaining = task
+                        .total
+                        .and_then(|n| {
+                            (task.speed > 0.0).then(|| {
+                                format!(
+                                    "{:.0} 秒",
+                                    n.saturating_sub(task.received) as f64 / task.speed
+                                )
+                            })
+                        })
+                        .unwrap_or_else(|| "—".into());
+                    ui.add(eframe::egui::ProgressBar::new(fraction).show_percentage());
+                    ui.horizontal_wrapped(|ui| {
+                        for column in self.columns.order {
+                            let width = self.columns.widths[column] as f32;
+                            match column {
+                                0 if self.columns.location => {
+                                    ui.add_sized(
+                                        [width, 20.0],
+                                        eframe::egui::Label::new(task.target.display().to_string())
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(task.target.display().to_string());
+                                }
+                                1 if self.columns.speed => {
+                                    ui.add_sized(
+                                        [width, 20.0],
+                                        eframe::egui::Label::new(format!(
+                                            "{:.2} MB/s",
+                                            task.speed / 1_048_576.0
+                                        ))
+                                        .truncate(),
+                                    );
+                                }
+                                2 if self.columns.remaining => {
+                                    ui.add_sized(
+                                        [width, 20.0],
+                                        eframe::egui::Label::new(format!("剩余 {remaining}"))
+                                            .truncate(),
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        match task.state {
+                            State::Retrying(n) => ui.label(format!("等待自动重试（{n}/3）")),
+                            state => ui.label(state.label()),
+                        };
                         if matches!(
                             task.state,
                             State::Queued | State::Downloading | State::Retrying(_)
-                        ) && ui.button("暂停此任务").clicked()
+                        ) && ui
+                            .add_enabled(!self.deleting, eframe::egui::Button::new("暂停"))
+                            .clicked()
                         {
                             action = Some((index, 0));
-                            ui.close_menu();
                         }
                         if matches!(
                             task.state,
                             State::Paused | State::Interrupted | State::Failed
-                        ) && ui.button("继续此任务").clicked()
+                        ) && ui
+                            .add_enabled(!self.deleting, eframe::egui::Button::new("继续 / 重试"))
+                            .clicked()
                         {
                             action = Some((index, 1));
-                            ui.close_menu();
+                        }
+                        if !matches!(task.state, State::Complete | State::Cancelled)
+                            && ui
+                                .add_enabled(!self.deleting, eframe::egui::Button::new("取消"))
+                                .clicked()
+                        {
+                            action = Some((index, 2));
                         }
                         if ui
                             .add_enabled(
@@ -401,105 +602,15 @@ impl Downloads {
                             .clicked()
                         {
                             action = Some((index, 3));
-                            ui.close_menu();
                         }
                     });
-                let fraction = task
-                    .total
-                    .filter(|n| *n > 0)
-                    .map(|n| (task.received as f64 / n as f64).clamp(0.0, 1.0) as f32)
-                    .unwrap_or(0.0);
-                let remaining = task
-                    .total
-                    .and_then(|n| {
-                        (task.speed > 0.0).then(|| {
-                            format!(
-                                "{:.0} 秒",
-                                n.saturating_sub(task.received) as f64 / task.speed
-                            )
-                        })
-                    })
-                    .unwrap_or_else(|| "—".into());
-                ui.add(eframe::egui::ProgressBar::new(fraction).show_percentage());
-                ui.horizontal_wrapped(|ui| {
-                    for column in self.columns.order {
-                        let width = self.columns.widths[column] as f32;
-                        match column {
-                            0 if self.columns.location => {
-                                ui.add_sized(
-                                    [width, 20.0],
-                                    eframe::egui::Label::new(task.target.display().to_string())
-                                        .truncate(),
-                                )
-                                .on_hover_text(task.target.display().to_string());
-                            }
-                            1 if self.columns.speed => {
-                                ui.add_sized(
-                                    [width, 20.0],
-                                    eframe::egui::Label::new(format!(
-                                        "{:.2} MB/s",
-                                        task.speed / 1_048_576.0
-                                    ))
-                                    .truncate(),
-                                );
-                            }
-                            2 if self.columns.remaining => {
-                                ui.add_sized(
-                                    [width, 20.0],
-                                    eframe::egui::Label::new(format!("剩余 {remaining}"))
-                                        .truncate(),
-                                );
-                            }
-                            _ => {}
-                        }
+                    if let Some(error) = &task.error {
+                        ui.colored_label(eframe::egui::Color32::DARK_RED, error);
                     }
-                });
-                ui.horizontal(|ui| {
-                    match task.state {
-                        State::Retrying(n) => ui.label(format!("等待自动重试（{n}/3）")),
-                        state => ui.label(state.label()),
-                    };
-                    if matches!(
-                        task.state,
-                        State::Queued | State::Downloading | State::Retrying(_)
-                    ) && ui
-                        .add_enabled(!self.deleting, eframe::egui::Button::new("暂停"))
-                        .clicked()
-                    {
-                        action = Some((index, 0));
-                    }
-                    if matches!(
-                        task.state,
-                        State::Paused | State::Interrupted | State::Failed
-                    ) && ui
-                        .add_enabled(!self.deleting, eframe::egui::Button::new("继续 / 重试"))
-                        .clicked()
-                    {
-                        action = Some((index, 1));
-                    }
-                    if !matches!(task.state, State::Complete | State::Cancelled)
-                        && ui
-                            .add_enabled(!self.deleting, eframe::egui::Button::new("取消"))
-                            .clicked()
-                    {
-                        action = Some((index, 2));
-                    }
-                    if ui
-                        .add_enabled(
-                            self.controls.is_empty() && !self.deleting,
-                            eframe::egui::Button::new("删除记录"),
-                        )
-                        .clicked()
-                    {
-                        action = Some((index, 3));
-                    }
-                });
-                if let Some(error) = &task.error {
-                    ui.colored_label(eframe::egui::Color32::DARK_RED, error);
+                    ui.separator();
                 }
-                ui.separator();
-            }
-        });
+            });
+        }
         if let Some((index, operation)) = action {
             match operation {
                 0 => self.pause(index),
