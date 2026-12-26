@@ -59,6 +59,10 @@ pub struct App {
     plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
     plugin_manager: plugins::Manager,
     pending_uninstall: Option<std::path::PathBuf>,
+    path_picker: Option<(
+        settings::PathField,
+        std::sync::mpsc::Receiver<Result<Option<String>, String>>,
+    )>,
 }
 
 impl Default for App {
@@ -77,12 +81,35 @@ impl Default for App {
             plugin_list: None,
             plugin_manager: plugins::Manager::default(),
             pending_uninstall: None,
+            path_picker: None,
         }
     }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some((field, receiver)) = &self.path_picker {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    match result {
+                        Ok(Some(path)) => match field {
+                            settings::PathField::Downloads => self.settings.directory = path,
+                            settings::PathField::ComfyRoot => self.settings.comfy_root = path,
+                            settings::PathField::Python => self.settings.comfy_python = path,
+                        },
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.settings_message = Some(format!("选择路径失败：{error}"))
+                        }
+                    }
+                    self.path_picker = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.path_picker = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200))
+                }
+            }
+        }
         self.downloads.poll(ctx);
         if self.plugin_manager.poll(ctx) {
             self.plugin_list = None;
@@ -276,22 +303,59 @@ impl eframe::App for App {
             } else if self.page == Page::Settings {
                 ui.heading("设置");
                 ui.add_space(16.0);
-                ui.label("默认保存目录");
-                ui.text_edit_singleline(&mut self.settings.directory);
-                ui.add_space(12.0);
-                ui.label("ComfyUI 根目录");
-                ui.text_edit_singleline(&mut self.settings.comfy_root);
-                ui.label("ComfyUI Python 路径");
-                ui.text_edit_singleline(&mut self.settings.comfy_python);
-                ui.checkbox(
-                    &mut self.settings.auto_install_comfy_dependencies,
-                    "安装插件后自动安装 requirements.txt",
-                );
-                ui.add_space(12.0);
-                ui.add(
-                    egui::Slider::new(&mut self.settings.concurrency, 1..=8).text("同时下载文件数"),
-                );
-                ui.checkbox(&mut self.settings.dark, "深色主题");
+                egui::ScrollArea::vertical()
+                    .max_height(ui.available_height() - 48.0)
+                    .show(ui, |ui| {
+                        ui.group(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.strong("文件保存");
+                            ui.label("默认保存目录");
+                            ui.text_edit_singleline(&mut self.settings.directory);
+                            if self.path_picker.is_none() && ui.button("选择保存目录").clicked()
+                            {
+                                let field = settings::PathField::Downloads;
+                                self.path_picker = Some((field, settings::choose_path(field)));
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.group(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.strong("ComfyUI 环境");
+                            ui.label("ComfyUI 根目录");
+                            ui.text_edit_singleline(&mut self.settings.comfy_root);
+                            if self.path_picker.is_none()
+                                && ui.button("选择 ComfyUI 目录").clicked()
+                            {
+                                let field = settings::PathField::ComfyRoot;
+                                self.path_picker = Some((field, settings::choose_path(field)));
+                            }
+                            ui.label("ComfyUI Python 路径");
+                            ui.text_edit_singleline(&mut self.settings.comfy_python);
+                            if self.path_picker.is_none() && ui.button("选择 Python").clicked() {
+                                let field = settings::PathField::Python;
+                                self.path_picker = Some((field, settings::choose_path(field)));
+                            }
+                            ui.checkbox(
+                                &mut self.settings.auto_install_comfy_dependencies,
+                                "安装插件后自动安装 requirements.txt",
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.group(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.strong("下载并发");
+                            ui.add(
+                                egui::Slider::new(&mut self.settings.concurrency, 1..=8)
+                                    .text("同时下载文件数"),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.group(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.strong("界面");
+                            ui.checkbox(&mut self.settings.dark, "深色主题");
+                        });
+                    });
                 if ui.button("应用并保存").clicked() {
                     if !std::path::Path::new(self.settings.directory.trim()).is_absolute() {
                         self.settings_message = Some("请输入绝对路径".into());

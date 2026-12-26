@@ -1,6 +1,50 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy)]
+pub enum PathField {
+    Downloads,
+    ComfyRoot,
+    Python,
+}
+
+pub fn choose_path(field: PathField) -> std::sync::mpsc::Receiver<Result<Option<String>, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let dialog = match field {
+            PathField::Python => "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Python (python.exe)|python.exe|Executable (*.exe)|*.exe' ",
+            _ => "$d = New-Object System.Windows.Forms.FolderBrowserDialog ",
+        };
+        let script = format!(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; {dialog}; if ($d.ShowDialog() -eq 'OK') {{ [Console]::Write($d.SelectedPath) }}; $d.Dispose()"
+        );
+        let script = if matches!(field, PathField::Python) {
+            script.replace("$d.SelectedPath", "$d.FileName")
+        } else {
+            script
+        };
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let result = command
+            .output()
+            .map_err(|e| e.to_string())
+            .and_then(|output| {
+                if !output.status.success() {
+                    return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+                }
+                let path = String::from_utf8_lossy(&output.stdout).into_owned();
+                Ok((!path.is_empty()).then_some(path))
+            });
+        let _ = tx.send(result);
+    });
+    rx
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -71,5 +115,23 @@ mod tests {
         assert_eq!(settings.concurrency, 3);
         assert!(!settings.dark);
         assert!(!settings.auto_install_comfy_dependencies);
+    }
+
+    #[test]
+    fn settings_round_trip_preserves_preferences() {
+        let settings = Settings {
+            directory: "D:/Models".into(),
+            concurrency: 6,
+            dark: true,
+            comfy_root: "D:/ComfyUI".into(),
+            comfy_python: "D:/Python/python.exe".into(),
+            auto_install_comfy_dependencies: true,
+        };
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(restored.directory, settings.directory);
+        assert_eq!(restored.concurrency, 6);
+        assert!(restored.dark && restored.auto_install_comfy_dependencies);
+        assert_eq!(restored.comfy_python, settings.comfy_python);
     }
 }
