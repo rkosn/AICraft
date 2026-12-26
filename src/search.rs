@@ -147,10 +147,10 @@ pub fn start_link(input: String) -> SearchHandle {
                     };
                     tokio::select! {
                         result = async {
-                            match list_files(&client, Source::ModelScope, &repo).await {
+                            match list_files_pages(&client, Source::ModelScope, &repo, 1000).await {
                                 Err(error) if error.contains("404 Not Found") => {
                                     repo.revision = "main".into();
-                                    list_files(&client, Source::HuggingFace, &repo).await.map(|files| (Source::HuggingFace, files))
+                                    list_files_pages(&client, Source::HuggingFace, &repo, 1000).await.map(|files| (Source::HuggingFace, files))
                                 }
                                 result => result.map(|files| (Source::ModelScope, files)),
                             }
@@ -202,7 +202,7 @@ pub fn start_link(input: String) -> SearchHandle {
                     .build()
                     .map_err(|e| e.to_string())?;
                 tokio::select! {
-                    result = list_files(&client, source, &repo) => result.map(|mut files| {
+                    result = list_files_pages(&client, source, &repo, 1000) => result.map(|mut files| {
                         if let Some(path) = file { files.retain(|f| f.path == path); }
                         files
                     }),
@@ -521,6 +521,15 @@ async fn list_files(
     source: Source,
     repo: &Repository,
 ) -> Result<Vec<ModelFile>, String> {
+    list_files_pages(client, source, repo, 5).await
+}
+
+async fn list_files_pages(
+    client: &Client,
+    source: Source,
+    repo: &Repository,
+    max_pages: usize,
+) -> Result<Vec<ModelFile>, String> {
     let mut url = match source {
         Source::HuggingFace => Url::parse("https://huggingface.co/api/models/"),
         Source::ModelScope => Url::parse("https://www.modelscope.cn/api/v1/models/"),
@@ -552,8 +561,12 @@ async fn list_files(
         Source::Civitai => unreachable!(),
     }
     let mut files = Vec::new();
-    // Limit each repository to five pages so a large repository cannot block search indefinitely.
-    for _ in 0..5 {
+    let mut visited = std::collections::HashSet::new();
+    let mut paths = std::collections::HashSet::new();
+    for page in 0..max_pages {
+        if !visited.insert(url.to_string()) {
+            return Err("仓库分页出现重复地址".into());
+        }
         let response = client
             .get(url.clone())
             .send()
@@ -574,11 +587,18 @@ async fn list_files(
         };
         for entry in entries {
             if let Some(file) = repository_file(source, repo, entry) {
-                files.push(file);
+                if paths.insert(file.path.clone()) {
+                    files.push(file);
+                }
             }
         }
         match next.and_then(|link| url.join(&link).ok()) {
-            Some(next) if next.origin() == url.origin() && next != url => url = next,
+            Some(next) if next.origin() == url.origin() && next != url => {
+                if page + 1 == max_pages && max_pages > 5 {
+                    return Err("仓库分页超过读取上限".into());
+                }
+                url = next;
+            }
             _ => break,
         }
     }
