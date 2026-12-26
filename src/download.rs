@@ -578,6 +578,66 @@ fn cleanup(target: &Path) {
     cleanup_segments(target);
 }
 
+fn required_space(total: u64, reusable: u64) -> u64 {
+    total.saturating_sub(reusable)
+}
+
+fn check_space(directory: &Path, required: u64) -> Result<(), String> {
+    let Some(available) = available_space(directory)? else {
+        return Ok(());
+    };
+    ensure_space(available, required)
+}
+
+fn ensure_space(available: u64, required: u64) -> Result<(), String> {
+    if available < required {
+        return Err(format!(
+            "磁盘空间不足，还需 {:.2} GB（可用 {:.2} GB）",
+            (required - available) as f64 / 1_073_741_824.0,
+            available as f64 / 1_073_741_824.0
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn available_space(directory: &Path) -> Result<Option<u64>, String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory: *const u16,
+            available: *mut u64,
+            total: *mut u64,
+            free: *mut u64,
+        ) -> i32;
+    }
+    let path: Vec<u16> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut available = 0;
+    // The path is NUL terminated and the output pointer remains valid for the call.
+    let success = unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if success == 0 {
+        Err(format!(
+            "无法检查磁盘空间：{}",
+            std::io::Error::last_os_error()
+        ))
+    } else {
+        Ok(Some(available))
+    }
+}
+
+#[cfg(not(windows))]
+fn available_space(_: &Path) -> Result<Option<u64>, String> {
+    Ok(None)
+}
+
 async fn transfer(
     index: usize,
     task: &Task,
@@ -585,17 +645,20 @@ async fn transfer(
     tx: &mpsc::Sender<Event>,
 ) -> Result<State, String> {
     let run = || async {
-        fs::create_dir_all(task.target.parent().ok_or("保存目录无效")?)
-            .map_err(|e| e.to_string())?;
+        let directory = task.target.parent().ok_or("保存目录无效")?;
+        fs::create_dir_all(directory).map_err(|e| e.to_string())?;
         let part = partial(&task.target);
         let tag = fs::read_to_string(tag_file(&task.target)).ok();
-        let offset = if tag.is_some() {
+        let offset = if tag.as_ref().is_some_and(|tag| !tag.trim().is_empty()) {
             fs::metadata(&part).map(|m| m.len()).unwrap_or(0)
         } else {
             0
         };
         if offset > 0 && task.total == Some(offset) {
             return finish_download(task, control);
+        }
+        if let Some(total) = task.total {
+            check_space(directory, required_space(total, offset))?;
         }
         let client = reqwest::Client::builder()
             .build()
@@ -799,6 +862,23 @@ async fn segmented(
     if previous.as_ref() != Some(&manifest) {
         cleanup_segments(&task.target);
     }
+    // Segment files coexist with the assembled .part file during the merge.
+    let reusable: u64 = (0..4)
+        .map(|i| {
+            let length = total * (i as u64 + 1) / 4 - total * i as u64 / 4;
+            fs::metadata(segment_path(&task.target, i))
+                .map(|m| m.len().min(length))
+                .unwrap_or(0)
+        })
+        .sum();
+    let merge_space = total.saturating_add(required_space(total, reusable));
+    if task
+        .target
+        .parent()
+        .is_none_or(|directory| check_space(directory, merge_space).is_err())
+    {
+        return SegmentResult::Fallback;
+    }
     if fs::write(
         segment_manifest(&task.target),
         serde_json::to_vec(&manifest).unwrap(),
@@ -970,6 +1050,15 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn disk_space_accounts_for_resumed_bytes() {
+        assert_eq!(required_space(100, 40), 60);
+        assert_eq!(required_space(100, 120), 0);
+        assert!(ensure_space(60, 60).is_ok());
+        assert!(ensure_space(59, 60).is_err());
+        assert!(check_space(&std::env::temp_dir(), 0).is_ok());
+    }
 
     #[test]
     fn deleting_records_can_preserve_or_remove_local_files() {
