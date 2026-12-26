@@ -3,6 +3,7 @@ use eframe::egui;
 pub mod download;
 pub mod search;
 mod search_ui;
+pub mod settings;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
@@ -47,19 +48,41 @@ pub fn application_icon() -> Result<egui::IconData, image::ImageError> {
     })
 }
 
-#[derive(Default)]
 pub struct App {
     page: Page,
     search: search_ui::SearchUi,
     downloads: download::Downloads,
     initialized: bool,
+    settings: settings::Settings,
+    settings_message: Option<String>,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        let settings = settings::Settings::load();
+        let mut downloads = download::Downloads::default();
+        downloads.directory = settings.directory.clone();
+        downloads.concurrency = settings.concurrency;
+        Self {
+            page: Page::default(),
+            search: search_ui::SearchUi::default(),
+            downloads,
+            initialized: false,
+            settings,
+            settings_message: None,
+        }
+    }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.downloads.poll(ctx);
         if !self.initialized {
-            let mut visuals = egui::Visuals::light();
+            let mut visuals = if self.settings.dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
             visuals.selection.bg_fill = egui::Color32::from_rgb(31, 105, 128);
             visuals.hyperlink_color = egui::Color32::from_rgb(25, 100, 124);
             ctx.set_visuals(visuals);
@@ -91,6 +114,37 @@ impl eframe::App for App {
                 }
             } else if self.page == Page::Downloads {
                 self.downloads.show(ui);
+            } else if self.page == Page::Settings {
+                ui.heading("设置");
+                ui.add_space(16.0);
+                ui.label("默认保存目录");
+                ui.text_edit_singleline(&mut self.settings.directory);
+                ui.add_space(12.0);
+                ui.add(
+                    egui::Slider::new(&mut self.settings.concurrency, 1..=8).text("同时下载文件数"),
+                );
+                ui.checkbox(&mut self.settings.dark, "深色主题");
+                if ui.button("应用并保存").clicked() {
+                    if !std::path::Path::new(self.settings.directory.trim()).is_absolute() {
+                        self.settings_message = Some("请输入绝对路径".into());
+                    } else {
+                        self.settings.directory = self.settings.directory.trim().to_owned();
+                        match self.settings.save() {
+                            Ok(()) => {
+                                self.downloads.directory = self.settings.directory.trim().into();
+                                self.downloads.set_concurrency(self.settings.concurrency);
+                                self.initialized = false;
+                                self.settings_message = Some("设置已保存".into());
+                            }
+                            Err(error) => {
+                                self.settings_message = Some(format!("保存失败：{error}"))
+                            }
+                        }
+                    }
+                }
+                if let Some(message) = &self.settings_message {
+                    ui.label(message);
+                }
             } else {
                 ui.heading(self.page.title());
                 ui.label(self.page.description());

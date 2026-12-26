@@ -56,6 +56,7 @@ enum Event {
 pub struct Downloads {
     pub tasks: Vec<Task>,
     pub directory: String,
+    pub concurrency: usize,
     history: PathBuf,
     controls: HashMap<usize, Arc<AtomicU8>>,
     tx: mpsc::Sender<Event>,
@@ -86,6 +87,7 @@ impl Default for Downloads {
         Self {
             tasks,
             directory: home.join("Downloads").display().to_string(),
+            concurrency: 3,
             history,
             controls: HashMap::new(),
             tx,
@@ -96,15 +98,17 @@ impl Default for Downloads {
 }
 
 impl Downloads {
+    pub fn set_concurrency(&mut self, count: usize) {
+        self.concurrency = count.clamp(1, 8);
+        self.schedule();
+    }
+
     pub fn show(&mut self, ui: &mut eframe::egui::Ui) {
         ui.add_space(16.0);
         ui.heading("下载任务");
         ui.label("管理模型文件下载和保存目录");
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label("默认保存目录");
-            ui.text_edit_singleline(&mut self.directory);
-        });
+        ui.label(format!("默认保存目录：{}", self.directory));
         if let Some(message) = &self.message {
             ui.colored_label(eframe::egui::Color32::DARK_RED, message);
         }
@@ -226,7 +230,7 @@ impl Downloads {
 
     fn schedule(&mut self) {
         for index in 0..self.tasks.len() {
-            if self.controls.len() >= 3 {
+            if self.controls.len() >= self.concurrency.clamp(1, 8) {
                 break;
             }
             if self.tasks[index].state != State::Queued {
