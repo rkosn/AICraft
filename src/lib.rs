@@ -73,6 +73,7 @@ impl Default for App {
         downloads.concurrency = settings.concurrency;
         downloads.chunk_threads = settings.chunk_threads;
         downloads.hf_mirror = settings.hf_mirror;
+        downloads.columns = settings.task_columns.clone();
         Self {
             page: Page::default(),
             search: search_ui::SearchUi::default(),
@@ -378,6 +379,10 @@ impl eframe::App for App {
                             ui.set_width(ui.available_width());
                             ui.strong("界面");
                             ui.checkbox(&mut self.settings.dark, "深色主题");
+                            ui.label("下载列表显示");
+                            ui.checkbox(&mut self.settings.task_columns.location, "保存位置");
+                            ui.checkbox(&mut self.settings.task_columns.speed, "下载速度");
+                            ui.checkbox(&mut self.settings.task_columns.remaining, "剩余时间");
                             ui.label(format!("日志文件：{}", settings::log_file().display()));
                             if ui.button("打开日志目录").clicked() {
                                 if let Err(error) = settings::open_log_directory() {
@@ -403,6 +408,7 @@ impl eframe::App for App {
                                 self.downloads.set_concurrency(self.settings.concurrency);
                                 self.downloads.chunk_threads = self.settings.chunk_threads;
                                 self.downloads.hf_mirror = self.settings.hf_mirror;
+                                self.downloads.columns = self.settings.task_columns.clone();
                                 self.initialized = false;
                                 self.settings_message = Some("设置已保存".into());
                             }

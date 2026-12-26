@@ -72,6 +72,7 @@ pub struct Downloads {
     pub concurrency: usize,
     pub chunk_threads: usize,
     pub hf_mirror: bool,
+    pub columns: crate::settings::TaskColumns,
     history: PathBuf,
     controls: HashMap<usize, Arc<AtomicU8>>,
     tx: mpsc::Sender<Event>,
@@ -160,6 +161,7 @@ impl Default for Downloads {
             concurrency: 3,
             chunk_threads: 4,
             hf_mirror: false,
+            columns: crate::settings::TaskColumns::default(),
             history,
             controls: HashMap::new(),
             tx,
@@ -362,8 +364,49 @@ impl Downloads {
                         self.view.selected.remove(&index);
                     }
                 }
-                ui.label(eframe::egui::RichText::new(&task.name).strong());
-                ui.label(task.target.display().to_string());
+                ui.label(eframe::egui::RichText::new(&task.name).strong())
+                    .context_menu(|ui| {
+                        if ui.button("打开文件位置").clicked() {
+                            if let Some(parent) = task.target.parent() {
+                                if let Err(error) = std::process::Command::new("explorer.exe")
+                                    .arg(parent)
+                                    .spawn()
+                                {
+                                    self.message = Some(format!("打开目录失败：{error}"));
+                                }
+                            }
+                            ui.close_menu();
+                        }
+                        if matches!(
+                            task.state,
+                            State::Queued | State::Downloading | State::Retrying(_)
+                        ) && ui.button("暂停此任务").clicked()
+                        {
+                            action = Some((index, 0));
+                            ui.close_menu();
+                        }
+                        if matches!(
+                            task.state,
+                            State::Paused | State::Interrupted | State::Failed
+                        ) && ui.button("继续此任务").clicked()
+                        {
+                            action = Some((index, 1));
+                            ui.close_menu();
+                        }
+                        if ui
+                            .add_enabled(
+                                self.controls.is_empty() && !self.deleting,
+                                eframe::egui::Button::new("删除记录"),
+                            )
+                            .clicked()
+                        {
+                            action = Some((index, 3));
+                            ui.close_menu();
+                        }
+                    });
+                if self.columns.location {
+                    ui.label(task.target.display().to_string());
+                }
                 let fraction = task
                     .total
                     .filter(|n| *n > 0)
@@ -386,8 +429,12 @@ impl Downloads {
                         State::Retrying(n) => ui.label(format!("等待自动重试（{n}/3）")),
                         state => ui.label(state.label()),
                     };
-                    ui.label(format!("{:.2} MB/s", task.speed / 1_048_576.0));
-                    ui.label(format!("剩余 {remaining}"));
+                    if self.columns.speed {
+                        ui.label(format!("{:.2} MB/s", task.speed / 1_048_576.0));
+                    }
+                    if self.columns.remaining {
+                        ui.label(format!("剩余 {remaining}"));
+                    }
                     if matches!(
                         task.state,
                         State::Queued | State::Downloading | State::Retrying(_)
@@ -1727,6 +1774,7 @@ mod tests {
             concurrency: 1,
             chunk_threads: 4,
             hf_mirror: false,
+            columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::new(),
             tx,
@@ -1790,6 +1838,7 @@ mod tests {
             concurrency: 1,
             chunk_threads: 4,
             hf_mirror: false,
+            columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::from([(1, control.clone())]),
             tx,

@@ -85,6 +85,7 @@ pub fn choose_path(field: PathField) -> std::sync::mpsc::Receiver<Result<Option<
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub task_columns: TaskColumns,
     pub directory: String,
     pub concurrency: usize,
     pub chunk_threads: usize,
@@ -95,12 +96,31 @@ pub struct Settings {
     pub auto_install_comfy_dependencies: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskColumns {
+    pub location: bool,
+    pub speed: bool,
+    pub remaining: bool,
+}
+
+impl Default for TaskColumns {
+    fn default() -> Self {
+        Self {
+            location: true,
+            speed: true,
+            remaining: true,
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let home = std::env::var_os("USERPROFILE")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         Self {
+            task_columns: TaskColumns::default(),
             directory: home.join("Downloads").display().to_string(),
             concurrency: 3,
             chunk_threads: 4,
@@ -217,6 +237,11 @@ mod tests {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.concurrency, 3);
         assert_eq!(settings.chunk_threads, 4);
+        assert!(
+            settings.task_columns.location
+                && settings.task_columns.speed
+                && settings.task_columns.remaining
+        );
         assert!(!settings.dark);
         assert!(!settings.auto_install_comfy_dependencies);
     }
@@ -224,6 +249,7 @@ mod tests {
     #[test]
     fn settings_round_trip_preserves_preferences() {
         let settings = Settings {
+            task_columns: TaskColumns::default(),
             directory: "D:/Models".into(),
             concurrency: 6,
             chunk_threads: 2,
