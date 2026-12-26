@@ -11,6 +11,7 @@ pub struct SearchUi {
     files: Vec<ModelFile>,
     completed: usize,
     expected: usize,
+    browse_directory: String,
     warnings: Vec<String>,
     selected: HashSet<usize>,
 }
@@ -25,6 +26,7 @@ impl SearchUi {
             || query.starts_with("http://")
             || crate::search::bare_repository(&query);
         self.expected = if is_link { 1 } else { Source::ALL.len() };
+        self.browse_directory.clear();
         self.handle = Some(if is_link {
             start_link(query.clone())
         } else {
@@ -112,7 +114,13 @@ impl SearchUi {
             }
             if !self.files.is_empty() {
                 if ui.button("全选").clicked() {
-                    self.selected = (0..self.files.len()).collect();
+                    self.selected
+                        .extend(self.files.iter().enumerate().filter_map(|(i, file)| {
+                            (self.expected != 1
+                                || child_name(&file.path, &self.browse_directory)
+                                    .is_some_and(|rest| !rest.contains('/')))
+                            .then_some(i)
+                        }));
                 }
                 if ui.button("清除选择").clicked() {
                     self.selected.clear();
@@ -155,6 +163,34 @@ impl SearchUi {
             });
             return None;
         }
+        if self.expected == 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("目录：/{}", self.browse_directory));
+                if !self.browse_directory.is_empty() && ui.button("上一级").clicked() {
+                    self.browse_directory = self
+                        .browse_directory
+                        .rsplit_once('/')
+                        .map(|(parent, _)| parent.to_owned())
+                        .unwrap_or_default();
+                }
+                let folders: std::collections::BTreeSet<_> = self
+                    .files
+                    .iter()
+                    .filter_map(|file| child_name(&file.path, &self.browse_directory))
+                    .filter_map(|rest| rest.split_once('/').map(|(folder, _)| folder.to_owned()))
+                    .collect();
+                for folder in folders {
+                    if ui.button(format!("目录 · {folder}")).clicked() {
+                        self.browse_directory = if self.browse_directory.is_empty() {
+                            folder
+                        } else {
+                            format!("{}/{}", self.browse_directory, folder)
+                        };
+                        break;
+                    }
+                }
+            });
+        }
         let available = (ui.available_width() - 48.0).max(500.0);
         let widths = [
             available * 0.32,
@@ -177,6 +213,12 @@ impl SearchUi {
             .id_salt("model_results")
             .show(ui, |ui| {
                 for (index, file) in self.files.iter().enumerate() {
+                    if self.expected == 1
+                        && !child_name(&file.path, &self.browse_directory)
+                            .is_some_and(|rest| !rest.contains('/'))
+                    {
+                        continue;
+                    }
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
                         let mut checked = self.selected.contains(&index);
@@ -229,6 +271,13 @@ impl SearchUi {
     }
 }
 
+fn child_name<'a>(path: &'a str, directory: &str) -> Option<&'a str> {
+    if directory.is_empty() {
+        return Some(path);
+    }
+    path.strip_prefix(directory)?.strip_prefix('/')
+}
+
 fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
     ui.allocate_ui_with_layout(
         Vec2::new(width, 28.0),
@@ -256,6 +305,16 @@ fn format_size(size: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_children_require_path_boundary() {
+        assert_eq!(
+            child_name("weights/sub/model.gguf", "weights"),
+            Some("sub/model.gguf")
+        );
+        assert_eq!(child_name("weights2/model.gguf", "weights"), None);
+        assert_eq!(child_name("model.gguf", ""), Some("model.gguf"));
+    }
 
     #[test]
     fn size_labels() {
