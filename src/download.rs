@@ -334,6 +334,31 @@ fn partial(target: &Path) -> PathBuf {
 fn tag_file(target: &Path) -> PathBuf {
     PathBuf::from(format!("{}.part.etag", target.display()))
 }
+
+fn download_url(original: &str) -> String {
+    let Ok(url) = reqwest::Url::parse(original) else {
+        return original.into();
+    };
+    if !matches!(url.host_str(), Some("modelscope.cn" | "www.modelscope.cn")) {
+        return original.into();
+    }
+    let segments: Vec<_> = url.path_segments().into_iter().flatten().collect();
+    if segments.len() != 6 || segments[..3] != ["api", "v1", "models"] || segments[5] != "repo" {
+        return original.into();
+    }
+    let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    let (Some(revision), Some(path)) = (params.get("Revision"), params.get("FilePath")) else {
+        return original.into();
+    };
+    let mut result = reqwest::Url::parse("https://modelscope.cn/models/").unwrap();
+    if let Ok(mut parts) = result.path_segments_mut() {
+        parts
+            .pop_if_empty()
+            .extend([segments[3], segments[4], "resolve", revision])
+            .extend(path.split('/'));
+    }
+    result.into()
+}
 fn cleanup(target: &Path) {
     let _ = fs::remove_file(partial(target));
     let _ = fs::remove_file(tag_file(target));
@@ -358,7 +383,8 @@ async fn transfer(
         let client = reqwest::Client::builder()
             .build()
             .map_err(|e| e.to_string())?;
-        let mut request = client.get(&task.url);
+        let url = download_url(&task.url);
+        let mut request = client.get(url);
         if offset > 0 {
             request = request
                 .header("Range", format!("bytes={offset}-"))
@@ -367,9 +393,15 @@ async fn transfer(
         let mut response = tokio::time::timeout(std::time::Duration::from_secs(30), request.send())
             .await
             .map_err(|_| "连接超时")?
-            .map_err(|e| e.to_string())?
-            .error_for_status()
             .map_err(|e| e.to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(match status.as_u16() {
+                401 => "平台要求登录或有效的访问凭据（HTTP 401）".into(),
+                403 => "平台拒绝下载，请检查模型访问权限或重新搜索后重试（HTTP 403）".into(),
+                _ => format!("下载失败（HTTP {status}）"),
+            });
+        }
         let resumed = offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         if resumed {
             let range = response
@@ -479,6 +511,18 @@ mod tests {
         );
         assert!(safe_name("CON.bin").is_none());
         assert!(safe_name("bad:name").is_none());
+    }
+
+    #[test]
+    fn old_modelscope_tasks_use_resolve_links() {
+        assert_eq!(
+            download_url("https://www.modelscope.cn/api/v1/models/owner/model/repo?Revision=master&FilePath=weights%2Fmodel.bin"),
+            "https://modelscope.cn/models/owner/model/resolve/master/weights/model.bin"
+        );
+        assert_eq!(
+            download_url("https://civitai.com/api/download/models/123"),
+            "https://civitai.com/api/download/models/123"
+        );
     }
 
     #[tokio::test]

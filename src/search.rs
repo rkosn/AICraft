@@ -405,15 +405,13 @@ fn repository_file(source: Source, repo: &Repository, entry: &Value) -> Option<M
             url
         }
         Source::ModelScope => {
-            let mut url = Url::parse("https://www.modelscope.cn/api/v1/models/").ok()?;
+            let mut url = Url::parse("https://modelscope.cn/models/").ok()?;
             url.path_segments_mut()
                 .ok()?
                 .pop_if_empty()
                 .extend(repo.id.split('/'))
-                .push("repo");
-            url.query_pairs_mut()
-                .append_pair("Revision", &repo.revision)
-                .append_pair("FilePath", &path);
+                .extend(["resolve", &repo.revision])
+                .extend(path.split('/'));
             url
         }
         Source::Civitai => return None,
@@ -612,7 +610,9 @@ mod tests {
             &json!({"Path":"weights/model.gguf","Size":200}),
         )
         .unwrap();
-        assert!(file.url.contains("FilePath=weights%2Fmodel.gguf"));
+        assert!(file
+            .url
+            .contains("/models/owner/Example/resolve/master/weights/model.gguf"));
         assert_eq!(file.size, Some(200));
     }
 
