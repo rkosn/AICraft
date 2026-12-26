@@ -51,6 +51,173 @@ pub struct SearchHandle {
     cancel: Option<oneshot::Sender<()>>,
 }
 
+fn model_link(input: &str) -> Result<(Source, Repository, Option<String>), String> {
+    let url = Url::parse(input).map_err(|_| "链接格式无效")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("仅支持 HTTP 或 HTTPS 链接".into());
+    }
+    let source = match url.host_str() {
+        Some("huggingface.co" | "hf.co") => Source::HuggingFace,
+        Some("modelscope.cn" | "www.modelscope.cn") => Source::ModelScope,
+        _ => return Err("暂不支持此平台链接".into()),
+    };
+    let mut parts: Vec<String> = url
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            percent_encoding::percent_decode_str(s)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+        .collect();
+    if parts
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "models" | "datasets" | "spaces"))
+    {
+        parts.remove(0);
+    }
+    if parts.len() < 2
+        || parts
+            .iter()
+            .any(|s| s == "." || s == ".." || s.contains(['/', '\\']))
+    {
+        return Err("仓库路径无效".into());
+    }
+    let id = format!("{}/{}", parts[0], parts[1]);
+    let mut revision = if source == Source::HuggingFace {
+        "main"
+    } else {
+        "master"
+    }
+    .to_owned();
+    let mut file = None;
+    match parts.get(2).map(String::as_str) {
+        None | Some("summary") => {}
+        Some("tree") if parts.len() >= 4 => revision = parts[3].clone(),
+        Some("resolve" | "blob") if parts.len() >= 5 => {
+            revision = parts[3].clone();
+            file = Some(parts[4..].join("/"));
+        }
+        Some("file") if parts.len() >= 6 && parts[3] == "view" => {
+            revision = parts[4].clone();
+            file = Some(parts[5..].join("/"));
+        }
+        _ => return Err("不支持的仓库链接格式".into()),
+    }
+    Ok((
+        source,
+        Repository {
+            name: parts[1].clone(),
+            id,
+            revision,
+            downloads: 0,
+        },
+        file,
+    ))
+}
+
+pub fn start_link(input: String) -> SearchHandle {
+    let (tx, results) = mpsc::channel();
+    let (cancel, cancelled) = oneshot::channel();
+    std::thread::spawn(move || {
+        if let Some((endpoint, version)) = civitai_link(&input) {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|e| e.to_string()).and_then(|rt| rt.block_on(async {
+                    let client = Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+                    let response = client.get(endpoint).send().await.map_err(|e| e.to_string())?;
+                    let body = json(response).await?;
+                    let body = if version { serde_json::json!({"items": [{"id": body["modelId"], "name": body["model"]["name"], "modelVersions": [body]}]}) }
+                        else { serde_json::json!({"items": [body]}) };
+                    Ok(civitai_files(&body))
+                }));
+            let (files, warning) = match result {
+                Ok(files) => (files, None),
+                Err(error) => (vec![], Some(error)),
+            };
+            let _ = tx.send(SearchResult {
+                source: Source::Civitai,
+                files,
+                warning,
+            });
+            return;
+        }
+        let parsed = model_link(&input);
+        let source = parsed.as_ref().map(|p| p.0).unwrap_or(Source::HuggingFace);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let result = match (runtime, parsed) {
+            (Ok(rt), Ok((source, repo, file))) => rt.block_on(async {
+                let client = Client::builder()
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                tokio::select! {
+                    result = list_files(&client, source, &repo) => result.map(|mut files| {
+                        if let Some(path) = file { files.retain(|f| f.path == path); }
+                        files
+                    }),
+                    _ = cancelled => Err("已取消".into()),
+                }
+            }),
+            (_, Err(error)) => Err(error),
+            (Err(error), _) => Err(error.to_string()),
+        };
+        let (files, warning) = match result {
+            Ok(files) => (files, None),
+            Err(error) => (vec![], Some(error)),
+        };
+        let _ = tx.send(SearchResult {
+            source,
+            files,
+            warning,
+        });
+    });
+    SearchHandle {
+        results,
+        cancel: Some(cancel),
+    }
+}
+
+fn civitai_link(input: &str) -> Option<(Url, bool)> {
+    let url = Url::parse(input).ok()?;
+    let host = url.host_str()?;
+    if !matches!(
+        host,
+        "civitai.com" | "civitai.red" | "www.civitai.com" | "www.civitai.red"
+    ) || !matches!(url.scheme(), "http" | "https")
+    {
+        return None;
+    }
+    let parts: Vec<_> = url.path_segments()?.collect();
+    if parts.len() < 2 || parts[0] != "models" || !parts[1].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let version = url
+        .query_pairs()
+        .find(|(k, _)| k == "modelVersionId")
+        .map(|(_, v)| v.into_owned())
+        .filter(|v| v.bytes().all(|b| b.is_ascii_digit()) && !v.is_empty());
+    let base = if host.ends_with(".red") {
+        "https://civitai.red/"
+    } else {
+        "https://civitai.com/"
+    };
+    let mut endpoint = Url::parse(base).ok()?;
+    endpoint.set_path(&format!(
+        "api/v1/{}/{}",
+        if version.is_some() {
+            "model-versions"
+        } else {
+            "models"
+        },
+        version.as_deref().unwrap_or(parts[1])
+    ));
+    Some((endpoint, version.is_some()))
+}
+
 impl Drop for SearchHandle {
     fn drop(&mut self) {
         if let Some(cancel) = self.cancel.take() {
@@ -554,6 +721,26 @@ pub fn rank_files(files: &mut Vec<ModelFile>, query: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_model_links() {
+        let (source, repo, file) =
+            model_link("https://huggingface.co/org/repo/blob/main/a%20b.gguf").unwrap();
+        assert_eq!(source, Source::HuggingFace);
+        assert_eq!(repo.id, "org/repo");
+        assert_eq!(file.as_deref(), Some("a b.gguf"));
+        let (source, repo, file) =
+            model_link("https://modelscope.cn/models/org/repo/file/view/master/a.safetensors")
+                .unwrap();
+        assert_eq!(source, Source::ModelScope);
+        assert_eq!(repo.revision, "master");
+        assert_eq!(file.as_deref(), Some("a.safetensors"));
+        assert!(model_link("https://example.com/org/repo").is_err());
+        let (endpoint, version) =
+            civitai_link("https://civitai.com/models/123?modelVersionId=456").unwrap();
+        assert!(version);
+        assert_eq!(endpoint.path(), "/api/v1/model-versions/456");
+    }
     use serde_json::json;
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-use crate::search::{rank_files, start_search, ModelFile, SearchHandle, Source};
+use crate::search::{rank_files, start_link, start_search, ModelFile, SearchHandle, Source};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Vec2};
 use std::collections::HashSet;
 use std::time::Duration;
@@ -10,6 +10,7 @@ pub struct SearchUi {
     handle: Option<SearchHandle>,
     files: Vec<ModelFile>,
     completed: usize,
+    expected: usize,
     warnings: Vec<String>,
     selected: HashSet<usize>,
 }
@@ -20,7 +21,13 @@ impl SearchUi {
         if query.is_empty() {
             return;
         }
-        self.handle = Some(start_search(query.clone()));
+        let is_link = query.starts_with("https://") || query.starts_with("http://");
+        self.expected = if is_link { 1 } else { Source::ALL.len() };
+        self.handle = Some(if is_link {
+            start_link(query.clone())
+        } else {
+            start_search(query.clone())
+        });
         self.submitted = query;
         self.files.clear();
         self.completed = 0;
@@ -43,10 +50,12 @@ impl SearchUi {
                     .push(format!("{}：{}", result.source.label(), warning));
             }
         }
-        rank_files(&mut self.files, &self.submitted);
+        if self.expected == Source::ALL.len() {
+            rank_files(&mut self.files, &self.submitted);
+        }
         // Rows can move as each source finishes.
         self.selected.clear();
-        if self.completed == Source::ALL.len() {
+        if self.completed == self.expected {
             self.handle = None;
         } else {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -71,7 +80,7 @@ impl SearchUi {
                 let input = ui.add_sized(
                     [width, 36.0],
                     egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("输入模型名、仓库名或关键词"),
+                        .hint_text("输入模型关键词或粘贴仓库链接"),
                 );
                 let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let button = egui::Button::new(RichText::new("搜索").color(Color32::WHITE))
@@ -92,7 +101,10 @@ impl SearchUi {
             ui.label(RichText::new("搜索结果").strong());
             if self.handle.is_some() {
                 ui.spinner();
-                ui.label(format!("已完成 {}/3 个来源", self.completed));
+                ui.label(format!(
+                    "已完成 {}/{} 个来源",
+                    self.completed, self.expected
+                ));
             } else if !self.submitted.is_empty() {
                 ui.label(format!("{} 个文件", self.files.len()));
             }
