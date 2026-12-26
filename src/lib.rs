@@ -57,6 +57,7 @@ pub struct App {
     settings: settings::Settings,
     settings_message: Option<String>,
     plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
+    plugin_manager: plugins::Manager,
 }
 
 impl Default for App {
@@ -73,6 +74,7 @@ impl Default for App {
             settings,
             settings_message: None,
             plugin_list: None,
+            plugin_manager: plugins::Manager::default(),
         }
     }
 }
@@ -80,6 +82,9 @@ impl Default for App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.downloads.poll(ctx);
+        if self.plugin_manager.poll(ctx) {
+            self.plugin_list = None;
+        }
         if !self.initialized {
             let mut visuals = if self.settings.dark {
                 egui::Visuals::dark()
@@ -119,6 +124,47 @@ impl eframe::App for App {
                 self.downloads.show(ui);
             } else if self.page == Page::Plugins {
                 ui.heading("ComfyUI 插件");
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.plugin_manager.query);
+                    if ui
+                        .add_enabled(!self.plugin_manager.busy, egui::Button::new("搜索仓库"))
+                        .clicked()
+                    {
+                        self.plugin_manager.search();
+                    }
+                });
+                ui.label("输入关键词或 GitHub / GitLab 仓库地址");
+                if let Some(message) = &self.plugin_manager.message {
+                    ui.label(message);
+                }
+                let mut install = None;
+                if !self.plugin_manager.results.is_empty() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("plugin_search_results")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for repo in &self.plugin_manager.results {
+                                ui.horizontal(|ui| {
+                                    ui.label(&repo.name);
+                                    if ui
+                                        .add_enabled(
+                                            !self.plugin_manager.busy,
+                                            egui::Button::new("安装"),
+                                        )
+                                        .clicked()
+                                    {
+                                        install = Some(repo.url.clone());
+                                    }
+                                });
+                                ui.label(&repo.description);
+                            }
+                        });
+                }
+                if let Some(url) = install {
+                    self.plugin_manager
+                        .install(std::path::Path::new(&self.settings.comfy_root), &url);
+                }
+                ui.separator();
                 ui.label("已安装的自定义节点");
                 if ui.button("刷新列表").clicked() {
                     self.plugin_list = None;
@@ -152,6 +198,16 @@ impl eframe::App for App {
                                     },
                                     plugin.requirements.len()
                                 ));
+                                if plugin.git
+                                    && ui
+                                        .add_enabled(
+                                            !self.plugin_manager.busy,
+                                            egui::Button::new("更新"),
+                                        )
+                                        .clicked()
+                                {
+                                    self.plugin_manager.update(plugin);
+                                }
                                 if let Some(modified) = plugin.modified {
                                     if let Ok(age) = modified.elapsed() {
                                         ui.label(format!("修改于 {} 天前", age.as_secs() / 86400));

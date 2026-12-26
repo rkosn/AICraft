@@ -1,5 +1,270 @@
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::SystemTime;
+
+#[derive(Clone, Debug)]
+pub struct Repository {
+    pub name: String,
+    pub url: String,
+    pub description: String,
+}
+
+pub enum ResultEvent {
+    Search(Vec<Repository>, Vec<String>),
+    Operation(Result<String, String>),
+}
+
+pub struct Manager {
+    pub query: String,
+    pub results: Vec<Repository>,
+    pub message: Option<String>,
+    pub busy: bool,
+    tx: mpsc::Sender<ResultEvent>,
+    rx: mpsc::Receiver<ResultEvent>,
+}
+
+impl Default for Manager {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            query: String::new(),
+            results: Vec::new(),
+            message: None,
+            busy: false,
+            tx,
+            rx,
+        }
+    }
+}
+
+fn repository_url(input: &str) -> Result<(String, String), String> {
+    let input = input.trim();
+    let input = input.strip_prefix("git clone ").unwrap_or(input).trim();
+    let url = reqwest::Url::parse(input).map_err(|_| "仓库地址无效")?;
+    if url.scheme() != "https"
+        || !matches!(url.host_str(), Some("github.com" | "gitlab.com"))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("请输入 GitHub 或 GitLab 的 HTTPS 仓库地址".into());
+    }
+    let segments: Vec<_> = url
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.len() < 2
+        || segments
+            .iter()
+            .any(|s| *s == "." || *s == ".." || s.contains('%'))
+    {
+        return Err("仓库路径无效".into());
+    }
+    let name = segments.last().unwrap().trim_end_matches(".git");
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        return Err("插件名称无效".into());
+    }
+    Ok((url.to_string(), name.to_owned()))
+}
+
+impl Manager {
+    pub fn poll(&mut self, ctx: &eframe::egui::Context) -> bool {
+        let mut refresh = false;
+        for event in self.rx.try_iter() {
+            self.busy = false;
+            match event {
+                ResultEvent::Search(results, errors) => {
+                    self.results = results;
+                    self.message = Some(if errors.is_empty() {
+                        format!("找到 {} 个仓库", self.results.len())
+                    } else {
+                        errors.join("；")
+                    });
+                }
+                ResultEvent::Operation(result) => {
+                    self.message = Some(result.unwrap_or_else(|e| format!("操作失败：{e}")));
+                    refresh = true;
+                }
+            }
+        }
+        if self.busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        refresh
+    }
+
+    pub fn search(&mut self) {
+        if self.busy || self.query.trim().is_empty() {
+            return;
+        }
+        let query = self.query.trim().to_owned();
+        if query.starts_with("https://") || query.starts_with("git clone ") {
+            match repository_url(&query) {
+                Ok((url, name)) => {
+                    self.results = vec![Repository {
+                        name,
+                        url,
+                        description: "手动输入的仓库".into(),
+                    }];
+                    self.message = None;
+                }
+                Err(error) => self.message = Some(error),
+            }
+            return;
+        }
+        self.busy = true;
+        self.message = Some("正在搜索插件…".into());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .map(|rt| rt.block_on(search_repositories(&query)));
+            let (repos, errors) = result.unwrap_or_else(|e| (vec![], vec![e]));
+            let _ = tx.send(ResultEvent::Search(repos, errors));
+        });
+    }
+
+    pub fn install(&mut self, root: &Path, url: &str) {
+        if self.busy {
+            return;
+        }
+        let result = (|| {
+            let (url, name) = repository_url(url)?;
+            let comfy = comfy_directory(root).ok_or("未找到 ComfyUI 的 main.py")?;
+            let dest = comfy.join("custom_nodes").join(name);
+            if dest.exists() {
+                return Err("插件目录已存在".to_owned());
+            }
+            std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+            Ok((url, dest))
+        })();
+        match result {
+            Ok((url, dest)) => self.run_git(vec![
+                "clone".into(),
+                "--depth".into(),
+                "1".into(),
+                "--".into(),
+                url,
+                dest.to_string_lossy().into_owned(),
+            ]),
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    pub fn update(&mut self, plugin: &Plugin) {
+        if self.busy || !plugin.git {
+            return;
+        }
+        self.run_git(vec![
+            "-C".into(),
+            plugin.path.to_string_lossy().into_owned(),
+            "pull".into(),
+            "--ff-only".into(),
+        ]);
+    }
+
+    fn run_git(&mut self, args: Vec<String>) {
+        self.busy = true;
+        self.message = Some("正在执行 Git 操作…".into());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let mut command = std::process::Command::new("git");
+            command.args(args);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x08000000);
+            }
+            let result = command
+                .output()
+                .map_err(|e| format!("无法运行 Git：{e}"))
+                .and_then(|output| {
+                    if output.status.success() {
+                        Ok("Git 操作完成".into())
+                    } else {
+                        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+                    }
+                });
+            let _ = tx.send(ResultEvent::Operation(result));
+        });
+    }
+}
+
+async fn search_repositories(query: &str) -> (Vec<Repository>, Vec<String>) {
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .user_agent("AICraft")
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => return (vec![], vec![e.to_string()]),
+    };
+    let query = format!("{query} ComfyUI");
+    let github = async {
+        client
+            .get("https://api.github.com/search/repositories")
+            .header("Accept", "application/vnd.github+json")
+            .query(&[("q", query.as_str()), ("per_page", "20")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await
+    };
+    let gitlab = async {
+        client
+            .get("https://gitlab.com/api/v4/projects")
+            .query(&[
+                ("search", query.as_str()),
+                ("simple", "true"),
+                ("per_page", "20"),
+            ])
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await
+    };
+    let (github, gitlab) = tokio::join!(github, gitlab);
+    let mut results = Vec::new();
+    let mut errors = Vec::new();
+    for (source, response, name_key, url_key) in [
+        ("GitHub", github, "full_name", "html_url"),
+        ("GitLab", gitlab, "path_with_namespace", "web_url"),
+    ] {
+        match response {
+            Ok(body) => {
+                let items = if source == "GitHub" {
+                    &body["items"]
+                } else {
+                    &body
+                };
+                for item in items.as_array().into_iter().flatten() {
+                    if let (Some(name), Some(url)) =
+                        (item[name_key].as_str(), item[url_key].as_str())
+                    {
+                        results.push(Repository {
+                            name: name.into(),
+                            url: url.into(),
+                            description: item["description"].as_str().unwrap_or("").into(),
+                        });
+                    }
+                }
+            }
+            Err(error) => errors.push(format!("{source} 搜索失败：{error}")),
+        }
+    }
+    (results, errors)
+}
 
 pub struct Plugin {
     pub name: String,
@@ -60,6 +325,15 @@ pub fn installed(root: &Path) -> Result<Vec<Plugin>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_repository_addresses() {
+        let (url, name) =
+            repository_url("git clone https://github.com/example/ComfyUI-demo.git").unwrap();
+        assert_eq!(name, "ComfyUI-demo");
+        assert!(url.starts_with("https://github.com/"));
+        assert!(repository_url("https://example.com/repo").is_err());
+    }
 
     #[test]
     fn scans_nested_comfy_directory() {
