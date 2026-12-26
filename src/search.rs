@@ -33,6 +33,7 @@ pub struct ModelFile {
     pub repository: String,
     pub path: String,
     pub size: Option<u64>,
+    pub sha256: Option<String>,
     pub downloads: u64,
     pub url: String,
     pub relevance: u32,
@@ -427,6 +428,9 @@ fn repository_file(source: Source, repo: &Repository, entry: &Value) -> Option<M
             .get("size")
             .or_else(|| entry.get("Size"))
             .and_then(Value::as_u64),
+        sha256: hash_value(&entry["lfs"]["oid"])
+            .or_else(|| hash_value(&entry["sha256"]))
+            .or_else(|| hash_value(&entry["Sha256"])),
         downloads: repo.downloads,
         url: url.into(),
         relevance: 0,
@@ -476,6 +480,7 @@ fn civitai_files(body: &Value) -> Vec<ModelFile> {
                         .get("sizeKB")
                         .and_then(Value::as_f64)
                         .map(|n| (n * 1024.0) as u64),
+                    sha256: hash_value(&file["hashes"]["SHA256"]),
                     downloads,
                     url,
                     relevance: 0,
@@ -484,6 +489,12 @@ fn civitai_files(body: &Value) -> Vec<ModelFile> {
         }
     }
     files
+}
+
+fn hash_value(value: &Value) -> Option<String> {
+    let hash = value.as_str()?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
 }
 
 pub fn is_weight(path: &str) -> bool {
@@ -638,6 +649,7 @@ mod tests {
             repository: model.into(),
             path: path.into(),
             size: None,
+            sha256: None,
             downloads,
             url: String::new(),
             relevance: 0,

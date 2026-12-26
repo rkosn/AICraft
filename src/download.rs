@@ -41,6 +41,8 @@ pub struct Task {
     pub state: State,
     pub received: u64,
     pub total: Option<u64>,
+    #[serde(default)]
+    pub sha256: Option<String>,
     pub error: Option<String>,
     #[serde(skip)]
     pub speed: f64,
@@ -213,6 +215,7 @@ impl Downloads {
                 state: State::Queued,
                 received: 0,
                 total: file.size,
+                sha256: file.sha256,
                 error: None,
                 speed: 0.0,
             });
@@ -498,6 +501,19 @@ async fn transfer(
         if total.is_some_and(|n| n != received) {
             return Err("文件大小校验失败".into());
         }
+        if let Some(expected) = &task.sha256 {
+            if !verify_sha256(&part, expected, control)? {
+                if control.load(Ordering::Relaxed) == 1 {
+                    return Ok(State::Paused);
+                }
+                if control.load(Ordering::Relaxed) == 2 {
+                    cleanup(&task.target);
+                    return Ok(State::Cancelled);
+                }
+                cleanup(&task.target);
+                return Err("SHA-256 校验失败，请重新下载".into());
+            }
+        }
         if task.target.exists() {
             return Err("目标文件已存在".into());
         }
@@ -507,6 +523,25 @@ async fn transfer(
         Ok(State::Complete)
     };
     run().await
+}
+
+fn verify_sha256(path: &Path, expected: &str, control: &AtomicU8) -> Result<bool, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 256 * 1024];
+    loop {
+        if control.load(Ordering::Relaxed) != 0 {
+            return Ok(false);
+        }
+        let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected))
 }
 
 #[cfg(test)]
@@ -540,6 +575,21 @@ mod tests {
         );
         assert!(safe_name("CON.bin").is_none());
         assert!(safe_name("bad:name").is_none());
+    }
+
+    #[test]
+    fn checks_file_hash() {
+        let path = std::env::temp_dir().join(format!("aicraft-hash-test-{}", std::process::id()));
+        fs::write(&path, b"abc").unwrap();
+        let control = AtomicU8::new(0);
+        assert!(verify_sha256(
+            &path,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            &control
+        )
+        .unwrap());
+        assert!(!verify_sha256(&path, &"0".repeat(64), &control).unwrap());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -580,6 +630,7 @@ mod tests {
             state: State::Queued,
             received: 3,
             total: Some(6),
+            sha256: None,
             error: None,
             speed: 0.0,
         };
