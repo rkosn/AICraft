@@ -19,6 +19,21 @@ pub enum ResultEvent {
     Progress(String),
 }
 
+pub fn progress_percent(message: &str) -> Option<u8> {
+    message
+        .match_indices('%')
+        .filter_map(|(index, _)| {
+            let digits: String = message[..index]
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            let number: String = digits.chars().rev().collect();
+            number.parse::<u8>().ok().filter(|n| *n <= 100)
+        })
+        .last()
+}
+
 pub struct Manager {
     pub query: String,
     pub results: Vec<Repository>,
@@ -174,6 +189,7 @@ impl Manager {
         if self.busy {
             return;
         }
+        crate::settings::log("开始安装 ComfyUI 插件");
         let result = (|| {
             let python = auto_python
                 .map(|path| {
@@ -213,6 +229,7 @@ impl Manager {
         if self.busy || !plugin.git {
             return;
         }
+        crate::settings::log(&format!("更新插件：{}", plugin.name));
         self.run_git(
             vec![
                 "-C".into(),
@@ -228,6 +245,7 @@ impl Manager {
         if self.busy {
             return;
         }
+        crate::settings::log(&format!("请求安装插件依赖：{}", plugin.name));
         if !python.is_file() {
             self.message = Some("请在设置中填写有效的 ComfyUI Python 路径".into());
             return;
@@ -278,6 +296,7 @@ impl Manager {
                 return;
             }
         };
+        crate::settings::log(&format!("卸载插件：{}", target.display()));
         self.busy = true;
         self.message = Some("正在卸载插件…".into());
         let tx = self.tx.clone();
@@ -688,6 +707,16 @@ pub fn installed(root: &Path) -> Result<Vec<Plugin>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_git_progress_percentage() {
+        assert_eq!(
+            progress_percent("Receiving objects: 42% (42/100)"),
+            Some(42)
+        );
+        assert_eq!(progress_percent("done"), None);
+        assert_eq!(progress_percent("999%"), None);
+    }
 
     #[test]
     fn git_process_honors_cancellation() {

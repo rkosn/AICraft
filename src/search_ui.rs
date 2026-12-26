@@ -1,6 +1,6 @@
 use crate::search::{rank_files, start_link, start_search, ModelFile, SearchHandle, Source};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Vec2};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
 #[derive(Default)]
@@ -12,6 +12,7 @@ pub struct SearchUi {
     completed: usize,
     expected: usize,
     browse_directory: String,
+    directory_cache: BTreeMap<String, (Vec<usize>, BTreeSet<String>)>,
     warnings: Vec<String>,
     selected: HashSet<usize>,
 }
@@ -27,6 +28,7 @@ impl SearchUi {
             || crate::search::bare_repository(&query);
         self.expected = if is_link { 1 } else { Source::ALL.len() };
         self.browse_directory.clear();
+        self.directory_cache.clear();
         self.handle = Some(if is_link {
             start_link(query.clone())
         } else {
@@ -56,6 +58,8 @@ impl SearchUi {
         }
         if self.expected == Source::ALL.len() {
             rank_files(&mut self.files, &self.submitted);
+        } else {
+            self.directory_cache = build_directory_cache(&self.files);
         }
         // Rows can move as each source finishes.
         self.selected.clear();
@@ -114,13 +118,14 @@ impl SearchUi {
             }
             if !self.files.is_empty() {
                 if ui.button("全选").clicked() {
-                    self.selected
-                        .extend(self.files.iter().enumerate().filter_map(|(i, file)| {
-                            (self.expected != 1
-                                || child_name(&file.path, &self.browse_directory)
-                                    .is_some_and(|rest| !rest.contains('/')))
-                            .then_some(i)
-                        }));
+                    if self.expected == 1 {
+                        if let Some((indices, _)) = self.directory_cache.get(&self.browse_directory)
+                        {
+                            self.selected.extend(indices.iter().copied());
+                        }
+                    } else {
+                        self.selected.extend(0..self.files.len());
+                    }
                 }
                 if ui.button("清除选择").clicked() {
                     self.selected.clear();
@@ -173,12 +178,11 @@ impl SearchUi {
                         .map(|(parent, _)| parent.to_owned())
                         .unwrap_or_default();
                 }
-                let folders: std::collections::BTreeSet<_> = self
-                    .files
-                    .iter()
-                    .filter_map(|file| child_name(&file.path, &self.browse_directory))
-                    .filter_map(|rest| rest.split_once('/').map(|(folder, _)| folder.to_owned()))
-                    .collect();
+                let folders = self
+                    .directory_cache
+                    .get(&self.browse_directory)
+                    .map(|(_, folders)| folders.clone())
+                    .unwrap_or_default();
                 for folder in folders {
                     if ui.button(format!("目录 · {folder}")).clicked() {
                         self.browse_directory = if self.browse_directory.is_empty() {
@@ -212,13 +216,16 @@ impl SearchUi {
         egui::ScrollArea::vertical()
             .id_salt("model_results")
             .show(ui, |ui| {
-                for (index, file) in self.files.iter().enumerate() {
-                    if self.expected == 1
-                        && !child_name(&file.path, &self.browse_directory)
-                            .is_some_and(|rest| !rest.contains('/'))
-                    {
-                        continue;
-                    }
+                let indices = if self.expected == 1 {
+                    self.directory_cache
+                        .get(&self.browse_directory)
+                        .map(|(rows, _)| rows.clone())
+                        .unwrap_or_default()
+                } else {
+                    (0..self.files.len()).collect()
+                };
+                for index in indices {
+                    let file = &self.files[index];
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
                         let mut checked = self.selected.contains(&index);
@@ -271,11 +278,33 @@ impl SearchUi {
     }
 }
 
+#[cfg(test)]
 fn child_name<'a>(path: &'a str, directory: &str) -> Option<&'a str> {
     if directory.is_empty() {
         return Some(path);
     }
     path.strip_prefix(directory)?.strip_prefix('/')
+}
+
+fn build_directory_cache(files: &[ModelFile]) -> BTreeMap<String, (Vec<usize>, BTreeSet<String>)> {
+    let mut cache: BTreeMap<String, (Vec<usize>, BTreeSet<String>)> = BTreeMap::new();
+    for (index, file) in files.iter().enumerate() {
+        let mut directory = String::new();
+        let mut parts = file.path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let entry = cache.entry(directory.clone()).or_default();
+            if parts.peek().is_some() {
+                entry.1.insert(part.to_owned());
+                if !directory.is_empty() {
+                    directory.push('/');
+                }
+                directory.push_str(part);
+            } else {
+                entry.0.push(index);
+            }
+        }
+    }
+    cache
 }
 
 fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
@@ -305,6 +334,30 @@ fn format_size(size: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_groups_files_by_directory() {
+        let files: Vec<_> = ["root.gguf", "a/model.gguf", "a/b/other.gguf"]
+            .into_iter()
+            .map(|path| ModelFile {
+                source: Source::HuggingFace,
+                model: String::new(),
+                repository: String::new(),
+                path: path.into(),
+                size: None,
+                sha256: None,
+                downloads: 0,
+                url: String::new(),
+                relevance: 0,
+            })
+            .collect();
+        let cache = build_directory_cache(&files);
+        assert_eq!(cache[""].0, vec![0]);
+        assert!(cache[""].1.contains("a"));
+        assert_eq!(cache["a"].0, vec![1]);
+        assert!(cache["a"].1.contains("b"));
+        assert_eq!(cache["a/b"].0, vec![2]);
+    }
 
     #[test]
     fn directory_children_require_path_boundary() {

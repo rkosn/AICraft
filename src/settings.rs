@@ -102,6 +102,8 @@ pub struct TaskColumns {
     pub location: bool,
     pub speed: bool,
     pub remaining: bool,
+    pub order: [usize; 3],
+    pub widths: [u16; 3],
 }
 
 impl Default for TaskColumns {
@@ -110,6 +112,21 @@ impl Default for TaskColumns {
             location: true,
             speed: true,
             remaining: true,
+            order: [0, 1, 2],
+            widths: [320, 100, 120],
+        }
+    }
+}
+
+impl TaskColumns {
+    fn normalize(&mut self) {
+        let mut order = self.order;
+        order.sort();
+        if order != [0, 1, 2] {
+            self.order = [0, 1, 2];
+        }
+        for width in &mut self.widths {
+            *width = (*width).clamp(60, 600);
         }
     }
 }
@@ -157,6 +174,7 @@ impl Settings {
         }
         settings.concurrency = settings.concurrency.clamp(1, 8);
         settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
+        settings.task_columns.normalize();
         Ok(settings)
     }
 
@@ -175,6 +193,7 @@ impl Settings {
             .unwrap_or_default();
         settings.concurrency = settings.concurrency.clamp(1, 8);
         settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
+        settings.task_columns.normalize();
         if !PathBuf::from(&settings.directory).is_absolute() {
             settings.directory = Self::default().directory;
         }

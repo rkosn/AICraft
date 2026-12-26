@@ -404,9 +404,6 @@ impl Downloads {
                             ui.close_menu();
                         }
                     });
-                if self.columns.location {
-                    ui.label(task.target.display().to_string());
-                }
                 let fraction = task
                     .total
                     .filter(|n| *n > 0)
@@ -424,17 +421,44 @@ impl Downloads {
                     })
                     .unwrap_or_else(|| "—".into());
                 ui.add(eframe::egui::ProgressBar::new(fraction).show_percentage());
+                ui.horizontal_wrapped(|ui| {
+                    for column in self.columns.order {
+                        let width = self.columns.widths[column] as f32;
+                        match column {
+                            0 if self.columns.location => {
+                                ui.add_sized(
+                                    [width, 20.0],
+                                    eframe::egui::Label::new(task.target.display().to_string())
+                                        .truncate(),
+                                )
+                                .on_hover_text(task.target.display().to_string());
+                            }
+                            1 if self.columns.speed => {
+                                ui.add_sized(
+                                    [width, 20.0],
+                                    eframe::egui::Label::new(format!(
+                                        "{:.2} MB/s",
+                                        task.speed / 1_048_576.0
+                                    ))
+                                    .truncate(),
+                                );
+                            }
+                            2 if self.columns.remaining => {
+                                ui.add_sized(
+                                    [width, 20.0],
+                                    eframe::egui::Label::new(format!("剩余 {remaining}"))
+                                        .truncate(),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                });
                 ui.horizontal(|ui| {
                     match task.state {
                         State::Retrying(n) => ui.label(format!("等待自动重试（{n}/3）")),
                         state => ui.label(state.label()),
                     };
-                    if self.columns.speed {
-                        ui.label(format!("{:.2} MB/s", task.speed / 1_048_576.0));
-                    }
-                    if self.columns.remaining {
-                        ui.label(format!("剩余 {remaining}"));
-                    }
                     if matches!(
                         task.state,
                         State::Queued | State::Downloading | State::Retrying(_)

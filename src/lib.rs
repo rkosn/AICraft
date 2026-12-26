@@ -176,6 +176,11 @@ impl eframe::App for App {
                 if self.plugin_manager.busy {
                     if let Some(progress) = &self.plugin_manager.progress {
                         ui.label(progress);
+                        if let Some(percent) = plugins::progress_percent(progress) {
+                            ui.add(
+                                egui::ProgressBar::new(percent as f32 / 100.0).show_percentage(),
+                            );
+                        }
                     }
                     if self.plugin_manager.can_cancel() && ui.button("取消当前操作").clicked()
                     {
@@ -383,6 +388,28 @@ impl eframe::App for App {
                             ui.checkbox(&mut self.settings.task_columns.location, "保存位置");
                             ui.checkbox(&mut self.settings.task_columns.speed, "下载速度");
                             ui.checkbox(&mut self.settings.task_columns.remaining, "剩余时间");
+                            let order = self.settings.task_columns.order;
+                            for (position, column) in order.into_iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(["保存位置", "下载速度", "剩余时间"][column]);
+                                    ui.add(
+                                        egui::Slider::new(
+                                            &mut self.settings.task_columns.widths[column],
+                                            60..=600,
+                                        )
+                                        .text("宽度"),
+                                    );
+                                    if ui
+                                        .add_enabled(position > 0, egui::Button::new("上移"))
+                                        .clicked()
+                                    {
+                                        self.settings
+                                            .task_columns
+                                            .order
+                                            .swap(position, position - 1);
+                                    }
+                                });
+                            }
                             ui.label(format!("日志文件：{}", settings::log_file().display()));
                             if ui.button("打开日志目录").clicked() {
                                 if let Err(error) = settings::open_log_directory() {
