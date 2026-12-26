@@ -51,6 +51,7 @@ pub struct Task {
 enum Event {
     Progress(usize, u64, Option<u64>, f64),
     Finished(usize, State, Option<String>),
+    Deleted(usize, Result<(), String>),
 }
 
 pub struct Downloads {
@@ -63,6 +64,9 @@ pub struct Downloads {
     rx: mpsc::Receiver<Event>,
     pub message: Option<String>,
     confirm_cancel_all: bool,
+    pending_delete: Option<usize>,
+    delete_local: bool,
+    deleting: bool,
 }
 
 impl Default for Downloads {
@@ -95,6 +99,9 @@ impl Default for Downloads {
             rx,
             message: None,
             confirm_cancel_all: false,
+            pending_delete: None,
+            delete_local: false,
+            deleting: false,
         }
     }
 }
@@ -112,22 +119,32 @@ impl Downloads {
         ui.add_space(12.0);
         ui.label(format!("默认保存目录：{}", self.directory));
         ui.horizontal(|ui| {
-            if ui.button("全部暂停").clicked() {
+            if ui
+                .add_enabled(!self.deleting, eframe::egui::Button::new("全部暂停"))
+                .clicked()
+            {
                 self.pause_all();
             }
-            if ui.button("全部继续").clicked() {
+            if ui
+                .add_enabled(!self.deleting, eframe::egui::Button::new("全部继续"))
+                .clicked()
+            {
                 self.resume_all();
             }
-            if ui.button("取消全部").clicked() {
+            if ui
+                .add_enabled(!self.deleting, eframe::egui::Button::new("取消全部"))
+                .clicked()
+            {
                 self.confirm_cancel_all = true;
             }
             if ui
                 .add_enabled(
-                    self.controls.is_empty(),
+                    self.controls.is_empty() && !self.deleting,
                     eframe::egui::Button::new("清除已完成"),
                 )
                 .clicked()
             {
+                self.pending_delete = None;
                 self.clear_completed();
             }
         });
@@ -177,21 +194,36 @@ impl Downloads {
                     ui.label(format!("{:.2} MB/s", task.speed / 1_048_576.0));
                     ui.label(format!("剩余 {remaining}"));
                     if matches!(task.state, State::Queued | State::Downloading)
-                        && ui.button("暂停").clicked()
+                        && ui
+                            .add_enabled(!self.deleting, eframe::egui::Button::new("暂停"))
+                            .clicked()
                     {
                         action = Some((index, 0));
                     }
                     if matches!(
                         task.state,
                         State::Paused | State::Interrupted | State::Failed
-                    ) && ui.button("继续 / 重试").clicked()
+                    ) && ui
+                        .add_enabled(!self.deleting, eframe::egui::Button::new("继续 / 重试"))
+                        .clicked()
                     {
                         action = Some((index, 1));
                     }
                     if !matches!(task.state, State::Complete | State::Cancelled)
-                        && ui.button("取消").clicked()
+                        && ui
+                            .add_enabled(!self.deleting, eframe::egui::Button::new("取消"))
+                            .clicked()
                     {
                         action = Some((index, 2));
+                    }
+                    if ui
+                        .add_enabled(
+                            self.controls.is_empty() && !self.deleting,
+                            eframe::egui::Button::new("删除记录"),
+                        )
+                        .clicked()
+                    {
+                        action = Some((index, 3));
                     }
                 });
                 if let Some(error) = &task.error {
@@ -204,7 +236,48 @@ impl Downloads {
             match operation {
                 0 => self.pause(index),
                 1 => self.resume(index),
-                _ => self.cancel(index),
+                2 => self.cancel(index),
+                _ => {
+                    self.pending_delete = Some(index);
+                    self.delete_local = false;
+                }
+            }
+        }
+        if let Some(index) = self.pending_delete {
+            if let Some(task) = self.tasks.get(index) {
+                let name = task.name.clone();
+                let complete = task.state == State::Complete;
+                eframe::egui::Window::new("删除下载记录")
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.label(name);
+                        ui.checkbox(
+                            &mut self.delete_local,
+                            if complete {
+                                "同时删除本地文件"
+                            } else {
+                                "同时清理下载临时文件"
+                            },
+                        );
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    self.controls.is_empty() && !self.deleting,
+                                    eframe::egui::Button::new("确认删除"),
+                                )
+                                .clicked()
+                            {
+                                self.delete_task(index, self.delete_local);
+                                self.pending_delete = None;
+                            }
+                            if ui.button("取消").clicked() {
+                                self.pending_delete = None;
+                            }
+                        });
+                    });
+            } else {
+                self.pending_delete = None;
             }
         }
     }
@@ -263,6 +336,9 @@ impl Downloads {
     }
 
     fn schedule(&mut self) {
+        if self.deleting {
+            return;
+        }
         for index in 0..self.tasks.len() {
             if self.controls.len() >= self.concurrency.clamp(1, 8) {
                 break;
@@ -307,12 +383,25 @@ impl Downloads {
                     self.tasks[i].speed = 0.0;
                     finished = true;
                 }
+                Event::Deleted(index, result) => {
+                    self.deleting = false;
+                    match result {
+                        Ok(()) => {
+                            self.tasks.remove(index);
+                            self.message = Some("下载记录已删除".into());
+                        }
+                        Err(error) => {
+                            self.message = Some(format!("删除本地文件失败：{error}"));
+                        }
+                    }
+                    finished = true;
+                }
             }
         }
         if finished {
             self.schedule();
         }
-        if !self.controls.is_empty() {
+        if !self.controls.is_empty() || self.deleting {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
     }
@@ -382,11 +471,38 @@ impl Downloads {
     }
 
     fn clear_completed(&mut self) {
-        if !self.controls.is_empty() {
+        if !self.controls.is_empty() || self.deleting {
             return;
         }
         self.tasks.retain(|task| task.state != State::Complete);
         self.save();
+    }
+
+    fn delete_task(&mut self, index: usize, delete_local: bool) {
+        if !self.controls.is_empty() || self.deleting || index >= self.tasks.len() {
+            return;
+        }
+        if !delete_local {
+            self.tasks.remove(index);
+            self.save();
+            return;
+        }
+        let task = self.tasks[index].clone();
+        let tx = self.tx.clone();
+        self.deleting = true;
+        std::thread::spawn(move || {
+            let result = if task.state == State::Complete {
+                match fs::remove_file(&task.target) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error.to_string()),
+                }
+            } else {
+                cleanup(&task.target);
+                Ok(())
+            };
+            let _ = tx.send(Event::Deleted(index, result));
+        });
     }
 }
 
@@ -856,6 +972,53 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn deleting_records_can_preserve_or_remove_local_files() {
+        let root = std::env::temp_dir().join(format!("aicraft-delete-test-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("model.bin");
+        fs::write(&target, b"model").unwrap();
+        let task = Task {
+            name: "model.bin".into(),
+            url: String::new(),
+            target: target.clone(),
+            state: State::Complete,
+            received: 5,
+            total: Some(5),
+            sha256: None,
+            error: None,
+            speed: 0.0,
+        };
+        let (tx, rx) = mpsc::channel();
+        let mut downloads = Downloads {
+            tasks: vec![task.clone(), task],
+            directory: root.display().to_string(),
+            concurrency: 1,
+            history: root.join("tasks.json"),
+            controls: HashMap::new(),
+            tx,
+            rx,
+            message: None,
+            confirm_cancel_all: false,
+            pending_delete: None,
+            delete_local: false,
+            deleting: false,
+        };
+        downloads.delete_task(0, false);
+        assert!(target.is_file());
+        assert_eq!(downloads.tasks.len(), 1);
+        downloads.delete_task(0, true);
+        let event = downloads
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        downloads.tx.send(event).unwrap();
+        downloads.poll(&eframe::egui::Context::default());
+        assert!(!target.exists());
+        assert!(downloads.tasks.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn global_actions_preserve_completed_and_active_indices() {
         let root = std::env::temp_dir().join(format!("aicraft-global-test-{}", std::process::id()));
         let (tx, rx) = mpsc::channel();
@@ -890,6 +1053,9 @@ mod tests {
             rx,
             message: None,
             confirm_cancel_all: false,
+            pending_delete: None,
+            delete_local: false,
+            deleting: false,
         };
         downloads.pause_all();
         assert_eq!(control.load(Ordering::Relaxed), 1);
