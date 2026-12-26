@@ -45,6 +45,8 @@ pub struct Task {
     pub total: Option<u64>,
     #[serde(default)]
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub overwrite: bool,
     pub error: Option<String>,
     #[serde(skip)]
     pub speed: f64,
@@ -71,6 +73,8 @@ pub struct Downloads {
     pending_delete: Option<usize>,
     delete_local: bool,
     deleting: bool,
+    conflicts: Vec<Task>,
+    conflict_name: String,
 }
 
 impl Default for Downloads {
@@ -109,6 +113,8 @@ impl Default for Downloads {
             pending_delete: None,
             delete_local: false,
             deleting: false,
+            conflicts: Vec::new(),
+            conflict_name: String::new(),
         }
     }
 }
@@ -125,6 +131,21 @@ impl Downloads {
         ui.label("管理模型文件下载和保存目录");
         ui.add_space(12.0);
         ui.label(format!("默认保存目录：{}", self.directory));
+        if let Some(task) = self.conflicts.first() {
+            ui.label(format!("目标文件已存在：{}", task.target.display()));
+            ui.horizontal(|ui| {
+                if ui.button("跳过").clicked() {
+                    self.resolve_conflict(0);
+                }
+                if ui.button("覆盖").clicked() {
+                    self.resolve_conflict(1);
+                }
+                ui.text_edit_singleline(&mut self.conflict_name);
+                if ui.button("另存为").clicked() {
+                    self.resolve_conflict(2);
+                }
+            });
+        }
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!self.deleting, eframe::egui::Button::new("全部暂停"))
@@ -322,16 +343,14 @@ impl Downloads {
                 continue;
             };
             let target = root.join(&name);
-            if target.exists()
-                || self
-                    .tasks
-                    .iter()
-                    .any(|t| t.target == target && t.state != State::Cancelled)
-            {
+            if self.tasks.iter().chain(self.conflicts.iter()).any(|t| {
+                t.target == target
+                    && !matches!(t.state, State::Cancelled | State::Complete | State::Failed)
+            }) {
                 self.message = Some(format!("文件已存在或已加入队列：{name}"));
                 continue;
             }
-            self.tasks.push(Task {
+            let task = Task {
                 name,
                 url: file.url,
                 target,
@@ -339,11 +358,59 @@ impl Downloads {
                 received: 0,
                 total: file.size,
                 sha256: file.sha256,
+                overwrite: false,
                 error: None,
                 speed: 0.0,
-            });
+            };
+            if task.target.exists() {
+                if self.conflicts.is_empty() {
+                    self.conflict_name = task.name.clone();
+                }
+                self.conflicts.push(task);
+            } else {
+                self.tasks.push(task);
+            }
         }
         self.save();
+        self.schedule();
+    }
+
+    fn resolve_conflict(&mut self, choice: u8) {
+        let Some(task) = self.conflicts.first() else {
+            return;
+        };
+        if choice == 2 {
+            let Some(name) = safe_name(&self.conflict_name) else {
+                self.message = Some("请输入有效文件名".into());
+                return;
+            };
+            let target = task.target.with_file_name(name);
+            if target.exists()
+                || self
+                    .tasks
+                    .iter()
+                    .chain(self.conflicts.iter())
+                    .any(|t| t.target == target)
+            {
+                self.message = Some("另存目标已存在，请更换文件名".into());
+                return;
+            }
+            let mut task = self.conflicts.remove(0);
+            task.name = target.file_name().unwrap().to_string_lossy().into_owned();
+            task.target = target;
+            self.tasks.push(task);
+        } else {
+            let mut task = self.conflicts.remove(0);
+            if choice == 1 {
+                task.overwrite = true;
+                self.tasks.push(task);
+            }
+        }
+        self.conflict_name = self
+            .conflicts
+            .first()
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
         self.schedule();
     }
 
@@ -1125,12 +1192,38 @@ fn finish_download(task: &Task, control: &AtomicU8) -> Result<State, String> {
             return Err("SHA-256 校验失败，请重新下载".into());
         }
     }
-    if task.target.exists() {
-        return Err("目标文件已存在".into());
-    }
-    fs::rename(&part, &task.target).map_err(|e| e.to_string())?;
+    place_download(&part, &task.target, task.overwrite)?;
     let _ = fs::remove_file(tag_file(&task.target));
     Ok(State::Complete)
+}
+
+fn place_download(part: &Path, target: &Path, overwrite: bool) -> Result<(), String> {
+    if !target.exists() {
+        return fs::rename(part, target).map_err(|e| e.to_string());
+    }
+    if !overwrite || !target.is_file() {
+        return Err("目标文件已存在".into());
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let backup = PathBuf::from(format!("{}.aicraft-backup-{stamp}", target.display()));
+    if backup.exists() {
+        return Err("备份文件已存在".into());
+    }
+    fs::rename(target, &backup).map_err(|e| e.to_string())?;
+    if let Err(error) = fs::rename(part, target) {
+        if let Err(restore) = fs::rename(&backup, target) {
+            return Err(format!(
+                "落盘失败：{error}；原文件保存在 {}，恢复失败：{restore}",
+                backup.display()
+            ));
+        }
+        return Err(format!("落盘失败，原文件已恢复：{error}"));
+    }
+    let _ = fs::remove_file(backup);
+    Ok(())
 }
 
 fn verify_sha256(path: &Path, expected: &str, control: &AtomicU8) -> Result<bool, String> {
@@ -1157,6 +1250,23 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn overwrite_restores_original_when_placement_fails() {
+        let root =
+            std::env::temp_dir().join(format!("aicraft-placement-test-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("model.bin");
+        let part = root.join("model.part");
+        fs::write(&target, b"original").unwrap();
+        assert!(place_download(&part, &target, false).is_err());
+        assert!(place_download(&part, &target, true).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        fs::write(&part, b"replacement").unwrap();
+        place_download(&part, &target, true).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"replacement");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn retries_temporary_status_and_resumes_partial_file() {
@@ -1190,6 +1300,7 @@ mod tests {
             received: 3,
             total: Some(6),
             sha256: None,
+            overwrite: false,
             error: None,
             speed: 0.0,
         };
@@ -1228,6 +1339,7 @@ mod tests {
             received: 0,
             total: None,
             sha256: None,
+            overwrite: false,
             error: None,
             speed: 0.0,
         };
@@ -1263,6 +1375,7 @@ mod tests {
             received: 5,
             total: Some(5),
             sha256: None,
+            overwrite: false,
             error: None,
             speed: 0.0,
         };
@@ -1280,6 +1393,8 @@ mod tests {
             pending_delete: None,
             delete_local: false,
             deleting: false,
+            conflicts: Vec::new(),
+            conflict_name: String::new(),
         };
         downloads.delete_task(0, false);
         assert!(target.is_file());
@@ -1316,6 +1431,7 @@ mod tests {
             received: 0,
             total: None,
             sha256: None,
+            overwrite: false,
             error: None,
             speed: 0.0,
         })
@@ -1334,6 +1450,8 @@ mod tests {
             pending_delete: None,
             delete_local: false,
             deleting: false,
+            conflicts: Vec::new(),
+            conflict_name: String::new(),
         };
         downloads.pause_all();
         assert_eq!(control.load(Ordering::Relaxed), 1);
@@ -1436,6 +1554,7 @@ mod tests {
             received: 0,
             total: Some(total),
             sha256: None,
+            overwrite: false,
             error: None,
             speed: 0.0,
         };
@@ -1515,6 +1634,7 @@ mod tests {
             received: 3,
             total: Some(6),
             sha256: None,
+            overwrite: false,
             error: None,
             speed: 0.0,
         };
