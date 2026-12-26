@@ -7,6 +7,8 @@ pub struct Settings {
     pub directory: String,
     pub concurrency: usize,
     pub dark: bool,
+    pub comfy_root: String,
+    pub comfy_python: String,
 }
 
 impl Default for Settings {
@@ -18,6 +20,8 @@ impl Default for Settings {
             directory: home.join("Downloads").display().to_string(),
             concurrency: 3,
             dark: false,
+            comfy_root: String::new(),
+            comfy_python: String::new(),
         }
     }
 }

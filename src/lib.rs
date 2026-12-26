@@ -1,6 +1,7 @@
 use eframe::egui;
 
 pub mod download;
+pub mod plugins;
 pub mod search;
 mod search_ui;
 pub mod settings;
@@ -55,6 +56,7 @@ pub struct App {
     initialized: bool,
     settings: settings::Settings,
     settings_message: Option<String>,
+    plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
 }
 
 impl Default for App {
@@ -70,6 +72,7 @@ impl Default for App {
             initialized: false,
             settings,
             settings_message: None,
+            plugin_list: None,
         }
     }
 }
@@ -114,11 +117,61 @@ impl eframe::App for App {
                 }
             } else if self.page == Page::Downloads {
                 self.downloads.show(ui);
+            } else if self.page == Page::Plugins {
+                ui.heading("ComfyUI 插件");
+                ui.label("已安装的自定义节点");
+                if ui.button("刷新列表").clicked() {
+                    self.plugin_list = None;
+                }
+                if self.plugin_list.is_none() {
+                    self.plugin_list = Some(plugins::installed(std::path::Path::new(
+                        &self.settings.comfy_root,
+                    )));
+                }
+                match self.plugin_list.as_ref().unwrap() {
+                    Err(error) => {
+                        ui.label(error);
+                        if ui.button("前往设置").clicked() {
+                            self.page = Page::Settings;
+                        }
+                    }
+                    Ok(list) if list.is_empty() => {
+                        ui.label("未发现已安装节点");
+                    }
+                    Ok(list) => {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for plugin in list {
+                                ui.label(egui::RichText::new(&plugin.name).strong());
+                                ui.label(plugin.path.display().to_string());
+                                ui.label(format!(
+                                    "{} · {} 个依赖文件",
+                                    if plugin.git {
+                                        "Git 仓库"
+                                    } else {
+                                        "本地目录"
+                                    },
+                                    plugin.requirements.len()
+                                ));
+                                if let Some(modified) = plugin.modified {
+                                    if let Ok(age) = modified.elapsed() {
+                                        ui.label(format!("修改于 {} 天前", age.as_secs() / 86400));
+                                    }
+                                }
+                                ui.separator();
+                            }
+                        });
+                    }
+                }
             } else if self.page == Page::Settings {
                 ui.heading("设置");
                 ui.add_space(16.0);
                 ui.label("默认保存目录");
                 ui.text_edit_singleline(&mut self.settings.directory);
+                ui.add_space(12.0);
+                ui.label("ComfyUI 根目录");
+                ui.text_edit_singleline(&mut self.settings.comfy_root);
+                ui.label("ComfyUI Python 路径");
+                ui.text_edit_singleline(&mut self.settings.comfy_python);
                 ui.add_space(12.0);
                 ui.add(
                     egui::Slider::new(&mut self.settings.concurrency, 1..=8).text("同时下载文件数"),
@@ -131,6 +184,7 @@ impl eframe::App for App {
                         self.settings.directory = self.settings.directory.trim().to_owned();
                         match self.settings.save() {
                             Ok(()) => {
+                                self.plugin_list = None;
                                 self.downloads.directory = self.settings.directory.trim().into();
                                 self.downloads.set_concurrency(self.settings.concurrency);
                                 self.initialized = false;
