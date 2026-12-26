@@ -399,6 +399,13 @@ async fn transfer(
             .build()
             .map_err(|e| e.to_string())?;
         let url = download_url(&task.url);
+        if offset == 0 {
+            match segmented(&client, &url, task, control, index, tx).await {
+                SegmentResult::Complete => return finish_download(task, control),
+                SegmentResult::Stopped(state) => return Ok(state),
+                SegmentResult::Fallback => {}
+            }
+        }
         let mut request = client.get(url);
         if offset > 0 {
             request = request
@@ -501,28 +508,185 @@ async fn transfer(
         if total.is_some_and(|n| n != received) {
             return Err("文件大小校验失败".into());
         }
-        if let Some(expected) = &task.sha256 {
-            if !verify_sha256(&part, expected, control)? {
-                if control.load(Ordering::Relaxed) == 1 {
-                    return Ok(State::Paused);
-                }
-                if control.load(Ordering::Relaxed) == 2 {
-                    cleanup(&task.target);
-                    return Ok(State::Cancelled);
-                }
-                cleanup(&task.target);
-                return Err("SHA-256 校验失败，请重新下载".into());
-            }
+        let state = finish_download(task, control)?;
+        if state == State::Complete {
+            let _ = tx.send(Event::Progress(index, received, Some(received), 0.0));
         }
-        if task.target.exists() {
-            return Err("目标文件已存在".into());
-        }
-        fs::rename(&part, &task.target).map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(tag_file(&task.target));
-        let _ = tx.send(Event::Progress(index, received, Some(received), 0.0));
-        Ok(State::Complete)
+        Ok(state)
     };
     run().await
+}
+
+enum SegmentResult {
+    Complete,
+    Stopped(State),
+    Fallback,
+}
+
+fn segment_path(target: &Path, index: usize) -> PathBuf {
+    PathBuf::from(format!("{}.part.segment-{index}", target.display()))
+}
+
+async fn segmented(
+    client: &reqwest::Client,
+    url: &str,
+    task: &Task,
+    control: &AtomicU8,
+    index: usize,
+    tx: &mpsc::Sender<Event>,
+) -> SegmentResult {
+    use std::sync::atomic::AtomicU64;
+    use std::time::Duration;
+    let Some(total) = task.total.filter(|n| *n >= 16 * 1024 * 1024) else {
+        return SegmentResult::Fallback;
+    };
+    let probe = match client
+        .get(url)
+        .header("Range", "bytes=0-0")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(_) => return SegmentResult::Fallback,
+    };
+    let tag = probe
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.starts_with("W/"))
+        .map(str::to_owned);
+    let range = probe
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok());
+    if probe.status() != reqwest::StatusCode::PARTIAL_CONTENT
+        || range != Some(format!("bytes 0-0/{total}").as_str())
+        || tag.is_none()
+    {
+        return SegmentResult::Fallback;
+    }
+    drop(probe);
+    let tag = tag.unwrap();
+    let received = Arc::new(AtomicU64::new(0));
+    let mut workers = tokio::task::JoinSet::new();
+    for segment in 0..4 {
+        let start = total * segment as u64 / 4;
+        let end = total * (segment as u64 + 1) / 4 - 1;
+        let path = segment_path(&task.target, segment);
+        let client = client.clone();
+        let url = url.to_owned();
+        let tag = tag.clone();
+        let received = received.clone();
+        workers.spawn(async move {
+            let mut response = client
+                .get(url)
+                .header("Range", format!("bytes={start}-{end}"))
+                .header("If-Range", &tag)
+                .send()
+                .await
+                .map_err(|_| ())?;
+            let expected = format!("bytes {start}-{end}/{total}");
+            if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+                || response
+                    .headers()
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    != Some(&expected)
+                || response.headers().get("etag").and_then(|v| v.to_str().ok()) != Some(&tag)
+            {
+                return Err(());
+            }
+            let mut file = fs::File::create(path).map_err(|_| ())?;
+            let mut count = 0u64;
+            while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+                count += chunk.len() as u64;
+                if count > end - start + 1 {
+                    return Err(());
+                }
+                file.write_all(&chunk).map_err(|_| ())?;
+                received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
+            if count != end - start + 1 {
+                return Err(());
+            }
+            Ok(())
+        });
+    }
+    let mut last = Instant::now();
+    let mut sample = 0;
+    let mut result = SegmentResult::Complete;
+    while !workers.is_empty() {
+        tokio::select! {
+            outcome = workers.join_next() => {
+                if !matches!(outcome, Some(Ok(Ok(())))) {
+                    result = SegmentResult::Fallback;
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                match control.load(Ordering::Relaxed) {
+                    1 => { result = SegmentResult::Stopped(State::Paused); break; }
+                    2 => { result = SegmentResult::Stopped(State::Cancelled); break; }
+                    _ => {}
+                }
+                let count = received.load(Ordering::Relaxed);
+                let _ = tx.send(Event::Progress(index, count, Some(total),
+                    (count - sample) as f64 / last.elapsed().as_secs_f64()));
+                sample = count;
+                last = Instant::now();
+            }
+        }
+    }
+    workers.shutdown().await;
+    if matches!(result, SegmentResult::Complete) {
+        let merge = (|| -> std::io::Result<()> {
+            let mut output = fs::File::create(partial(&task.target))?;
+            for i in 0..4 {
+                std::io::copy(
+                    &mut fs::File::open(segment_path(&task.target, i))?,
+                    &mut output,
+                )?;
+            }
+            output.flush()
+        })();
+        if merge.is_err() {
+            result = SegmentResult::Fallback;
+        } else {
+            let _ = fs::write(tag_file(&task.target), tag);
+            let _ = tx.send(Event::Progress(index, total, Some(total), 0.0));
+        }
+    }
+    for i in 0..4 {
+        let _ = fs::remove_file(segment_path(&task.target, i));
+    }
+    if !matches!(result, SegmentResult::Complete) {
+        cleanup(&task.target);
+    }
+    result
+}
+
+fn finish_download(task: &Task, control: &AtomicU8) -> Result<State, String> {
+    let part = partial(&task.target);
+    if let Some(expected) = &task.sha256 {
+        if !verify_sha256(&part, expected, control)? {
+            if control.load(Ordering::Relaxed) == 1 {
+                return Ok(State::Paused);
+            }
+            if control.load(Ordering::Relaxed) == 2 {
+                cleanup(&task.target);
+                return Ok(State::Cancelled);
+            }
+            cleanup(&task.target);
+            return Err("SHA-256 校验失败，请重新下载".into());
+        }
+    }
+    if task.target.exists() {
+        return Err("目标文件已存在".into());
+    }
+    fs::rename(&part, &task.target).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(tag_file(&task.target));
+    Ok(State::Complete)
 }
 
 fn verify_sha256(path: &Path, expected: &str, control: &AtomicU8) -> Result<bool, String> {
@@ -590,6 +754,73 @@ mod tests {
         .unwrap());
         assert!(!verify_sha256(&path, &"0".repeat(64), &control).unwrap());
         fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn downloads_ranges_in_parallel() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let total = 16 * 1024 * 1024u64;
+        let server = std::thread::spawn(move || {
+            let mut connections = Vec::new();
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                connections.push(std::thread::spawn(move || {
+                    let mut buffer = [0; 4096];
+                    let n = stream.read(&mut buffer).unwrap();
+                    let request = String::from_utf8_lossy(&buffer[..n]).to_lowercase();
+                    let range = request.lines().find_map(|line| line.strip_prefix("range: bytes=")).unwrap();
+                    let (start, end) = range.split_once('-').unwrap();
+                    let start: u64 = start.parse().unwrap();
+                    let end: u64 = end.parse().unwrap();
+                    let length = end - start + 1;
+                    write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{total}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n").unwrap();
+                    let chunk = [b'x'; 8192];
+                    let mut left = length;
+                    while left > 0 {
+                        let size = left.min(chunk.len() as u64) as usize;
+                        if stream.write_all(&chunk[..size]).is_err() { break; }
+                        left -= size as u64;
+                    }
+                }));
+            }
+            for connection in connections {
+                connection.join().unwrap();
+            }
+        });
+        let directory =
+            std::env::temp_dir().join(format!("aicraft-segments-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let task = Task {
+            name: "model.bin".into(),
+            url: format!("http://{address}/model"),
+            target: directory.join("model.bin"),
+            state: State::Queued,
+            received: 0,
+            total: Some(total),
+            sha256: None,
+            error: None,
+            speed: 0.0,
+        };
+        let (tx, _) = mpsc::channel();
+        let result = segmented(
+            &reqwest::Client::new(),
+            &task.url,
+            &task,
+            &AtomicU8::new(0),
+            0,
+            &tx,
+        )
+        .await;
+        assert!(matches!(result, SegmentResult::Complete));
+        assert_eq!(fs::metadata(partial(&task.target)).unwrap().len(), total);
+        assert_eq!(
+            finish_download(&task, &AtomicU8::new(0)).unwrap(),
+            State::Complete
+        );
+        server.join().unwrap();
+        fs::remove_file(task.target).unwrap();
+        fs::remove_dir(directory).unwrap();
     }
 
     #[test]
