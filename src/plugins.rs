@@ -17,7 +17,6 @@ pub enum ResultEvent {
     Search(Vec<Repository>, Vec<String>),
     Operation(Result<String, String>),
     Progress(String),
-    GitFinished,
 }
 
 pub struct Manager {
@@ -90,7 +89,6 @@ impl Manager {
         for event in self.rx.try_iter() {
             match event {
                 ResultEvent::Progress(message) => self.progress = Some(message),
-                ResultEvent::GitFinished => self.cancel = None,
                 ResultEvent::Search(results, errors) => {
                     self.busy = false;
                     self.results = results;
@@ -104,7 +102,13 @@ impl Manager {
                     self.busy = false;
                     self.cancel = None;
                     self.progress = None;
-                    self.message = Some(result.unwrap_or_else(|e| format!("操作失败：{e}")));
+                    self.message = Some(result.unwrap_or_else(|e| {
+                        if e == "已取消" {
+                            e
+                        } else {
+                            format!("操作失败：{e}")
+                        }
+                    }));
                     refresh = true;
                 }
             }
@@ -245,10 +249,12 @@ impl Manager {
         };
         let directory = plugin.path.clone();
         self.busy = true;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
         self.message = Some("正在安装 Python 依赖…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = install_requirements(&python, &directory, &requirements)
+            let result = install_requirements(&python, &directory, &requirements, &cancel)
                 .map(|summary| format!("Python 依赖安装完成：{summary}"));
             let _ = tx.send(ResultEvent::Operation(result));
         });
@@ -297,12 +303,18 @@ impl Manager {
                 return;
             }
             let result = git_result.and_then(|()| {
-                let _ = tx.send(ResultEvent::GitFinished);
                 if let Some((directory, python)) = auto_dependencies {
                     let requirements = directory.join("requirements.txt");
                     if requirements.is_file() {
-                        let summary = install_requirements(&python, &directory, &requirements)
-                            .map_err(|e| format!("插件已安装，依赖安装失败：{e}"))?;
+                        let summary =
+                            install_requirements(&python, &directory, &requirements, &cancel)
+                                .map_err(|e| {
+                                    if e == "已取消" {
+                                        "插件已安装，依赖安装已取消".into()
+                                    } else {
+                                        format!("插件已安装，依赖安装失败：{e}")
+                                    }
+                                })?;
                         return Ok(format!("插件及 Python 依赖安装完成：{summary}"));
                     }
                 }
@@ -381,7 +393,11 @@ fn install_requirements(
     python: &Path,
     directory: &Path,
     requirements: &Path,
+    cancel: &AtomicBool,
 ) -> Result<String, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
     let requirements = requirements.canonicalize().map_err(|e| e.to_string())?;
     let mut command = std::process::Command::new(python);
     command
@@ -400,10 +416,52 @@ fn install_requirements(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let output = command.output().map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if output.status.success() {
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take().ok_or("无法读取 pip 输出")?;
+    let mut stderr = child.stderr.take().ok_or("无法读取 pip 输出")?;
+    let read_stdout = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let read_stderr = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let mut cancelled = false;
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                    .creation_flags(0x08000000)
+                    .output();
+            }
+            let _ = child.kill();
+            break child.wait().map_err(|e| e.to_string())?;
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let stdout = read_stdout.join().unwrap_or_default();
+    let stderr = read_stderr.join().unwrap_or_default();
+    if cancelled {
+        return Err("已取消".into());
+    }
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
+    if status.success() {
         Ok(pip_summary(&stdout))
     } else {
         Err(pip_failure(&format!("{stdout}\n{stderr}")))
@@ -629,6 +687,21 @@ mod tests {
         let (tx, _) = mpsc::channel();
         let cancel = AtomicBool::new(true);
         assert!(run_git_process(&["--version".into()], &cancel, &tx).is_err());
+    }
+
+    #[test]
+    fn cancelled_pip_does_not_start() {
+        let cancel = AtomicBool::new(true);
+        assert_eq!(
+            install_requirements(
+                Path::new("missing-python"),
+                Path::new("."),
+                Path::new("missing-requirements"),
+                &cancel
+            )
+            .unwrap_err(),
+            "已取消"
+        );
     }
 
     #[test]

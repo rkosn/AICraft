@@ -176,7 +176,7 @@ impl eframe::App for App {
                     if let Some(progress) = &self.plugin_manager.progress {
                         ui.label(progress);
                     }
-                    if self.plugin_manager.can_cancel() && ui.button("取消 Git 操作").clicked()
+                    if self.plugin_manager.can_cancel() && ui.button("取消当前操作").clicked()
                     {
                         self.plugin_manager.cancel_git();
                     }
