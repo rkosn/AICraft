@@ -343,20 +343,32 @@ fn download_url(original: &str) -> String {
         return original.into();
     }
     let segments: Vec<_> = url.path_segments().into_iter().flatten().collect();
-    if segments.len() != 6 || segments[..3] != ["api", "v1", "models"] || segments[5] != "repo" {
+    if segments.len() < 6 || segments[0] != "models" || segments[3] != "resolve" {
         return original.into();
     }
-    let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-    let (Some(revision), Some(path)) = (params.get("Revision"), params.get("FilePath")) else {
+    let decode = |s: &str| {
+        percent_encoding::percent_decode_str(s)
+            .decode_utf8()
+            .map(|v| v.into_owned())
+    };
+    let (Ok(owner), Ok(repo), Ok(revision), Ok(path)) = (
+        decode(segments[1]),
+        decode(segments[2]),
+        decode(segments[4]),
+        decode(&segments[5..].join("/")),
+    ) else {
         return original.into();
     };
-    let mut result = reqwest::Url::parse("https://modelscope.cn/models/").unwrap();
+    let mut result = reqwest::Url::parse("https://modelscope.cn/api/v1/models/").unwrap();
     if let Ok(mut parts) = result.path_segments_mut() {
         parts
             .pop_if_empty()
-            .extend([segments[3], segments[4], "resolve", revision])
-            .extend(path.split('/'));
+            .extend([owner.as_str(), repo.as_str(), "repo"]);
     }
+    result
+        .query_pairs_mut()
+        .append_pair("Revision", &revision)
+        .append_pair("FilePath", &path);
     result.into()
 }
 fn cleanup(target: &Path) {
@@ -503,6 +515,23 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
 
+    #[tokio::test]
+    #[ignore = "requires AICRAFT_TEST_DOWNLOAD_URL and network"]
+    async fn public_download_starts() {
+        let original = std::env::var("AICRAFT_TEST_DOWNLOAD_URL").unwrap();
+        let response = reqwest::Client::new()
+            .get(download_url(&original))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        assert!(status.is_success(), "HTTP {status}");
+        let mut response = response;
+        let chunk = response.chunk().await.unwrap().expect("empty response");
+        assert!(!chunk.is_empty());
+        println!("HTTP {status}, received {} bytes", chunk.len());
+    }
+
     #[test]
     fn filenames_are_normalized() {
         assert_eq!(
@@ -514,11 +543,13 @@ mod tests {
     }
 
     #[test]
-    fn old_modelscope_tasks_use_resolve_links() {
+    fn old_modelscope_tasks_use_sdk_links() {
         assert_eq!(
-            download_url("https://www.modelscope.cn/api/v1/models/owner/model/repo?Revision=master&FilePath=weights%2Fmodel.bin"),
-            "https://modelscope.cn/models/owner/model/resolve/master/weights/model.bin"
+            download_url("https://modelscope.cn/models/owner/model/resolve/master/weights/model%20one.bin"),
+            "https://modelscope.cn/api/v1/models/owner/model/repo?Revision=master&FilePath=weights%2Fmodel+one.bin"
         );
+        let sdk = "https://www.modelscope.cn/api/v1/models/owner/model/repo?Revision=master&FilePath=weights%2Fmodel.bin";
+        assert_eq!(download_url(sdk), sdk);
         assert_eq!(
             download_url("https://civitai.com/api/download/models/123"),
             "https://civitai.com/api/download/models/123"

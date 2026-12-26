@@ -45,6 +45,7 @@ dependencies = [
  "eframe",
  "ico",
  "image",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
