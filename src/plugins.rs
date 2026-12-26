@@ -17,6 +17,7 @@ pub enum ResultEvent {
     Search(Vec<Repository>, Vec<String>),
     Operation(Result<String, String>),
     Progress(String),
+    Output(String),
 }
 
 pub fn progress_percent(message: &str) -> Option<u8> {
@@ -40,6 +41,7 @@ pub struct Manager {
     pub message: Option<String>,
     pub busy: bool,
     pub progress: Option<String>,
+    pub output: std::collections::VecDeque<String>,
     cancel: Option<Arc<AtomicBool>>,
     tx: mpsc::Sender<ResultEvent>,
     rx: mpsc::Receiver<ResultEvent>,
@@ -54,6 +56,7 @@ impl Default for Manager {
             message: None,
             busy: false,
             progress: None,
+            output: std::collections::VecDeque::new(),
             cancel: None,
             tx,
             rx,
@@ -104,6 +107,12 @@ impl Manager {
         for event in self.rx.try_iter() {
             match event {
                 ResultEvent::Progress(message) => self.progress = Some(message),
+                ResultEvent::Output(line) => {
+                    self.output.push_back(line);
+                    while self.output.iter().map(String::len).sum::<usize>() > 16 * 1024 {
+                        self.output.pop_front();
+                    }
+                }
                 ResultEvent::Search(results, errors) => {
                     self.busy = false;
                     self.results = results;
@@ -274,12 +283,13 @@ impl Manager {
         };
         let directory = plugin.path.clone();
         self.busy = true;
+        self.output.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         self.message = Some("正在安装 Python 依赖…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = install_requirements(&python, &directory, &requirements, &cancel)
+            let result = install_requirements(&python, &directory, &requirements, &cancel, &tx)
                 .map(|summary| format!("Python 依赖安装完成：{summary}"));
             let _ = tx.send(ResultEvent::Operation(result));
         });
@@ -298,6 +308,7 @@ impl Manager {
         };
         crate::settings::log(&format!("卸载插件：{}", target.display()));
         self.busy = true;
+        self.output.clear();
         self.message = Some("正在卸载插件…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -333,7 +344,7 @@ impl Manager {
                     let requirements = directory.join("requirements.txt");
                     if requirements.is_file() {
                         let summary =
-                            install_requirements(&python, &directory, &requirements, &cancel)
+                            install_requirements(&python, &directory, &requirements, &cancel, &tx)
                                 .map_err(|e| {
                                     if e == "已取消" {
                                         "插件已安装，依赖安装已取消".into()
@@ -420,6 +431,7 @@ fn install_requirements(
     directory: &Path,
     requirements: &Path,
     cancel: &AtomicBool,
+    tx: &mpsc::Sender<ResultEvent>,
 ) -> Result<String, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("已取消".into());
@@ -446,20 +458,12 @@ fn install_requirements(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let mut stdout = child.stdout.take().ok_or("无法读取 pip 输出")?;
-    let mut stderr = child.stderr.take().ok_or("无法读取 pip 输出")?;
-    let read_stdout = std::thread::spawn(move || {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        bytes
-    });
-    let read_stderr = std::thread::spawn(move || {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        let _ = stderr.read_to_end(&mut bytes);
-        bytes
-    });
+    let stdout = child.stdout.take().ok_or("无法读取 pip 输出")?;
+    let stderr = child.stderr.take().ok_or("无法读取 pip 输出")?;
+    let stdout_tx = tx.clone();
+    let stderr_tx = tx.clone();
+    let read_stdout = std::thread::spawn(move || read_output(stdout, &stdout_tx));
+    let read_stderr = std::thread::spawn(move || read_output(stderr, &stderr_tx));
     let mut cancelled = false;
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
@@ -492,6 +496,36 @@ fn install_requirements(
     } else {
         Err(pip_failure(&format!("{stdout}\n{stderr}")))
     }
+}
+
+fn read_output(reader: impl std::io::Read, tx: &mpsc::Sender<ResultEvent>) -> Vec<u8> {
+    use std::io::Read;
+    let mut reader = std::io::BufReader::new(reader);
+    let mut retained = Vec::new();
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    while reader.read(&mut byte).unwrap_or(0) > 0 {
+        if retained.len() >= 64 * 1024 {
+            retained.drain(..32 * 1024);
+        }
+        retained.push(byte[0]);
+        if byte[0] == b'\n' || byte[0] == b'\r' {
+            if !line.is_empty() {
+                let _ = tx.send(ResultEvent::Output(
+                    String::from_utf8_lossy(&line).into_owned(),
+                ));
+                line.clear();
+            }
+        } else if line.len() < 4096 {
+            line.push(byte[0]);
+        }
+    }
+    if !line.is_empty() {
+        let _ = tx.send(ResultEvent::Output(
+            String::from_utf8_lossy(&line).into_owned(),
+        ));
+    }
+    retained
 }
 
 fn pip_summary(output: &str) -> String {
@@ -709,6 +743,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn process_output_is_streamed_by_line() {
+        let (tx, rx) = mpsc::channel();
+        let bytes = read_output(std::io::Cursor::new(b"first\rsecond\n"), &tx);
+        assert_eq!(bytes, b"first\rsecond\n");
+        assert!(matches!(rx.try_recv(), Ok(ResultEvent::Output(line)) if line == "first"));
+        assert!(matches!(rx.try_recv(), Ok(ResultEvent::Output(line)) if line == "second"));
+    }
+
+    #[test]
     fn extracts_git_progress_percentage() {
         assert_eq!(
             progress_percent("Receiving objects: 42% (42/100)"),
@@ -733,7 +776,8 @@ mod tests {
                 Path::new("missing-python"),
                 Path::new("."),
                 Path::new("missing-requirements"),
-                &cancel
+                &cancel,
+                &mpsc::channel().0
             )
             .unwrap_err(),
             "已取消"

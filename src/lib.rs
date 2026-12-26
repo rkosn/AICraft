@@ -187,6 +187,19 @@ impl eframe::App for App {
                         self.plugin_manager.cancel_git();
                     }
                 }
+                if !self.plugin_manager.output.is_empty() {
+                    ui.collapsing("安装输出", |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("plugin_output")
+                            .max_height(160.0)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for line in &self.plugin_manager.output {
+                                    ui.monospace(line);
+                                }
+                            });
+                    });
+                }
                 let mut install = None;
                 if !self.plugin_manager.results.is_empty() {
                     egui::ScrollArea::vertical()
