@@ -97,7 +97,38 @@ struct TaskView {
     selected: HashSet<usize>,
 }
 
+const TASK_SORT_LABELS: [&str; 6] = ["文件名", "已下载大小", "总大小", "状态", "进度", "速度"];
+
+fn task_fraction(task: &Task) -> f64 {
+    task.total
+        .filter(|n| *n > 0)
+        .map(|n| (task.received as f64 / n as f64).clamp(0.0, 1.0))
+        .unwrap_or(0.0)
+}
+
 impl TaskView {
+    fn sort_by_column(&mut self, column: usize) {
+        if self.sort == column {
+            self.descending = !self.descending;
+        } else {
+            self.sort = column;
+            self.descending = false;
+        }
+    }
+
+    fn sort_header(&mut self, ui: &mut eframe::egui::Ui, column: usize, label: &str) {
+        let suffix = if self.sort != column {
+            ""
+        } else if self.descending {
+            " ↓"
+        } else {
+            " ↑"
+        };
+        if ui.button(format!("{label}{suffix}")).clicked() {
+            self.sort_by_column(column);
+        }
+    }
+
     fn indices(&self, tasks: &[Task]) -> Vec<usize> {
         let mut rows: Vec<_> = (0..tasks.len())
             .filter(|&i| {
@@ -117,6 +148,9 @@ impl TaskView {
             let order = match self.sort {
                 1 => tasks[a].received.cmp(&tasks[b].received),
                 2 => tasks[a].total.cmp(&tasks[b].total),
+                3 => tasks[a].state.label().cmp(tasks[b].state.label()),
+                4 => task_fraction(&tasks[a]).total_cmp(&task_fraction(&tasks[b])),
+                5 => tasks[a].speed.total_cmp(&tasks[b].speed),
                 _ => tasks[a]
                     .name
                     .to_lowercase()
@@ -283,10 +317,9 @@ impl Downloads {
                     }
                 });
             eframe::egui::ComboBox::from_id_salt("task_sort")
-                .selected_text(["文件名", "已下载大小", "总大小"][self.view.sort])
+                .selected_text(TASK_SORT_LABELS[self.view.sort])
                 .show_ui(ui, |ui| {
-                    for (i, label) in ["文件名", "已下载大小", "总大小"].iter().enumerate()
-                    {
+                    for (i, label) in TASK_SORT_LABELS.iter().enumerate() {
                         ui.selectable_value(&mut self.view.sort, i, *label);
                     }
                 });
@@ -361,9 +394,9 @@ impl Downloads {
                         .striped(true)
                         .show(ui, |ui| {
                             ui.label("选择");
-                            ui.label("文件");
-                            ui.label("状态");
-                            ui.label("进度");
+                            self.view.sort_header(ui, 0, "文件");
+                            self.view.sort_header(ui, 3, "状态");
+                            self.view.sort_header(ui, 4, "进度");
                             for column in self.columns.order {
                                 let visible = [
                                     self.columns.location,
@@ -371,6 +404,10 @@ impl Downloads {
                                     self.columns.remaining,
                                 ][column];
                                 if visible {
+                                    if column == 1 {
+                                        self.view.sort_header(ui, 5, "速度");
+                                        continue;
+                                    }
                                     ui.add_sized(
                                         [self.columns.widths[column] as f32, 20.0],
                                         eframe::egui::Label::new(
@@ -1746,6 +1783,39 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn table_sort_headers_toggle_and_order_tasks() {
+        let task = Task {
+            name: "a".into(),
+            url: String::new(),
+            target: PathBuf::new(),
+            state: State::Paused,
+            received: 25,
+            total: Some(100),
+            sha256: None,
+            overwrite: false,
+            chunk_threads: 1,
+            error: None,
+            speed: 10.0,
+        };
+        let mut second = task.clone();
+        second.name = "b".into();
+        second.state = State::Complete;
+        second.received = 100;
+        second.speed = 2.0;
+        let tasks = vec![task, second];
+        let mut view = TaskView::default();
+        view.sort_by_column(4);
+        assert_eq!(view.indices(&tasks), vec![0, 1]);
+        view.sort_by_column(4);
+        assert_eq!(view.indices(&tasks), vec![1, 0]);
+        view.sort_by_column(5);
+        assert!(!view.descending);
+        assert_eq!(view.indices(&tasks), vec![1, 0]);
+        view.sort_by_column(3);
+        assert_eq!(view.indices(&tasks), vec![1, 0]);
+    }
 
     #[test]
     fn detects_web_responses_before_placement() {
