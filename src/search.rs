@@ -51,6 +51,19 @@ pub struct SearchHandle {
     cancel: Option<oneshot::Sender<()>>,
 }
 
+pub fn bare_repository(input: &str) -> bool {
+    let parts: Vec<_> = input.split('/').collect();
+    parts.len() == 2
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && *part != "."
+                && *part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        })
+}
+
 fn model_link(input: &str) -> Result<(Source, Repository, Option<String>), String> {
     let url = Url::parse(input).map_err(|_| "链接格式无效")?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -122,6 +135,40 @@ pub fn start_link(input: String) -> SearchHandle {
     let (tx, results) = mpsc::channel();
     let (cancel, cancelled) = oneshot::channel();
     std::thread::spawn(move || {
+        if bare_repository(&input) {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|e| e.to_string()).and_then(|rt| rt.block_on(async {
+                    let client = Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+                    let mut repo = Repository {
+                        name: input.split('/').last().unwrap_or(&input).into(),
+                        id: input.clone(),
+                        revision: "master".into(),
+                        downloads: 0,
+                    };
+                    tokio::select! {
+                        result = async {
+                            match list_files(&client, Source::ModelScope, &repo).await {
+                                Err(error) if error.contains("404 Not Found") => {
+                                    repo.revision = "main".into();
+                                    list_files(&client, Source::HuggingFace, &repo).await.map(|files| (Source::HuggingFace, files))
+                                }
+                                result => result.map(|files| (Source::ModelScope, files)),
+                            }
+                        } => result,
+                        _ = cancelled => Err("已取消".into()),
+                    }
+                }));
+            let (source, files, warning) = match result {
+                Ok((source, files)) => (source, files, None),
+                Err(error) => (Source::ModelScope, vec![], Some(error)),
+            };
+            let _ = tx.send(SearchResult {
+                source,
+                files,
+                warning,
+            });
+            return;
+        }
         if let Some((endpoint, version)) = civitai_link(&input) {
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
                 .map_err(|e| e.to_string()).and_then(|rt| rt.block_on(async {
@@ -724,6 +771,9 @@ mod tests {
 
     #[test]
     fn parses_model_links() {
+        assert!(bare_repository("org/repo-name"));
+        assert!(!bare_repository("two words"));
+        assert!(!bare_repository("org/repo/file"));
         let (source, repo, file) =
             model_link("https://huggingface.co/org/repo/blob/main/a%20b.gguf").unwrap();
         assert_eq!(source, Source::HuggingFace);

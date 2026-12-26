@@ -21,7 +21,9 @@ impl SearchUi {
         if query.is_empty() {
             return;
         }
-        let is_link = query.starts_with("https://") || query.starts_with("http://");
+        let is_link = query.starts_with("https://")
+            || query.starts_with("http://")
+            || crate::search::bare_repository(&query);
         self.expected = if is_link { 1 } else { Source::ALL.len() };
         self.handle = Some(if is_link {
             start_link(query.clone())
