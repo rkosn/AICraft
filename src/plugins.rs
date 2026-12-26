@@ -99,6 +99,13 @@ impl Manager {
                     });
                 }
                 ResultEvent::Operation(result) => {
+                    crate::settings::log(if result.is_ok() {
+                        "插件操作完成"
+                    } else if result.as_ref().err().is_some_and(|e| e == "已取消") {
+                        "插件操作已取消"
+                    } else {
+                        "插件操作失败"
+                    });
                     self.busy = false;
                     self.cancel = None;
                     self.progress = None;

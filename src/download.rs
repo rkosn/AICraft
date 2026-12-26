@@ -714,6 +714,11 @@ impl Downloads {
                 }
                 Event::Started(i) => self.tasks[i].state = State::Downloading,
                 Event::Finished(i, state, error) => {
+                    crate::settings::log(&format!(
+                        "下载任务 {}：{}",
+                        self.tasks[i].name,
+                        state.label()
+                    ));
                     self.controls.remove(&i);
                     self.tasks[i].state = state;
                     self.tasks[i].error = error;
