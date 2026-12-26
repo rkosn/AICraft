@@ -530,6 +530,9 @@ async fn list_files_pages(
     repo: &Repository,
     max_pages: usize,
 ) -> Result<Vec<ModelFile>, String> {
+    if source == Source::ModelScope && max_pages > 5 {
+        return list_modelscope_tree(client, repo).await;
+    }
     let mut url = match source {
         Source::HuggingFace => Url::parse("https://huggingface.co/api/models/"),
         Source::ModelScope => Url::parse("https://www.modelscope.cn/api/v1/models/"),
@@ -603,6 +606,79 @@ async fn list_files_pages(
         }
     }
     Ok(files)
+}
+
+async fn list_modelscope_tree(
+    client: &Client,
+    repo: &Repository,
+) -> Result<Vec<ModelFile>, String> {
+    use std::collections::{HashSet, VecDeque};
+    let mut base =
+        Url::parse("https://www.modelscope.cn/api/v1/models/").map_err(|e| e.to_string())?;
+    base.path_segments_mut()
+        .map_err(|_| "无法构建仓库地址")?
+        .pop_if_empty()
+        .extend(repo.id.split('/'))
+        .extend(["repo", "files"]);
+    let mut directories = VecDeque::from([String::new()]);
+    let mut visited = HashSet::new();
+    let mut paths = HashSet::new();
+    let mut files = Vec::new();
+    let mut requests = 0usize;
+    while let Some(directory) = directories.pop_front() {
+        if !visited.insert(directory.clone()) {
+            continue;
+        }
+        let mut recursive = true;
+        loop {
+            requests += 1;
+            if requests > 5000 {
+                return Err("魔塔仓库目录请求超过上限".into());
+            }
+            let mut url = base.clone();
+            url.query_pairs_mut()
+                .append_pair("Revision", &repo.revision)
+                .append_pair("Recursive", if recursive { "true" } else { "false" });
+            if !directory.is_empty() {
+                url.query_pairs_mut().append_pair("Root", &directory);
+            }
+            let response = client.get(url).send().await.map_err(|e| e.to_string())?;
+            let body = json(response).await?;
+            let entries = array_at(&body, &["/Data/Files", "/Data/FileList", "/data/files", ""]);
+            if recursive && entries.len() >= 3000 {
+                recursive = false;
+                continue;
+            }
+            if !recursive && entries.len() >= 3000 {
+                return Err("魔塔单层目录超过接口上限，清单不完整".into());
+            }
+            for entry in entries {
+                if !recursive && is_directory_entry(entry) {
+                    if let Some(path) = string(entry, &["Path", "path"]) {
+                        if path != directory && !path.split('/').any(|p| p == "..") {
+                            directories.push_back(path);
+                        }
+                    }
+                } else if let Some(file) = repository_file(Source::ModelScope, repo, entry) {
+                    if paths.insert(file.path.clone()) {
+                        files.push(file);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    Ok(files)
+}
+
+fn is_directory_entry(entry: &Value) -> bool {
+    string(entry, &["type", "Type"]).is_some_and(|kind| {
+        matches!(
+            kind.to_ascii_lowercase().as_str(),
+            "tree" | "directory" | "folder"
+        )
+    })
 }
 
 fn next_link(header: &str) -> Option<String> {
@@ -791,6 +867,12 @@ mod tests {
 
     #[test]
     fn parses_model_links() {
+        assert!(is_directory_entry(
+            &serde_json::json!({"Type": "tree", "Path": "weights"})
+        ));
+        assert!(!is_directory_entry(
+            &serde_json::json!({"Type": "blob", "Path": "model.bin"})
+        ));
         assert!(bare_repository("org/repo-name"));
         assert!(!bare_repository("two words"));
         assert!(!bare_repository("org/repo/file"));
