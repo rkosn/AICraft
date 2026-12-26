@@ -372,12 +372,11 @@ impl eframe::App for App {
                     self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
                 }
                 if ui.button("应用并保存").clicked() {
-                    if !std::path::Path::new(self.settings.directory.trim()).is_absolute() {
-                        self.settings_message = Some("请输入绝对路径".into());
-                    } else {
-                        self.settings.directory = self.settings.directory.trim().to_owned();
-                        match self.settings.save() {
+                    match self.settings.validated() {
+                        Err(error) => self.settings_message = Some(error),
+                        Ok(settings) => match settings.save() {
                             Ok(()) => {
+                                self.settings = settings;
                                 self.plugin_list = None;
                                 self.downloads.directory = self.settings.directory.trim().into();
                                 self.downloads.set_concurrency(self.settings.concurrency);
@@ -389,7 +388,7 @@ impl eframe::App for App {
                             Err(error) => {
                                 self.settings_message = Some(format!("保存失败：{error}"))
                             }
-                        }
+                        },
                     }
                 }
                 if let Some(message) = &self.settings_message {

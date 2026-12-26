@@ -77,6 +77,32 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn validated(&self) -> Result<Self, String> {
+        let mut settings = self.clone();
+        settings.directory = settings.directory.trim().into();
+        settings.comfy_root = settings.comfy_root.trim().into();
+        settings.comfy_python = settings.comfy_python.trim().into();
+        if !std::path::Path::new(&settings.directory).is_absolute() {
+            return Err("请输入绝对下载目录路径".into());
+        }
+        if !settings.comfy_root.is_empty()
+            && crate::plugins::comfy_directory(std::path::Path::new(&settings.comfy_root)).is_none()
+        {
+            return Err("ComfyUI 目录中未找到 main.py 或 ComfyUI/main.py".into());
+        }
+        if !settings.comfy_python.is_empty()
+            && !std::path::Path::new(&settings.comfy_python).is_file()
+        {
+            return Err("ComfyUI Python 路径必须指向存在的文件".into());
+        }
+        if settings.auto_install_comfy_dependencies && settings.comfy_python.is_empty() {
+            return Err("自动安装依赖需要配置 ComfyUI Python 路径".into());
+        }
+        settings.concurrency = settings.concurrency.clamp(1, 8);
+        settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
+        Ok(settings)
+    }
+
     fn path() -> PathBuf {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -113,6 +139,30 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_optional_environment_and_trims_paths() {
+        let root =
+            std::env::temp_dir().join(format!("aicraft-settings-test-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("ComfyUI")).unwrap();
+        std::fs::write(root.join("ComfyUI/main.py"), "").unwrap();
+        let mut settings = Settings::default();
+        settings.directory = format!(" {} ", root.display());
+        settings.comfy_root = format!(" {} ", root.display());
+        assert!(settings.validated().is_ok());
+        settings.auto_install_comfy_dependencies = true;
+        assert!(settings.validated().is_err());
+        let python = root.join("python.exe");
+        std::fs::write(&python, "").unwrap();
+        settings.comfy_python = python.display().to_string();
+        assert_eq!(
+            settings.validated().unwrap().directory,
+            root.display().to_string()
+        );
+        settings.comfy_root = root.join("missing").display().to_string();
+        assert!(settings.validated().is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn missing_fields_use_defaults() {
