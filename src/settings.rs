@@ -50,6 +50,8 @@ pub fn choose_path(field: PathField) -> std::sync::mpsc::Receiver<Result<Option<
 pub struct Settings {
     pub directory: String,
     pub concurrency: usize,
+    pub chunk_threads: usize,
+    pub hf_mirror: bool,
     pub dark: bool,
     pub comfy_root: String,
     pub comfy_python: String,
@@ -64,6 +66,8 @@ impl Default for Settings {
         Self {
             directory: home.join("Downloads").display().to_string(),
             concurrency: 3,
+            chunk_threads: 4,
+            hf_mirror: false,
             dark: false,
             comfy_root: String::new(),
             comfy_python: String::new(),
@@ -87,6 +91,7 @@ impl Settings {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         settings.concurrency = settings.concurrency.clamp(1, 8);
+        settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
         if !PathBuf::from(&settings.directory).is_absolute() {
             settings.directory = Self::default().directory;
         }
@@ -113,6 +118,7 @@ mod tests {
     fn missing_fields_use_defaults() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.concurrency, 3);
+        assert_eq!(settings.chunk_threads, 4);
         assert!(!settings.dark);
         assert!(!settings.auto_install_comfy_dependencies);
     }
@@ -122,6 +128,8 @@ mod tests {
         let settings = Settings {
             directory: "D:/Models".into(),
             concurrency: 6,
+            chunk_threads: 2,
+            hf_mirror: true,
             dark: true,
             comfy_root: "D:/ComfyUI".into(),
             comfy_python: "D:/Python/python.exe".into(),

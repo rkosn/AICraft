@@ -47,9 +47,15 @@ pub struct Task {
     pub sha256: Option<String>,
     #[serde(default)]
     pub overwrite: bool,
+    #[serde(default = "default_chunk_threads")]
+    pub chunk_threads: usize,
     pub error: Option<String>,
     #[serde(skip)]
     pub speed: f64,
+}
+
+fn default_chunk_threads() -> usize {
+    4
 }
 
 enum Event {
@@ -64,6 +70,8 @@ pub struct Downloads {
     pub tasks: Vec<Task>,
     pub directory: String,
     pub concurrency: usize,
+    pub chunk_threads: usize,
+    pub hf_mirror: bool,
     history: PathBuf,
     controls: HashMap<usize, Arc<AtomicU8>>,
     tx: mpsc::Sender<Event>,
@@ -149,6 +157,8 @@ impl Default for Downloads {
             tasks,
             directory: home.join("Downloads").display().to_string(),
             concurrency: 3,
+            chunk_threads: 4,
+            hf_mirror: false,
             history,
             controls: HashMap::new(),
             tx,
@@ -502,15 +512,21 @@ impl Downloads {
                 self.message = Some(format!("文件已存在或已加入队列：{name}"));
                 continue;
             }
+            let url = if file.source == crate::search::Source::HuggingFace && self.hf_mirror {
+                hf_mirror_url(&file.url)
+            } else {
+                file.url
+            };
             let task = Task {
                 name,
-                url: file.url,
+                url,
                 target,
                 state: State::Queued,
                 received: 0,
                 total: file.size,
                 sha256: file.sha256,
                 overwrite: false,
+                chunk_threads: self.chunk_threads.clamp(1, 8),
                 error: None,
                 speed: 0.0,
             };
@@ -760,6 +776,16 @@ impl Downloads {
             let _ = tx.send(Event::Deleted(index, result));
         });
     }
+}
+
+fn hf_mirror_url(original: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(original) else {
+        return original.into();
+    };
+    if url.scheme() == "https" && url.host_str() == Some("huggingface.co") {
+        let _ = url.set_host(Some("hf-mirror.com"));
+    }
+    url.into()
 }
 
 fn safe_name(path: &str) -> Option<String> {
@@ -1146,10 +1172,12 @@ struct SegmentManifest {
     url: String,
     total: u64,
     etag: String,
+    #[serde(default = "default_chunk_threads")]
+    threads: usize,
 }
 
 fn cleanup_segments(target: &Path) {
-    for i in 0..4 {
+    for i in 0..8 {
         let _ = fs::remove_file(segment_path(target, i));
     }
     let _ = fs::remove_file(segment_manifest(target));
@@ -1165,6 +1193,10 @@ async fn segmented(
 ) -> SegmentResult {
     use std::sync::atomic::AtomicU64;
     use std::time::Duration;
+    let threads = task.chunk_threads.clamp(1, 8);
+    if threads == 1 {
+        return SegmentResult::Fallback;
+    }
     let Some(total) = task.total.filter(|n| *n >= 16 * 1024 * 1024) else {
         return SegmentResult::Fallback;
     };
@@ -1200,6 +1232,7 @@ async fn segmented(
         url: url.into(),
         total,
         etag: tag.clone(),
+        threads,
     };
     let previous = fs::read(segment_manifest(&task.target))
         .ok()
@@ -1208,9 +1241,10 @@ async fn segmented(
         cleanup_segments(&task.target);
     }
     // Segment files coexist with the assembled .part file during the merge.
-    let reusable: u64 = (0..4)
+    let reusable: u64 = (0..threads)
         .map(|i| {
-            let length = total * (i as u64 + 1) / 4 - total * i as u64 / 4;
+            let length =
+                total * (i as u64 + 1) / threads as u64 - total * i as u64 / threads as u64;
             fs::metadata(segment_path(&task.target, i))
                 .map(|m| m.len().min(length))
                 .unwrap_or(0)
@@ -1234,9 +1268,9 @@ async fn segmented(
     }
     let received = Arc::new(AtomicU64::new(0));
     let mut workers = tokio::task::JoinSet::new();
-    for segment in 0..4 {
-        let start = total * segment as u64 / 4;
-        let end = total * (segment as u64 + 1) / 4 - 1;
+    for segment in 0..threads {
+        let start = total * segment as u64 / threads as u64;
+        let end = total * (segment as u64 + 1) / threads as u64 - 1;
         let path = segment_path(&task.target, segment);
         let length = end - start + 1;
         let mut existing = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -1321,7 +1355,7 @@ async fn segmented(
     if matches!(result, SegmentResult::Complete) {
         let merge = (|| -> std::io::Result<()> {
             let mut output = fs::File::create(partial(&task.target))?;
-            for i in 0..4 {
+            for i in 0..threads {
                 std::io::copy(
                     &mut fs::File::open(segment_path(&task.target, i))?,
                     &mut output,
@@ -1423,6 +1457,18 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn mirror_changes_only_hugging_face_host() {
+        assert_eq!(
+            hf_mirror_url("https://huggingface.co/org/repo/resolve/main/a%20b.bin"),
+            "https://hf-mirror.com/org/repo/resolve/main/a%20b.bin"
+        );
+        assert_eq!(
+            hf_mirror_url("https://example.com/a"),
+            "https://example.com/a"
+        );
+    }
+
+    #[test]
     fn overwrite_restores_original_when_placement_fails() {
         let root =
             std::env::temp_dir().join(format!("aicraft-placement-test-{}", std::process::id()));
@@ -1472,6 +1518,7 @@ mod tests {
             total: Some(6),
             sha256: None,
             overwrite: false,
+            chunk_threads: 4,
             error: None,
             speed: 0.0,
         };
@@ -1511,6 +1558,7 @@ mod tests {
             total: None,
             sha256: None,
             overwrite: false,
+            chunk_threads: 4,
             error: None,
             speed: 0.0,
         };
@@ -1547,6 +1595,7 @@ mod tests {
             total: Some(5),
             sha256: None,
             overwrite: false,
+            chunk_threads: 4,
             error: None,
             speed: 0.0,
         };
@@ -1555,6 +1604,8 @@ mod tests {
             tasks: vec![task.clone(), task],
             directory: root.display().to_string(),
             concurrency: 1,
+            chunk_threads: 4,
+            hf_mirror: false,
             history: root.join("tasks.json"),
             controls: HashMap::new(),
             tx,
@@ -1605,6 +1656,7 @@ mod tests {
             total: None,
             sha256: None,
             overwrite: false,
+            chunk_threads: 4,
             error: None,
             speed: 0.0,
         })
@@ -1614,6 +1666,8 @@ mod tests {
             tasks,
             directory: root.display().to_string(),
             concurrency: 1,
+            chunk_threads: 4,
+            hf_mirror: false,
             history: root.join("tasks.json"),
             controls: HashMap::from([(1, control.clone())]),
             tx,
@@ -1735,6 +1789,7 @@ mod tests {
             total: Some(total),
             sha256: None,
             overwrite: false,
+            chunk_threads: 4,
             error: None,
             speed: 0.0,
         };
@@ -1743,6 +1798,7 @@ mod tests {
             serde_json::to_vec(&SegmentManifest {
                 url: task.url.clone(),
                 total,
+                threads: 4,
                 etag: "\"v1\"".into(),
             })
             .unwrap(),
@@ -1815,6 +1871,7 @@ mod tests {
             total: Some(6),
             sha256: None,
             overwrite: false,
+            chunk_threads: 4,
             error: None,
             speed: 0.0,
         };

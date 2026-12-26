@@ -71,6 +71,8 @@ impl Default for App {
         let mut downloads = download::Downloads::default();
         downloads.directory = settings.directory.clone();
         downloads.concurrency = settings.concurrency;
+        downloads.chunk_threads = settings.chunk_threads;
+        downloads.hf_mirror = settings.hf_mirror;
         Self {
             page: Page::default(),
             search: search_ui::SearchUi::default(),
@@ -309,6 +311,11 @@ impl eframe::App for App {
                         ui.group(|ui| {
                             ui.set_width(ui.available_width());
                             ui.strong("文件保存");
+                            ui.horizontal(|ui| {
+                                ui.label("Hugging Face 下载源");
+                                ui.radio_value(&mut self.settings.hf_mirror, false, "官网");
+                                ui.radio_value(&mut self.settings.hf_mirror, true, "hf-mirror.com");
+                            });
                             ui.label("默认保存目录");
                             ui.text_edit_singleline(&mut self.settings.directory);
                             if self.path_picker.is_none() && ui.button("选择保存目录").clicked()
@@ -348,6 +355,10 @@ impl eframe::App for App {
                                 egui::Slider::new(&mut self.settings.concurrency, 1..=8)
                                     .text("同时下载文件数"),
                             );
+                            ui.add(
+                                egui::Slider::new(&mut self.settings.chunk_threads, 1..=8)
+                                    .text("单文件分块线程数"),
+                            );
                         });
                         ui.add_space(8.0);
                         ui.group(|ui| {
@@ -356,6 +367,10 @@ impl eframe::App for App {
                             ui.checkbox(&mut self.settings.dark, "深色主题");
                         });
                     });
+                if ui.button("恢复默认设置").clicked() {
+                    self.settings = settings::Settings::default();
+                    self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
+                }
                 if ui.button("应用并保存").clicked() {
                     if !std::path::Path::new(self.settings.directory.trim()).is_absolute() {
                         self.settings_message = Some("请输入绝对路径".into());
@@ -366,6 +381,8 @@ impl eframe::App for App {
                                 self.plugin_list = None;
                                 self.downloads.directory = self.settings.directory.trim().into();
                                 self.downloads.set_concurrency(self.settings.concurrency);
+                                self.downloads.chunk_threads = self.settings.chunk_threads;
+                                self.downloads.hf_mirror = self.settings.hf_mirror;
                                 self.initialized = false;
                                 self.settings_message = Some("设置已保存".into());
                             }
