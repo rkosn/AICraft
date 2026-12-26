@@ -222,7 +222,7 @@ impl Manager {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = install_requirements(&python, &directory, &requirements)
-                .map(|()| "Python 依赖安装完成".into());
+                .map(|summary| format!("Python 依赖安装完成：{summary}"));
             let _ = tx.send(ResultEvent::Operation(result));
         });
     }
@@ -269,9 +269,10 @@ impl Manager {
                         if let Some((directory, python)) = auto_dependencies {
                             let requirements = directory.join("requirements.txt");
                             if requirements.is_file() {
-                                install_requirements(&python, &directory, &requirements)
-                                    .map_err(|e| format!("插件已安装，依赖安装失败：{e}"))?;
-                                return Ok("插件及 Python 依赖安装完成".into());
+                                let summary =
+                                    install_requirements(&python, &directory, &requirements)
+                                        .map_err(|e| format!("插件已安装，依赖安装失败：{e}"))?;
+                                return Ok(format!("插件及 Python 依赖安装完成：{summary}"));
                             }
                         }
                         Ok("Git 操作完成".into())
@@ -288,7 +289,7 @@ fn install_requirements(
     python: &Path,
     directory: &Path,
     requirements: &Path,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let requirements = requirements.canonicalize().map_err(|e| e.to_string())?;
     let mut command = std::process::Command::new(python);
     command
@@ -308,10 +309,82 @@ fn install_requirements(
         command.creation_flags(0x08000000);
     }
     let output = command.output().map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     if output.status.success() {
-        Ok(())
+        Ok(pip_summary(&stdout))
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        Err(pip_failure(&format!("{stdout}\n{stderr}")))
+    }
+}
+
+fn pip_summary(output: &str) -> String {
+    let mut packages = Vec::new();
+    for line in output.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("Requirement already satisfied: ") {
+            if let Some(name) = rest.split_whitespace().next() {
+                packages.push(name.to_owned());
+            }
+        } else if let Some(rest) = line.strip_prefix("Successfully installed ") {
+            packages.extend(rest.split_whitespace().map(str::to_owned));
+        }
+    }
+    packages.sort();
+    packages.dedup();
+    if packages.is_empty() {
+        return "所需依赖已满足".into();
+    }
+    let extra = packages.len().saturating_sub(14);
+    packages.truncate(14);
+    let mut summary = packages.join("、");
+    if extra > 0 {
+        summary.push_str(&format!("，另有 {extra} 项"));
+    }
+    summary
+}
+
+fn pip_failure(output: &str) -> String {
+    let lower = output.to_ascii_lowercase();
+    let reason = if lower.contains("no module named pip") {
+        "当前 Python 环境缺少 pip"
+    } else if lower.contains("no matching distribution")
+        || lower.contains("requires-python")
+        || lower.contains("could not find a version")
+    {
+        "依赖版本与 Python 或包源不匹配"
+    } else if lower.contains("permissionerror")
+        || lower.contains("access is denied")
+        || lower.contains("winerror 5")
+    {
+        "依赖安装权限不足"
+    } else if lower.contains("connectionerror")
+        || lower.contains("timed out")
+        || lower.contains("proxyerror")
+        || lower.contains("sslerror")
+    {
+        "依赖下载连接失败"
+    } else if lower.contains("failed building wheel")
+        || lower.contains("subprocess-exited-with-error")
+    {
+        "依赖本地构建失败"
+    } else {
+        "请检查 Python 环境和 pip 输出"
+    };
+    let mut lines: Vec<_> = output
+        .lines()
+        .filter(|line| {
+            let line = line.to_ascii_lowercase();
+            line.contains("error") || line.contains("failed")
+        })
+        .rev()
+        .take(5)
+        .map(|line| line.trim().chars().take(180).collect::<String>())
+        .collect();
+    lines.reverse();
+    if lines.is_empty() {
+        reason.into()
+    } else {
+        format!("{reason}：{}", lines.join("；"))
     }
 }
 
@@ -458,6 +531,17 @@ pub fn installed(root: &Path) -> Result<Vec<Plugin>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summarizes_pip_output() {
+        assert_eq!(
+            pip_summary("Successfully installed numpy-2.0 torch-2.1"),
+            "numpy-2.0、torch-2.1"
+        );
+        assert_eq!(pip_summary(""), "所需依赖已满足");
+        assert!(pip_failure("ERROR: No module named pip").contains("缺少 pip"));
+        assert!(pip_failure("ERROR: No matching distribution found").contains("不匹配"));
+    }
 
     #[test]
     fn automatic_dependencies_require_python_before_install() {
