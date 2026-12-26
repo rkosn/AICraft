@@ -298,13 +298,23 @@ fn disposition_filename(header: &str) -> Option<String> {
 }
 
 async fn direct_file(client: &Client, url: Url) -> Result<ModelFile, String> {
-    let response = client
+    let head = client
         .head(url.clone())
         .send()
         .await
-        .map_err(|e| e.without_url().to_string())?
-        .error_for_status()
         .map_err(|e| e.without_url().to_string())?;
+    let response = if matches!(head.status().as_u16(), 405 | 501) {
+        client
+            .get(url.clone())
+            .header("Range", "bytes=0-0")
+            .send()
+            .await
+            .map_err(|e| e.without_url().to_string())?
+    } else {
+        head
+    }
+    .error_for_status()
+    .map_err(|e| e.without_url().to_string())?;
     if response
         .headers()
         .get("content-type")
@@ -338,7 +348,15 @@ async fn direct_file(client: &Client, url: Url) -> Result<ModelFile, String> {
         model: name.clone(),
         repository: String::new(),
         path: name,
-        size: response.content_length(),
+        size: if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            response
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.rsplit('/').next()?.parse().ok())
+        } else {
+            response.content_length()
+        },
         sha256: None,
         downloads: 0,
         url: url.into(),
@@ -983,6 +1001,36 @@ pub fn rank_files(files: &mut Vec<ModelFile>, query: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn direct_link_falls_back_to_range_when_head_is_unsupported() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for method in ["HEAD", "GET"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let count = stream.read(&mut buffer).unwrap();
+                let request = String::from_utf8_lossy(&buffer[..count]);
+                assert!(request.starts_with(method));
+                if method == "HEAD" {
+                    stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                } else {
+                    assert!(request.to_ascii_lowercase().contains("range: bytes=0-0"));
+                    stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/12345\r\nConnection: close\r\n\r\nx").unwrap();
+                }
+            }
+        });
+        let file = direct_file(
+            &Client::new(),
+            Url::parse(&format!("http://{address}/model.gguf")).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(file.size, Some(12345));
+        server.join().unwrap();
+    }
 
     #[test]
     fn parses_model_links() {
