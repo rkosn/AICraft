@@ -245,37 +245,13 @@ fn task_fraction(task: &Task) -> f64 {
 }
 
 impl TaskView {
+    #[cfg(test)]
     fn sort_by_column(&mut self, column: usize) {
         if self.sort == column {
             self.descending = !self.descending;
         } else {
             self.sort = column;
             self.descending = false;
-        }
-    }
-
-    fn sort_header(&mut self, ui: &mut eframe::egui::Ui, column: usize, label: &str) {
-        let suffix = if self.sort != column {
-            ""
-        } else if self.descending {
-            " ↓"
-        } else {
-            " ↑"
-        };
-        if ui
-            .add(
-                eframe::egui::Button::new(
-                    eframe::egui::RichText::new(format!("{label}{suffix}"))
-                        .strong()
-                        .color(eframe::egui::Color32::WHITE),
-                )
-                .frame(false)
-                .fill(crate::theme::table_header(ui.visuals().dark_mode))
-                .min_size(eframe::egui::vec2(72.0, 32.0)),
-            )
-            .clicked()
-        {
-            self.sort_by_column(column);
         }
     }
 
@@ -458,9 +434,12 @@ impl Downloads {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label("查找文件");
-            ui.text_edit_singleline(&mut self.view.query)
-                .on_hover_text("按文件名搜索，忽略大小写");
+            ui.label(eframe::egui::RichText::new("查找文件").weak());
+            ui.add_sized(
+                [280.0, 30.0],
+                eframe::egui::TextEdit::singleline(&mut self.view.query).hint_text("按文件名筛选"),
+            )
+            .on_hover_text("按文件名搜索，忽略大小写");
             if ui.button("清空").clicked() {
                 self.view.query.clear();
             }
@@ -494,14 +473,6 @@ impl Downloads {
                         ui.selectable_value(&mut self.view.filter, i, *label);
                     }
                 });
-            eframe::egui::ComboBox::from_id_salt("task_sort")
-                .selected_text(TASK_SORT_LABELS[self.view.sort])
-                .show_ui(ui, |ui| {
-                    for (i, label) in TASK_SORT_LABELS.iter().enumerate() {
-                        ui.selectable_value(&mut self.view.sort, i, *label);
-                    }
-                });
-            ui.checkbox(&mut self.view.descending, "降序");
             if ui.button("全选可见").clicked() {
                 self.view.selected.extend(self.view.indices(&self.tasks));
             }
@@ -566,22 +537,19 @@ impl Downloads {
                 .id_salt("download_table")
                 .show(ui, |ui| {
                     eframe::egui::Grid::new("download_rows")
-                        .striped(true)
+                        .spacing(eframe::egui::vec2(12.0, 12.0))
                         .show(ui, |ui| {
-                            let header_fill = crate::theme::table_header(ui.visuals().dark_mode);
-                            ui.add_sized(
-                                [48.0, 32.0],
-                                eframe::egui::Button::new(
-                                    eframe::egui::RichText::new("选择")
-                                        .strong()
-                                        .color(eframe::egui::Color32::WHITE),
-                                )
-                                .fill(header_fill)
-                                .frame(false),
-                            );
-                            self.view.sort_header(ui, 0, "文件名");
-                            self.view.sort_header(ui, 3, "状态");
-                            self.view.sort_header(ui, 4, "进度");
+                            ui.add_sized([48.0, 36.0], eframe::egui::Label::new("选择"));
+                            for (title, width) in
+                                [("文件名", 280.0), ("状态", 110.0), ("进度", 260.0)]
+                            {
+                                ui.add_sized(
+                                    [width, 36.0],
+                                    eframe::egui::Label::new(
+                                        eframe::egui::RichText::new(title).strong(),
+                                    ),
+                                );
+                            }
                             for column in self.columns.order {
                                 let visible = [
                                     self.columns.location,
@@ -590,20 +558,22 @@ impl Downloads {
                                 ][column];
                                 if visible {
                                     if column == 1 {
-                                        self.view.sort_header(ui, 5, "下载速度");
+                                        ui.add_sized(
+                                            [self.columns.widths[column] as f32, 36.0],
+                                            eframe::egui::Label::new(
+                                                eframe::egui::RichText::new("下载速度").strong(),
+                                            ),
+                                        );
                                         continue;
                                     }
                                     ui.add_sized(
                                         [self.columns.widths[column] as f32, 32.0],
-                                        eframe::egui::Button::new(
+                                        eframe::egui::Label::new(
                                             eframe::egui::RichText::new(
                                                 ["保存位置", "速度", "剩余时间"][column],
                                             )
-                                            .strong()
-                                            .color(eframe::egui::Color32::WHITE),
-                                        )
-                                        .fill(header_fill)
-                                        .frame(false),
+                                            .strong(),
+                                        ),
                                     );
                                 }
                             }
