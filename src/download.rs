@@ -166,6 +166,17 @@ impl TaskView {
     }
 }
 
+impl Downloads {
+    pub fn restore_sort(&mut self) {
+        self.view.sort = self.columns.sort.min(TASK_SORT_LABELS.len() - 1);
+        self.view.descending = self.columns.descending;
+    }
+
+    pub fn sort_preferences(&self) -> (usize, bool) {
+        (self.view.sort, self.view.descending)
+    }
+}
+
 impl Default for Downloads {
     fn default() -> Self {
         let home = std::env::var_os("USERPROFILE")
@@ -1815,6 +1826,18 @@ mod tests {
         assert_eq!(view.indices(&tasks), vec![1, 0]);
         view.sort_by_column(3);
         assert_eq!(view.indices(&tasks), vec![1, 0]);
+    }
+
+    #[test]
+    fn restores_saved_sort_preferences() {
+        let mut downloads = Downloads::default();
+        downloads.columns.sort = 5;
+        downloads.columns.descending = true;
+        downloads.restore_sort();
+        assert_eq!(downloads.sort_preferences(), (5, true));
+        downloads.columns.sort = usize::MAX;
+        downloads.restore_sort();
+        assert_eq!(downloads.sort_preferences(), (5, true));
     }
 
     #[test]

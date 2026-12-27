@@ -75,6 +75,7 @@ impl Default for App {
         downloads.chunk_threads = settings.chunk_threads;
         downloads.hf_mirror = settings.hf_mirror;
         downloads.columns = settings.task_columns.clone();
+        downloads.restore_sort();
         Self {
             page: Page::default(),
             search: search_ui::SearchUi::default(),
@@ -160,6 +161,19 @@ impl eframe::App for App {
                 }
             } else if self.page == Page::Downloads {
                 self.downloads.show(ui);
+                let (sort, descending) = self.downloads.sort_preferences();
+                if (sort, descending)
+                    != (
+                        self.settings.task_columns.sort,
+                        self.settings.task_columns.descending,
+                    )
+                {
+                    self.settings.task_columns.sort = sort;
+                    self.settings.task_columns.descending = descending;
+                    if let Err(error) = self.settings.save() {
+                        self.downloads.message = Some(format!("保存排序设置失败：{error}"));
+                    }
+                }
             } else if self.page == Page::Plugins {
                 ui.heading("ComfyUI 插件");
                 ui.horizontal(|ui| {

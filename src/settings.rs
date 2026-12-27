@@ -125,6 +125,8 @@ pub struct Settings {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaskColumns {
+    pub sort: usize,
+    pub descending: bool,
     pub table_view: bool,
     pub location: bool,
     pub speed: bool,
@@ -136,6 +138,8 @@ pub struct TaskColumns {
 impl Default for TaskColumns {
     fn default() -> Self {
         Self {
+            sort: 0,
+            descending: false,
             table_view: false,
             location: true,
             speed: true,
@@ -148,6 +152,9 @@ impl Default for TaskColumns {
 
 impl TaskColumns {
     fn normalize(&mut self) {
+        if self.sort >= 6 {
+            self.sort = 0;
+        }
         let mut order = self.order;
         order.sort();
         if order != [0, 1, 2] {
