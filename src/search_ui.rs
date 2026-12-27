@@ -147,21 +147,27 @@ impl SearchUi {
                 );
                 ui.checkbox(&mut settings.search_modelscope, RichText::new("魔塔"));
                 ui.checkbox(&mut settings.search_civitai, RichText::new("Civitai"));
-                egui::ComboBox::from_id_salt("search_platform_priority")
-                    .width(132.0)
-                    .selected_text(format!(
-                        "优先平台 · {}",
-                        Source::ALL[settings.search_priority.min(2)].label()
-                    ))
-                    .show_ui(ui, |ui| {
-                        for (index, source) in Source::ALL.iter().enumerate() {
-                            ui.selectable_value(
-                                &mut settings.search_priority,
-                                index,
-                                source.label(),
-                            );
-                        }
-                    });
+                ui.allocate_ui_with_layout(
+                    Vec2::new(148.0, 32.0),
+                    Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| {
+                        egui::ComboBox::from_id_salt("search_platform_priority")
+                            .width(132.0)
+                            .selected_text(format!(
+                                "优先平台 · {}",
+                                Source::ALL[settings.search_priority.min(2)].label()
+                            ))
+                            .show_ui(ui, |ui| {
+                                for (index, source) in Source::ALL.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut settings.search_priority,
+                                        index,
+                                        source.label(),
+                                    );
+                                }
+                            });
+                    },
+                );
             },
         );
         ui.add_space(16.0);
