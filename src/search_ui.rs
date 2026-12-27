@@ -140,7 +140,7 @@ impl SearchUi {
             Vec2::new(ui.available_width(), 32.0),
             Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.label(RichText::new("显示平台").weak());
+                ui.label(RichText::new("显示平台").strong());
                 ui.checkbox(
                     &mut settings.search_huggingface,
                     RichText::new("Hugging Face"),
