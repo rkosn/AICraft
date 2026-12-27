@@ -431,7 +431,7 @@ impl Downloads {
             });
         }
         if self.tasks.is_empty() {
-            ui.label("暂无下载任务，请从模型搜索添加文件");
+            empty_downloads(ui);
         }
         let mut action = None;
         if self.columns.table_view {
@@ -1080,6 +1080,27 @@ impl Downloads {
             let _ = tx.send(Event::Deleted(index, result));
         });
     }
+}
+
+fn empty_downloads(ui: &mut eframe::egui::Ui) {
+    use eframe::egui::{self, Color32, RichText};
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+            crate::navigation_icon(
+                ui.painter(),
+                rect,
+                crate::Page::Downloads,
+                Color32::from_rgb(49, 145, 174),
+            );
+            ui.add_space(8.0);
+            ui.label(RichText::new("暂无下载任务").size(18.0).strong());
+            ui.label(RichText::new("在模型搜索中选择文件并加入下载队列").weak());
+        });
+        ui.add_space(24.0);
+    });
 }
 
 fn hf_mirror_url(original: &str) -> String {
@@ -1824,6 +1845,15 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn empty_downloads_renders() {
+        let ctx = eframe::egui::Context::default();
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, empty_downloads);
+        });
+        assert!(!output.shapes.is_empty());
+    }
 
     #[test]
     fn state_colors_distinguish_outcomes() {
