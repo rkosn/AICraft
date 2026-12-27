@@ -269,7 +269,8 @@ impl TaskView {
                         .strong()
                         .color(eframe::egui::Color32::WHITE),
                 )
-                .frame(false),
+                .frame(false)
+                .min_size(eframe::egui::vec2(72.0, 32.0)),
             )
             .clicked()
         {
@@ -583,7 +584,7 @@ impl Downloads {
                                         .color(eframe::egui::Color32::WHITE),
                                 ),
                             );
-                            self.view.sort_header(ui, 0, "文件");
+                            self.view.sort_header(ui, 0, "文件名");
                             self.view.sort_header(ui, 3, "状态");
                             self.view.sort_header(ui, 4, "进度");
                             for column in self.columns.order {
@@ -594,7 +595,7 @@ impl Downloads {
                                 ][column];
                                 if visible {
                                     if column == 1 {
-                                        self.view.sort_header(ui, 5, "速度");
+                                        self.view.sort_header(ui, 5, "下载速度");
                                         continue;
                                     }
                                     ui.add_sized(
