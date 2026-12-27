@@ -662,41 +662,43 @@ impl eframe::App for App {
                                 }
                             });
                         });
-                    if ui.button("恢复默认设置").clicked() {
-                        self.settings = settings::Settings::default();
-                        self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("应用并保存").color(egui::Color32::WHITE),
-                            )
-                            .fill(egui::Color32::from_rgb(31, 105, 128)),
-                        )
-                        .clicked()
-                    {
-                        match self.settings.validated() {
-                            Err(error) => self.settings_message = Some(error),
-                            Ok(settings) => match settings.save() {
-                                Ok(()) => {
-                                    settings::log("设置已保存");
-                                    self.settings = settings;
-                                    self.plugin_list = None;
-                                    self.downloads.directory =
-                                        self.settings.directory.trim().into();
-                                    self.downloads.set_concurrency(self.settings.concurrency);
-                                    self.downloads.chunk_threads = self.settings.chunk_threads;
-                                    self.downloads.hf_mirror = self.settings.hf_mirror;
-                                    self.downloads.columns = self.settings.task_columns.clone();
-                                    self.initialized = false;
-                                    self.settings_message = Some("设置已保存".into());
-                                }
-                                Err(error) => {
-                                    self.settings_message = Some(format!("保存失败：{error}"))
-                                }
-                            },
+                    ui.horizontal(|ui| {
+                        if ui.button("恢复默认设置").clicked() {
+                            self.settings = settings::Settings::default();
+                            self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
                         }
-                    }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("应用并保存").color(egui::Color32::WHITE),
+                                )
+                                .fill(egui::Color32::from_rgb(31, 105, 128)),
+                            )
+                            .clicked()
+                        {
+                            match self.settings.validated() {
+                                Err(error) => self.settings_message = Some(error),
+                                Ok(settings) => match settings.save() {
+                                    Ok(()) => {
+                                        settings::log("设置已保存");
+                                        self.settings = settings;
+                                        self.plugin_list = None;
+                                        self.downloads.directory =
+                                            self.settings.directory.trim().into();
+                                        self.downloads.set_concurrency(self.settings.concurrency);
+                                        self.downloads.chunk_threads = self.settings.chunk_threads;
+                                        self.downloads.hf_mirror = self.settings.hf_mirror;
+                                        self.downloads.columns = self.settings.task_columns.clone();
+                                        self.initialized = false;
+                                        self.settings_message = Some("设置已保存".into());
+                                    }
+                                    Err(error) => {
+                                        self.settings_message = Some(format!("保存失败：{error}"))
+                                    }
+                                },
+                            }
+                        }
+                    });
                     if let Some(message) = &self.settings_message {
                         ui.label(message);
                     }

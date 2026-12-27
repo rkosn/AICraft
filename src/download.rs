@@ -281,6 +281,14 @@ impl Downloads {
                 }
             });
         }
+        if self.tasks.is_empty() {
+            if let Some(message) = &self.message {
+                ui.colored_label(eframe::egui::Color32::DARK_RED, message);
+            }
+            ui.add_space(16.0);
+            empty_downloads(ui);
+            return;
+        }
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!self.deleting, eframe::egui::Button::new("全部暂停"))
@@ -429,9 +437,6 @@ impl Downloads {
                     self.confirm_selected_delete = false;
                 }
             });
-        }
-        if self.tasks.is_empty() {
-            empty_downloads(ui);
         }
         let mut action = None;
         if self.columns.table_view {
@@ -1851,6 +1856,17 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, empty_downloads);
+        });
+        assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn empty_task_list_renders_without_task_controls() {
+        let mut downloads = Downloads::default();
+        downloads.tasks.clear();
+        let ctx = eframe::egui::Context::default();
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
         });
         assert!(!output.shapes.is_empty());
     }
