@@ -568,7 +568,9 @@ impl Downloads {
             );
             ui.add_sized(
                 [350.0, 36.0],
-                eframe::egui::TextEdit::singleline(&mut self.view.query).hint_text("按文件名筛选"),
+                eframe::egui::TextEdit::singleline(&mut self.view.query)
+                    .hint_text("按文件名筛选")
+                    .vertical_align(eframe::egui::Align::Center),
             )
             .on_hover_text("按文件名搜索，忽略大小写");
             if ui
@@ -646,22 +648,30 @@ impl Downloads {
             }
         });
         if self.confirm_selected_delete {
-            ui.label("删除所选记录将保留本地文件。");
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        self.controls.is_empty() && !self.deleting,
-                        eframe::egui::Button::new("确认删除所选"),
-                    )
-                    .clicked()
-                {
-                    self.delete_selected_records();
-                    self.confirm_selected_delete = false;
-                }
-                if ui.button("取消").clicked() {
-                    self.confirm_selected_delete = false;
-                }
-            });
+            eframe::egui::Modal::new(eframe::egui::Id::new("confirm_selected_delete_modal")).show(
+                ui.ctx(),
+                |ui| {
+                    ui.set_min_width(320.0);
+                    ui.heading("删除所选记录？");
+                    ui.label("下载任务记录将被删除，本地文件会保留。");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                self.controls.is_empty() && !self.deleting,
+                                eframe::egui::Button::new("确认删除所选"),
+                            )
+                            .clicked()
+                        {
+                            self.delete_selected_records();
+                            self.confirm_selected_delete = false;
+                        }
+                        if ui.button("取消").clicked() {
+                            self.confirm_selected_delete = false;
+                        }
+                    });
+                },
+            );
         }
         let mut action = None;
         if self.columns.table_view {
@@ -2259,6 +2269,17 @@ mod tests {
                     show_table_progress(ui, &task, Some(&segments));
                 });
             });
+        });
+        assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn selected_delete_confirmation_renders_as_modal() {
+        let mut downloads = Downloads::default();
+        downloads.confirm_selected_delete = true;
+        let ctx = eframe::egui::Context::default();
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
         });
         assert!(!output.shapes.is_empty());
     }
