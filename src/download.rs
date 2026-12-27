@@ -100,6 +100,31 @@ struct TaskView {
 
 const TASK_SORT_LABELS: [&str; 6] = ["文件名", "已下载大小", "总大小", "状态", "进度", "速度"];
 
+fn state_color(state: State) -> eframe::egui::Color32 {
+    use eframe::egui::Color32;
+    match state {
+        State::Downloading => Color32::from_rgb(49, 145, 174),
+        State::Complete => Color32::from_rgb(55, 145, 103),
+        State::Failed | State::Interrupted => Color32::from_rgb(198, 87, 72),
+        State::Retrying(_) => Color32::from_rgb(179, 124, 48),
+        _ => Color32::from_gray(140),
+    }
+}
+
+fn show_state(ui: &mut eframe::egui::Ui, state: State) {
+    ui.horizontal(|ui| {
+        let (rect, _) =
+            ui.allocate_exact_size(eframe::egui::vec2(12.0, 16.0), eframe::egui::Sense::hover());
+        ui.painter()
+            .circle_filled(rect.center(), 4.0, state_color(state));
+        let label = match state {
+            State::Retrying(n) => format!("等待自动重试（{n}/3）"),
+            _ => state.label().to_owned(),
+        };
+        ui.label(label);
+    });
+}
+
 fn task_fraction(task: &Task) -> f64 {
     task.total
         .filter(|n| *n > 0)
@@ -479,15 +504,12 @@ impl Downloads {
                                         ui.close_menu();
                                     }
                                 });
-                                ui.label(task.state.label());
-                                let fraction = task
-                                    .total
-                                    .filter(|n| *n > 0)
-                                    .map(|n| {
-                                        (task.received as f64 / n as f64).clamp(0.0, 1.0) as f32
-                                    })
-                                    .unwrap_or(0.0);
-                                ui.add(eframe::egui::ProgressBar::new(fraction).show_percentage());
+                                show_state(ui, task.state);
+                                ui.add(
+                                    eframe::egui::ProgressBar::new(task_fraction(task) as f32)
+                                        .fill(state_color(task.state))
+                                        .show_percentage(),
+                                );
                                 for column in self.columns.order {
                                     let text = match column {
                                         0 if self.columns.location => {
@@ -574,11 +596,6 @@ impl Downloads {
                                 ui.close_menu();
                             }
                         });
-                    let fraction = task
-                        .total
-                        .filter(|n| *n > 0)
-                        .map(|n| (task.received as f64 / n as f64).clamp(0.0, 1.0) as f32)
-                        .unwrap_or(0.0);
                     let remaining = task
                         .total
                         .and_then(|n| {
@@ -590,7 +607,11 @@ impl Downloads {
                             })
                         })
                         .unwrap_or_else(|| "—".into());
-                    ui.add(eframe::egui::ProgressBar::new(fraction).show_percentage());
+                    ui.add(
+                        eframe::egui::ProgressBar::new(task_fraction(task) as f32)
+                            .fill(state_color(task.state))
+                            .show_percentage(),
+                    );
                     ui.horizontal_wrapped(|ui| {
                         for column in self.columns.order {
                             let width = self.columns.widths[column] as f32;
@@ -625,10 +646,7 @@ impl Downloads {
                         }
                     });
                     ui.horizontal(|ui| {
-                        match task.state {
-                            State::Retrying(n) => ui.label(format!("等待自动重试（{n}/3）")),
-                            state => ui.label(state.label()),
-                        };
+                        show_state(ui, task.state);
                         if matches!(
                             task.state,
                             State::Queued | State::Downloading | State::Retrying(_)
@@ -1806,6 +1824,13 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn state_colors_distinguish_outcomes() {
+        assert_ne!(state_color(State::Complete), state_color(State::Failed));
+        assert_ne!(state_color(State::Downloading), state_color(State::Paused));
+        assert_eq!(state_color(State::Failed), state_color(State::Interrupted));
+    }
 
     #[test]
     fn table_sort_headers_toggle_and_order_tasks() {
