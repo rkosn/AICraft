@@ -589,14 +589,14 @@ impl Downloads {
                             }
                             for column in self.columns.order {
                                 let visible = [
-                                    self.columns.location,
+                                    self.columns.size,
                                     self.columns.speed,
                                     self.columns.remaining,
                                 ][column];
                                 if visible {
                                     show_resizable_header(
                                         ui,
-                                        ["保存位置", "下载速度", "剩余时间"][column],
+                                        ["大小", "下载速度", "剩余时间"][column],
                                         &mut self.columns.widths[column],
                                         ["location", "speed", "remaining"][column],
                                     );
@@ -686,17 +686,24 @@ impl Downloads {
                                         eframe::egui::Align::Center,
                                     ),
                                     |ui| {
-                                        show_progress(
-                                            ui,
-                                            task,
-                                            self.segments.get(&index).map(Vec::as_slice),
-                                        )
+                                        let segments = self.segments.get(&index).map(Vec::as_slice);
+                                        let content_height =
+                                            if segments.is_some_and(|items| !items.is_empty()) {
+                                                48.0
+                                            } else {
+                                                20.0
+                                            };
+                                        ui.add_space(
+                                            ((ui.available_height() - content_height) / 2.0)
+                                                .max(0.0),
+                                        );
+                                        show_progress(ui, task, segments);
                                     },
                                 );
                                 for column in self.columns.order {
                                     let text = match column {
-                                        0 if self.columns.location => {
-                                            Some(task.target.display().to_string())
+                                        0 if self.columns.size => {
+                                            Some(format_size(task.total.unwrap_or(task.received)))
                                         }
                                         1 if self.columns.speed => {
                                             Some(format!("{:.2} MB/s", task.speed / 1_048_576.0))
@@ -803,13 +810,13 @@ impl Downloads {
                         for column in self.columns.order {
                             let width = self.columns.widths[column] as f32;
                             match column {
-                                0 if self.columns.location => {
+                                0 if self.columns.size => {
+                                    let size = format_size(task.total.unwrap_or(task.received));
                                     ui.add_sized(
                                         [width, 20.0],
-                                        eframe::egui::Label::new(task.target.display().to_string())
-                                            .truncate(),
+                                        eframe::egui::Label::new(&size).truncate(),
                                     )
-                                    .on_hover_text(task.target.display().to_string());
+                                    .on_hover_text(size);
                                 }
                                 1 if self.columns.speed => {
                                     ui.add_sized(

@@ -132,7 +132,8 @@ pub struct TaskColumns {
     pub sort: usize,
     pub descending: bool,
     pub table_view: bool,
-    pub location: bool,
+    #[serde(alias = "location")]
+    pub size: bool,
     pub speed: bool,
     pub remaining: bool,
     pub order: [usize; 3],
@@ -151,7 +152,7 @@ impl Default for TaskColumns {
             sort: 0,
             descending: false,
             table_view: true,
-            location: true,
+            size: true,
             speed: true,
             remaining: true,
             order: [0, 1, 2],
@@ -312,7 +313,7 @@ mod tests {
         assert_eq!(settings.concurrency, 3);
         assert_eq!(settings.chunk_threads, 4);
         assert!(
-            settings.task_columns.location
+            settings.task_columns.size
                 && settings.task_columns.speed
                 && settings.task_columns.remaining
         );
@@ -334,6 +335,13 @@ mod tests {
         restored.task_columns.normalize();
         assert_eq!(restored.task_columns.main_widths, [48, 410, 130, 510]);
         assert_eq!(restored.task_columns.widths, [600, 90, 140]);
+    }
+
+    #[test]
+    fn old_location_column_preference_maps_to_size() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"task_columns":{"location":false}}"#).unwrap();
+        assert!(!settings.task_columns.size);
     }
 
     #[test]

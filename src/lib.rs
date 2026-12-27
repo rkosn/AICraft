@@ -675,13 +675,13 @@ impl eframe::App for App {
                                 section_heading(ui, "界面");
                                 ui.checkbox(&mut self.settings.dark, "深色主题");
                                 ui.label("下载列表显示");
-                                ui.checkbox(&mut self.settings.task_columns.location, "保存位置");
+                                ui.checkbox(&mut self.settings.task_columns.size, "大小");
                                 ui.checkbox(&mut self.settings.task_columns.speed, "下载速度");
                                 ui.checkbox(&mut self.settings.task_columns.remaining, "剩余时间");
                                 let order = self.settings.task_columns.order;
                                 for (position, column) in order.into_iter().enumerate() {
                                     ui.horizontal(|ui| {
-                                        ui.label(["保存位置", "下载速度", "剩余时间"][column]);
+                                        ui.label(["大小", "下载速度", "剩余时间"][column]);
                                         ui.add(
                                             egui::Slider::new(
                                                 &mut self.settings.task_columns.widths[column],
