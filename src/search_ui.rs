@@ -198,30 +198,31 @@ impl SearchUi {
             table_width * 0.12,
             table_width * 0.12,
         ];
-        let header =
-            egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0));
-        ui.painter().rect_filled(
-            header,
-            4,
-            crate::theme::table_header(ui.visuals().dark_mode),
-        );
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.add_sized(
-                Vec2::new(checkbox_width, 32.0),
-                egui::Label::new(RichText::new("选").color(Color32::WHITE)),
-            );
-            for (title, width) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
-                .into_iter()
-                .zip(widths)
-            {
-                cell(ui, width, title, true);
-            }
-        });
-        ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("model_results")
             .show(ui, |ui| {
+                let header = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    Vec2::new(ui.available_width(), 40.0),
+                );
+                ui.painter().rect_filled(
+                    header,
+                    4,
+                    crate::theme::table_header(ui.visuals().dark_mode),
+                );
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        Vec2::new(checkbox_width, 32.0),
+                        egui::Label::new(RichText::new("选").color(Color32::WHITE)),
+                    );
+                    for (title, width) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
+                        .into_iter()
+                        .zip(widths)
+                    {
+                        cell(ui, width, title, true);
+                    }
+                });
+                ui.add_space(4.0);
                 let indices = if self.expected == 1 {
                     self.directory_cache
                         .get(&self.browse_directory)
@@ -239,7 +240,7 @@ impl SearchUi {
                     }
                     let row_start = ui.cursor().min;
                     let background =
-                        egui::Rect::from_min_size(row_start, Vec2::new(ui.available_width(), 40.0));
+                        egui::Rect::from_min_size(row_start, Vec2::new(ui.available_width(), 36.0));
                     let fill = if self.selected.contains(&index) {
                         crate::theme::table_selected(ui.visuals().dark_mode)
                     } else if visible_row % 2 == 0 {
