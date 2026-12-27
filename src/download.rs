@@ -71,6 +71,7 @@ enum Event {
     Started(usize),
     Finished(usize, State, Option<String>),
     Deleted(usize, Result<(), String>),
+    DeletedBatch(Vec<(usize, String, Result<(), String>)>),
 }
 
 pub struct Downloads {
@@ -645,6 +646,7 @@ impl Downloads {
                 .clicked()
             {
                 self.confirm_selected_delete = true;
+                self.delete_local = false;
             }
         });
         if self
@@ -710,17 +712,19 @@ impl Downloads {
                             }
                         });
                     });
-                    if deleting_one.is_some() {
-                        ui.add_space(12.0);
-                        ui.checkbox(
-                            &mut self.delete_local,
+                    ui.add_space(12.0);
+                    ui.checkbox(
+                        &mut self.delete_local,
+                        if deleting_one.is_some() {
                             if single_is_complete {
                                 "同时删除本地文件"
                             } else {
                                 "同时清理下载临时文件"
-                            },
-                        );
-                    }
+                            }
+                        } else {
+                            "同时删除本地文件 / 清理临时文件"
+                        },
+                    );
                     ui.add_space(18.0);
                     ui.separator();
                     ui.add_space(10.0);
@@ -747,8 +751,9 @@ impl Downloads {
                                     self.pending_delete = None;
                                     self.delete_local = false;
                                 } else {
-                                    self.delete_selected_records();
+                                    self.delete_selected_records(self.delete_local);
                                     self.confirm_selected_delete = false;
+                                    self.delete_local = false;
                                 }
                             }
                             if ui.button("取消").clicked() {
@@ -1308,6 +1313,32 @@ impl Downloads {
                     }
                     finished = true;
                 }
+                Event::DeletedBatch(results) => {
+                    self.deleting = false;
+                    let mut removed = HashSet::new();
+                    let mut errors = Vec::new();
+                    for (index, name, result) in results {
+                        match result {
+                            Ok(()) => {
+                                removed.insert(index);
+                            }
+                            Err(error) => errors.push(format!("{name}：{error}")),
+                        }
+                    }
+                    self.tasks = self
+                        .tasks
+                        .drain(..)
+                        .enumerate()
+                        .filter_map(|(index, task)| (!removed.contains(&index)).then_some(task))
+                        .collect();
+                    self.view.selected.clear();
+                    self.message = if errors.is_empty() {
+                        Some("所选任务和本地文件已删除".into())
+                    } else {
+                        Some(format!("部分本地文件删除失败：{}", errors.join("；")))
+                    };
+                    finished = true;
+                }
             }
         }
         if finished {
@@ -1394,11 +1425,44 @@ impl Downloads {
         self.save();
     }
 
-    fn delete_selected_records(&mut self) {
+    fn delete_selected_records(&mut self, delete_local: bool) {
         if !self.controls.is_empty() || self.deleting {
             return;
         }
         let selected = std::mem::take(&mut self.view.selected);
+        if delete_local {
+            let tasks: Vec<_> = selected
+                .iter()
+                .filter_map(|index| self.tasks.get(*index).cloned().map(|task| (*index, task)))
+                .collect();
+            if tasks.is_empty() {
+                return;
+            }
+            let tx = self.tx.clone();
+            self.deleting = true;
+            std::thread::spawn(move || {
+                let results = tasks
+                    .into_iter()
+                    .map(|(index, task)| {
+                        let result = if task.state == State::Complete {
+                            match fs::remove_file(&task.target) {
+                                Ok(()) => Ok(()),
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                    Ok(())
+                                }
+                                Err(error) => Err(error.to_string()),
+                            }
+                        } else {
+                            cleanup(&task.target);
+                            Ok(())
+                        };
+                        (index, task.name, result)
+                    })
+                    .collect();
+                let _ = tx.send(Event::DeletedBatch(results));
+            });
+            return;
+        }
         self.tasks = self
             .tasks
             .drain(..)
@@ -2608,6 +2672,73 @@ mod tests {
         downloads.poll(&eframe::egui::Context::default());
         assert!(!target.exists());
         assert!(downloads.tasks.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_selected_records_can_remove_local_files() {
+        let root = std::env::temp_dir().join(format!(
+            "aicraft-delete-selected-test-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut tasks = Vec::new();
+        for name in ["first.bin", "second.bin"] {
+            let target = root.join(name);
+            fs::write(&target, b"model").unwrap();
+            tasks.push(Task {
+                name: name.into(),
+                url: String::new(),
+                target,
+                state: State::Complete,
+                received: 5,
+                total: Some(5),
+                sha256: None,
+                overwrite: false,
+                chunk_threads: 4,
+                error: None,
+                speed: 0.0,
+            });
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut downloads = Downloads {
+            tasks,
+            directory: root.display().to_string(),
+            concurrency: 1,
+            chunk_threads: 4,
+            hf_mirror: false,
+            columns: crate::settings::TaskColumns::default(),
+            history: root.join("tasks.json"),
+            controls: HashMap::new(),
+            segments: HashMap::new(),
+            tx,
+            rx,
+            message: None,
+            confirm_cancel_all: false,
+            pending_delete: None,
+            delete_local: false,
+            deleting: false,
+            conflicts: Vec::new(),
+            conflict_name: String::new(),
+            view: TaskView::default(),
+            confirm_selected_delete: false,
+            last_history_save: Instant::now(),
+        };
+        downloads.view.selected.extend([0, 1]);
+        let targets: Vec<_> = downloads
+            .tasks
+            .iter()
+            .map(|task| task.target.clone())
+            .collect();
+        downloads.delete_selected_records(true);
+        let event = downloads
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        downloads.tx.send(event).unwrap();
+        downloads.poll(&eframe::egui::Context::default());
+        assert!(downloads.tasks.is_empty());
+        assert!(targets.iter().all(|target| !target.exists()));
         fs::remove_dir_all(root).unwrap();
     }
 
