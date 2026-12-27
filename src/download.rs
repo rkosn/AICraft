@@ -237,10 +237,9 @@ impl Downloads {
     }
 
     pub fn show(&mut self, ui: &mut eframe::egui::Ui) {
+        ui.heading(eframe::egui::RichText::new("下载任务").size(24.0));
+        ui.label(eframe::egui::RichText::new("管理模型文件下载和保存目录").weak());
         ui.add_space(16.0);
-        ui.heading("下载任务");
-        ui.label("管理模型文件下载和保存目录");
-        ui.add_space(12.0);
         ui.label(format!("默认保存目录：{}", self.directory));
         if let Some(task) = self.conflicts.first() {
             ui.label(format!("目标文件已存在：{}", task.target.display()));

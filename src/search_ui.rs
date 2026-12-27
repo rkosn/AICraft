@@ -74,18 +74,11 @@ impl SearchUi {
 
     pub fn show(&mut self, ui: &mut egui::Ui, directory: &str) -> Option<Vec<ModelFile>> {
         self.poll(ui.ctx());
-        ui.add_space(24.0);
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.vertical(|ui| {
-                ui.heading(RichText::new("模型搜索").size(26.0));
-                ui.label("从 Hugging Face、魔塔和 Civitai 查找模型权重文件");
-            });
-        });
-        ui.add_space(24.0);
+        ui.heading(RichText::new("模型搜索").size(24.0));
+        ui.label(RichText::new("从 Hugging Face、魔塔和 Civitai 查找模型权重文件").weak());
+        ui.add_space(16.0);
         let submit = ui
             .horizontal(|ui| {
-                ui.add_space(24.0);
                 let width = (ui.available_width() - 120.0).clamp(160.0, 640.0);
                 let input = ui.add_sized(
                     [width, 36.0],
@@ -104,10 +97,9 @@ impl SearchUi {
         if submit {
             self.submit();
         }
-        ui.add_space(20.0);
+        ui.add_space(16.0);
         let mut enqueue = false;
         ui.horizontal(|ui| {
-            ui.add_space(24.0);
             ui.label(RichText::new("搜索结果").strong());
             if self.handle.is_some() {
                 ui.spinner();

@@ -8,6 +8,53 @@ pub mod settings;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
+// Visual polish adapted from unslop by Damir Sokolovsky, CC BY 4.0.
+fn navigation_icon(ui: &mut egui::Ui, page: Page, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+    let p = |x: f32, y: f32| rect.min + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.5_f32, color);
+    let painter = ui.painter();
+    match page {
+        Page::Models => {
+            painter.circle_stroke(p(8.0, 8.0), 5.0, stroke);
+            painter.line_segment([p(12.0, 12.0), p(17.0, 17.0)], stroke);
+        }
+        Page::Downloads => {
+            painter.line_segment([p(10.0, 3.0), p(10.0, 13.0)], stroke);
+            painter.add(egui::Shape::line(
+                vec![p(5.0, 9.0), p(10.0, 14.0), p(15.0, 9.0)],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![p(3.0, 14.0), p(3.0, 17.0), p(17.0, 17.0), p(17.0, 14.0)],
+                stroke,
+            ));
+        }
+        Page::Plugins => {
+            for (x, y) in [(3.0, 3.0), (11.0, 3.0), (3.0, 11.0), (11.0, 11.0)] {
+                painter.rect_stroke(
+                    egui::Rect::from_min_size(p(x, y), egui::vec2(6.0, 6.0)),
+                    1.0,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        Page::Settings => {
+            painter.circle_stroke(p(10.0, 10.0), 6.0, stroke);
+            painter.circle_stroke(p(10.0, 10.0), 2.0, stroke);
+            for (a, b) in [
+                (p(10.0, 1.0), p(10.0, 4.0)),
+                (p(10.0, 16.0), p(10.0, 19.0)),
+                (p(1.0, 10.0), p(4.0, 10.0)),
+                (p(16.0, 10.0), p(19.0, 10.0)),
+            ] {
+                painter.line_segment([a, b], stroke);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     #[default]
@@ -132,384 +179,467 @@ impl eframe::App for App {
             };
             visuals.selection.bg_fill = egui::Color32::from_rgb(31, 105, 128);
             visuals.hyperlink_color = egui::Color32::from_rgb(25, 100, 124);
-            ctx.set_visuals(visuals);
+            visuals.panel_fill = if self.settings.dark {
+                egui::Color32::from_rgb(30, 33, 37)
+            } else {
+                egui::Color32::from_rgb(246, 247, 248)
+            };
+            let mut style = (*ctx.style()).clone();
+            style.visuals = visuals;
+            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            style.spacing.button_padding = egui::vec2(12.0, 8.0);
+            style.spacing.window_margin = egui::Margin::same(16);
+            ctx.set_style(style);
             self.initialized = true;
         }
         egui::SidePanel::left("navigation")
-            .exact_width(200.0)
+            .exact_width(208.0)
             .show(ctx, |ui| {
-                ui.heading("AICraft");
-                ui.label("AI 模型下载器");
+                ui.add_space(16.0);
+                ui.add(egui::Label::new(
+                    egui::RichText::new("AICraft").size(24.0).strong(),
+                ));
+                ui.label(egui::RichText::new("模型与插件工具箱").small().weak());
+                ui.add_space(16.0);
                 ui.separator();
+                ui.add_space(8.0);
                 for page in Page::ALL {
-                    if ui
-                        .selectable_label(self.page == page, page.title())
-                        .clicked()
-                    {
+                    let selected = self.page == page;
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 40.0),
+                        egui::Sense::click(),
+                    );
+                    let color = if selected {
+                        if ui.visuals().dark_mode {
+                            egui::Color32::from_rgb(106, 195, 218)
+                        } else {
+                            egui::Color32::from_rgb(31, 105, 128)
+                        }
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    if selected || response.hovered() {
+                        ui.painter()
+                            .rect_filled(rect, 6, ui.visuals().widgets.hovered.bg_fill);
+                    }
+                    if selected {
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
+                            2,
+                            color,
+                        );
+                    }
+                    ui.allocate_new_ui(
+                        egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(
+                            rect.min + egui::vec2(12.0, 0.0),
+                            rect.max,
+                        )),
+                        |ui| {
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    navigation_icon(ui, page, color);
+                                    ui.label(egui::RichText::new(page.title()).color(color));
+                                },
+                            );
+                        },
+                    );
+                    if response.clicked() {
                         self.page = page;
                     }
+                    ui.add_space(4.0);
                 }
             });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.label("就绪");
-        });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.page == Page::Models {
-                if let Some(files) = self.search.show(ui, &self.downloads.directory) {
-                    self.downloads.enqueue(files);
-                    self.page = Page::Downloads;
-                }
-            } else if self.page == Page::Downloads {
-                self.downloads.show(ui);
-                let (sort, descending) = self.downloads.sort_preferences();
-                if (sort, descending)
-                    != (
-                        self.settings.task_columns.sort,
-                        self.settings.task_columns.descending,
-                    )
-                {
-                    self.settings.task_columns.sort = sort;
-                    self.settings.task_columns.descending = descending;
-                    if let Err(error) = self.settings.save() {
-                        self.downloads.message = Some(format!("保存排序设置失败：{error}"));
-                    }
-                }
-            } else if self.page == Page::Plugins {
-                ui.heading("ComfyUI 插件");
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.plugin_manager.query);
-                    if ui
-                        .add_enabled(!self.plugin_manager.busy, egui::Button::new("搜索仓库"))
-                        .clicked()
-                    {
-                        self.plugin_manager.search();
-                    }
-                });
-                ui.label("输入关键词或 GitHub / GitLab 仓库地址");
-                if let Some(message) = &self.plugin_manager.message {
-                    ui.label(message);
-                }
-                if self.plugin_manager.busy {
-                    if let Some(progress) = &self.plugin_manager.progress {
-                        ui.label(progress);
-                        if let Some(percent) = plugins::progress_percent(progress) {
-                            ui.add(
-                                egui::ProgressBar::new(percent as f32 / 100.0).show_percentage(),
-                            );
-                        }
-                    }
-                    if self.plugin_manager.can_cancel() && ui.button("取消当前操作").clicked()
-                    {
-                        self.plugin_manager.cancel_git();
-                    }
-                }
-                if !self.plugin_manager.output.is_empty() {
-                    ui.collapsing("安装输出", |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("plugin_output")
-                            .max_height(160.0)
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
-                                for line in &self.plugin_manager.output {
-                                    ui.monospace(line);
-                                }
-                            });
-                    });
-                }
-                let mut install = None;
-                if !self.plugin_manager.results.is_empty() {
-                    egui::ScrollArea::vertical()
-                        .id_salt("plugin_search_results")
-                        .max_height(220.0)
-                        .show(ui, |ui| {
-                            for repo in &self.plugin_manager.results {
-                                ui.horizontal(|ui| {
-                                    ui.label(&repo.name);
-                                    if ui
-                                        .add_enabled(
-                                            !self.plugin_manager.busy,
-                                            egui::Button::new("安装"),
-                                        )
-                                        .clicked()
-                                    {
-                                        install = Some(repo.url.clone());
-                                    }
-                                });
-                                ui.label(&repo.description);
-                            }
-                        });
-                }
-                if let Some(url) = install {
-                    self.plugin_manager.install(
-                        std::path::Path::new(&self.settings.comfy_root),
-                        &url,
-                        self.settings
-                            .auto_install_comfy_dependencies
-                            .then(|| std::path::Path::new(&self.settings.comfy_python)),
-                    );
-                }
+            let active = self
+                .downloads
+                .tasks
+                .iter()
+                .filter(|t| t.state == download::State::Downloading)
+                .count();
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("AICraft").small().weak());
                 ui.separator();
-                ui.label("已安装的自定义节点");
-                if ui.button("刷新列表").clicked() {
-                    self.plugin_list = None;
-                }
-                if self.plugin_list.is_none() {
-                    self.plugin_list = Some(plugins::installed(std::path::Path::new(
-                        &self.settings.comfy_root,
-                    )));
-                }
-                match self.plugin_list.as_ref().unwrap() {
-                    Err(error) => {
-                        ui.label(error);
-                        if ui.button("前往设置").clicked() {
-                            self.page = Page::Settings;
+                ui.label(format!("下载中 {active}"));
+            });
+        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(16))
+            .show(ctx, |ui| {
+                if self.page == Page::Models {
+                    if let Some(files) = self.search.show(ui, &self.downloads.directory) {
+                        self.downloads.enqueue(files);
+                        self.page = Page::Downloads;
+                    }
+                } else if self.page == Page::Downloads {
+                    self.downloads.show(ui);
+                    let (sort, descending) = self.downloads.sort_preferences();
+                    if (sort, descending)
+                        != (
+                            self.settings.task_columns.sort,
+                            self.settings.task_columns.descending,
+                        )
+                    {
+                        self.settings.task_columns.sort = sort;
+                        self.settings.task_columns.descending = descending;
+                        if let Err(error) = self.settings.save() {
+                            self.downloads.message = Some(format!("保存排序设置失败：{error}"));
                         }
                     }
-                    Ok(list) if list.is_empty() => {
-                        ui.label("未发现已安装节点");
+                } else if self.page == Page::Plugins {
+                    ui.heading(egui::RichText::new("ComfyUI 插件").size(24.0));
+                    ui.label(egui::RichText::new("搜索和管理自定义节点").weak());
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        ui.text_edit_singleline(&mut self.plugin_manager.query);
+                        if ui
+                            .add_enabled(!self.plugin_manager.busy, egui::Button::new("搜索仓库"))
+                            .clicked()
+                        {
+                            self.plugin_manager.search();
+                        }
+                    });
+                    ui.label("输入关键词或 GitHub / GitLab 仓库地址");
+                    if let Some(message) = &self.plugin_manager.message {
+                        ui.label(message);
                     }
-                    Ok(list) => {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            for plugin in list {
-                                ui.label(egui::RichText::new(&plugin.name).strong());
-                                ui.label(plugin.path.display().to_string());
-                                ui.label(format!(
-                                    "{} · {} 个依赖文件",
-                                    if plugin.git {
-                                        "Git 仓库"
-                                    } else {
-                                        "本地目录"
-                                    },
-                                    plugin.requirements.len()
-                                ));
-                                if plugin.git
-                                    && ui
-                                        .add_enabled(
-                                            !self.plugin_manager.busy,
-                                            egui::Button::new("更新"),
-                                        )
-                                        .clicked()
-                                {
-                                    self.plugin_manager.update(plugin);
-                                }
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .add_enabled(
-                                            !self.plugin_manager.busy
-                                                && plugin.requirements.iter().any(|p| {
-                                                    p.file_name()
-                                                        .is_some_and(|n| n == "requirements.txt")
-                                                }),
-                                            egui::Button::new("安装依赖"),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.plugin_manager.install_dependencies(
-                                            std::path::Path::new(&self.settings.comfy_python),
-                                            plugin,
-                                        );
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            !self.plugin_manager.busy,
-                                            egui::Button::new("卸载"),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.pending_uninstall = Some(plugin.path.clone());
+                    if self.plugin_manager.busy {
+                        if let Some(progress) = &self.plugin_manager.progress {
+                            ui.label(progress);
+                            if let Some(percent) = plugins::progress_percent(progress) {
+                                ui.add(
+                                    egui::ProgressBar::new(percent as f32 / 100.0)
+                                        .show_percentage(),
+                                );
+                            }
+                        }
+                        if self.plugin_manager.can_cancel() && ui.button("取消当前操作").clicked()
+                        {
+                            self.plugin_manager.cancel_git();
+                        }
+                    }
+                    if !self.plugin_manager.output.is_empty() {
+                        ui.collapsing("安装输出", |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("plugin_output")
+                                .max_height(160.0)
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    for line in &self.plugin_manager.output {
+                                        ui.monospace(line);
                                     }
                                 });
-                                if self.pending_uninstall.as_ref() == Some(&plugin.path) {
-                                    ui.label("将永久删除此插件目录及其中的文件。");
+                        });
+                    }
+                    let mut install = None;
+                    if !self.plugin_manager.results.is_empty() {
+                        egui::ScrollArea::vertical()
+                            .id_salt("plugin_search_results")
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                for repo in &self.plugin_manager.results {
                                     ui.horizontal(|ui| {
+                                        ui.label(&repo.name);
                                         if ui
                                             .add_enabled(
                                                 !self.plugin_manager.busy,
-                                                egui::Button::new("确认卸载"),
+                                                egui::Button::new("安装"),
                                             )
                                             .clicked()
                                         {
-                                            self.plugin_manager.uninstall(
-                                                std::path::Path::new(&self.settings.comfy_root),
-                                                &plugin.path,
-                                            );
-                                            self.pending_uninstall = None;
+                                            install = Some(repo.url.clone());
                                         }
-                                        if ui.button("取消").clicked() {
-                                            self.pending_uninstall = None;
+                                    });
+                                    ui.label(&repo.description);
+                                }
+                            });
+                    }
+                    if let Some(url) = install {
+                        self.plugin_manager.install(
+                            std::path::Path::new(&self.settings.comfy_root),
+                            &url,
+                            self.settings
+                                .auto_install_comfy_dependencies
+                                .then(|| std::path::Path::new(&self.settings.comfy_python)),
+                        );
+                    }
+                    ui.separator();
+                    ui.label("已安装的自定义节点");
+                    if ui.button("刷新列表").clicked() {
+                        self.plugin_list = None;
+                    }
+                    if self.plugin_list.is_none() {
+                        self.plugin_list = Some(plugins::installed(std::path::Path::new(
+                            &self.settings.comfy_root,
+                        )));
+                    }
+                    match self.plugin_list.as_ref().unwrap() {
+                        Err(error) => {
+                            ui.label(error);
+                            if ui.button("前往设置").clicked() {
+                                self.page = Page::Settings;
+                            }
+                        }
+                        Ok(list) if list.is_empty() => {
+                            ui.label("未发现已安装节点");
+                        }
+                        Ok(list) => {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for plugin in list {
+                                    ui.label(egui::RichText::new(&plugin.name).strong());
+                                    ui.label(plugin.path.display().to_string());
+                                    ui.label(format!(
+                                        "{} · {} 个依赖文件",
+                                        if plugin.git {
+                                            "Git 仓库"
+                                        } else {
+                                            "本地目录"
+                                        },
+                                        plugin.requirements.len()
+                                    ));
+                                    if plugin.git
+                                        && ui
+                                            .add_enabled(
+                                                !self.plugin_manager.busy,
+                                                egui::Button::new("更新"),
+                                            )
+                                            .clicked()
+                                    {
+                                        self.plugin_manager.update(plugin);
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !self.plugin_manager.busy
+                                                    && plugin.requirements.iter().any(|p| {
+                                                        p.file_name().is_some_and(|n| {
+                                                            n == "requirements.txt"
+                                                        })
+                                                    }),
+                                                egui::Button::new("安装依赖"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.plugin_manager.install_dependencies(
+                                                std::path::Path::new(&self.settings.comfy_python),
+                                                plugin,
+                                            );
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !self.plugin_manager.busy,
+                                                egui::Button::new("卸载"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.pending_uninstall = Some(plugin.path.clone());
+                                        }
+                                    });
+                                    if self.pending_uninstall.as_ref() == Some(&plugin.path) {
+                                        ui.label("将永久删除此插件目录及其中的文件。");
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .add_enabled(
+                                                    !self.plugin_manager.busy,
+                                                    egui::Button::new("确认卸载"),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.plugin_manager.uninstall(
+                                                    std::path::Path::new(&self.settings.comfy_root),
+                                                    &plugin.path,
+                                                );
+                                                self.pending_uninstall = None;
+                                            }
+                                            if ui.button("取消").clicked() {
+                                                self.pending_uninstall = None;
+                                            }
+                                        });
+                                    }
+                                    if let Some(modified) = plugin.modified {
+                                        if let Ok(age) = modified.elapsed() {
+                                            ui.label(format!(
+                                                "修改于 {} 天前",
+                                                age.as_secs() / 86400
+                                            ));
+                                        }
+                                    }
+                                    ui.separator();
+                                }
+                            });
+                        }
+                    }
+                } else if self.page == Page::Settings {
+                    ui.heading(egui::RichText::new("设置").size(24.0));
+                    ui.label(egui::RichText::new("配置保存目录和应用偏好").weak());
+                    ui.add_space(16.0);
+                    ui.add_space(16.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(ui.available_height() - 48.0)
+                        .show(ui, |ui| {
+                            ui.group(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.strong("文件保存");
+                                ui.horizontal(|ui| {
+                                    ui.label("Hugging Face 下载源");
+                                    ui.radio_value(&mut self.settings.hf_mirror, false, "官网");
+                                    ui.radio_value(
+                                        &mut self.settings.hf_mirror,
+                                        true,
+                                        "hf-mirror.com",
+                                    );
+                                });
+                                ui.label("默认保存目录");
+                                ui.text_edit_singleline(&mut self.settings.directory);
+                                if self.path_picker.is_none() && ui.button("选择保存目录").clicked()
+                                {
+                                    let field = settings::PathField::Downloads;
+                                    self.path_picker = Some((field, settings::choose_path(field)));
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.group(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.strong("ComfyUI 环境");
+                                ui.label("ComfyUI 根目录");
+                                ui.text_edit_singleline(&mut self.settings.comfy_root);
+                                if self.path_picker.is_none()
+                                    && ui.button("选择 ComfyUI 目录").clicked()
+                                {
+                                    let field = settings::PathField::ComfyRoot;
+                                    self.path_picker = Some((field, settings::choose_path(field)));
+                                }
+                                ui.label("ComfyUI Python 路径");
+                                ui.text_edit_singleline(&mut self.settings.comfy_python);
+                                if self.path_picker.is_none() && ui.button("选择 Python").clicked()
+                                {
+                                    let field = settings::PathField::Python;
+                                    self.path_picker = Some((field, settings::choose_path(field)));
+                                }
+                                ui.checkbox(
+                                    &mut self.settings.auto_install_comfy_dependencies,
+                                    "安装插件后自动安装 requirements.txt",
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.group(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.strong("下载并发");
+                                ui.add(
+                                    egui::Slider::new(&mut self.settings.concurrency, 1..=8)
+                                        .text("同时下载文件数"),
+                                );
+                                ui.add(
+                                    egui::Slider::new(&mut self.settings.chunk_threads, 1..=8)
+                                        .text("单文件分块线程数"),
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.group(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.strong("界面");
+                                ui.checkbox(&mut self.settings.dark, "深色主题");
+                                ui.label("下载列表显示");
+                                ui.checkbox(
+                                    &mut self.settings.task_columns.table_view,
+                                    "使用表格视图",
+                                );
+                                ui.checkbox(&mut self.settings.task_columns.location, "保存位置");
+                                ui.checkbox(&mut self.settings.task_columns.speed, "下载速度");
+                                ui.checkbox(&mut self.settings.task_columns.remaining, "剩余时间");
+                                let order = self.settings.task_columns.order;
+                                for (position, column) in order.into_iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(["保存位置", "下载速度", "剩余时间"][column]);
+                                        ui.add(
+                                            egui::Slider::new(
+                                                &mut self.settings.task_columns.widths[column],
+                                                60..=600,
+                                            )
+                                            .text("宽度"),
+                                        );
+                                        if ui
+                                            .add_enabled(position > 0, egui::Button::new("上移"))
+                                            .clicked()
+                                        {
+                                            self.settings
+                                                .task_columns
+                                                .order
+                                                .swap(position, position - 1);
                                         }
                                     });
                                 }
-                                if let Some(modified) = plugin.modified {
-                                    if let Ok(age) = modified.elapsed() {
-                                        ui.label(format!("修改于 {} 天前", age.as_secs() / 86400));
+                                ui.label(format!("日志文件：{}", settings::log_file().display()));
+                                if ui.button("打开日志目录").clicked() {
+                                    if let Err(error) = settings::open_log_directory() {
+                                        self.settings_message =
+                                            Some(format!("打开日志目录失败：{error}"));
                                     }
                                 }
-                                ui.separator();
-                            }
-                        });
-                    }
-                }
-            } else if self.page == Page::Settings {
-                ui.heading("设置");
-                ui.add_space(16.0);
-                egui::ScrollArea::vertical()
-                    .max_height(ui.available_height() - 48.0)
-                    .show(ui, |ui| {
-                        ui.group(|ui| {
-                            ui.set_width(ui.available_width());
-                            ui.strong("文件保存");
-                            ui.horizontal(|ui| {
-                                ui.label("Hugging Face 下载源");
-                                ui.radio_value(&mut self.settings.hf_mirror, false, "官网");
-                                ui.radio_value(&mut self.settings.hf_mirror, true, "hf-mirror.com");
+                                if ui.button("查看 / 刷新最近日志").clicked() {
+                                    self.log_view = Some(settings::recent_log());
+                                }
+                                if let Some(log) = &self.log_view {
+                                    match log {
+                                        Ok(text) if text.is_empty() => {
+                                            ui.label("暂无日志");
+                                        }
+                                        Ok(text) => {
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("recent_log")
+                                                .max_height(200.0)
+                                                .stick_to_bottom(true)
+                                                .show(ui, |ui| {
+                                                    ui.label(egui::RichText::new(text).monospace());
+                                                });
+                                        }
+                                        Err(error) => {
+                                            ui.label(format!("读取日志失败：{error}"));
+                                        }
+                                    }
+                                    if ui.button("关闭日志预览").clicked() {
+                                        self.log_view = None;
+                                    }
+                                }
                             });
-                            ui.label("默认保存目录");
-                            ui.text_edit_singleline(&mut self.settings.directory);
-                            if self.path_picker.is_none() && ui.button("选择保存目录").clicked()
-                            {
-                                let field = settings::PathField::Downloads;
-                                self.path_picker = Some((field, settings::choose_path(field)));
-                            }
                         });
-                        ui.add_space(8.0);
-                        ui.group(|ui| {
-                            ui.set_width(ui.available_width());
-                            ui.strong("ComfyUI 环境");
-                            ui.label("ComfyUI 根目录");
-                            ui.text_edit_singleline(&mut self.settings.comfy_root);
-                            if self.path_picker.is_none()
-                                && ui.button("选择 ComfyUI 目录").clicked()
-                            {
-                                let field = settings::PathField::ComfyRoot;
-                                self.path_picker = Some((field, settings::choose_path(field)));
-                            }
-                            ui.label("ComfyUI Python 路径");
-                            ui.text_edit_singleline(&mut self.settings.comfy_python);
-                            if self.path_picker.is_none() && ui.button("选择 Python").clicked() {
-                                let field = settings::PathField::Python;
-                                self.path_picker = Some((field, settings::choose_path(field)));
-                            }
-                            ui.checkbox(
-                                &mut self.settings.auto_install_comfy_dependencies,
-                                "安装插件后自动安装 requirements.txt",
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.group(|ui| {
-                            ui.set_width(ui.available_width());
-                            ui.strong("下载并发");
-                            ui.add(
-                                egui::Slider::new(&mut self.settings.concurrency, 1..=8)
-                                    .text("同时下载文件数"),
-                            );
-                            ui.add(
-                                egui::Slider::new(&mut self.settings.chunk_threads, 1..=8)
-                                    .text("单文件分块线程数"),
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.group(|ui| {
-                            ui.set_width(ui.available_width());
-                            ui.strong("界面");
-                            ui.checkbox(&mut self.settings.dark, "深色主题");
-                            ui.label("下载列表显示");
-                            ui.checkbox(&mut self.settings.task_columns.table_view, "使用表格视图");
-                            ui.checkbox(&mut self.settings.task_columns.location, "保存位置");
-                            ui.checkbox(&mut self.settings.task_columns.speed, "下载速度");
-                            ui.checkbox(&mut self.settings.task_columns.remaining, "剩余时间");
-                            let order = self.settings.task_columns.order;
-                            for (position, column) in order.into_iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(["保存位置", "下载速度", "剩余时间"][column]);
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut self.settings.task_columns.widths[column],
-                                            60..=600,
-                                        )
-                                        .text("宽度"),
-                                    );
-                                    if ui
-                                        .add_enabled(position > 0, egui::Button::new("上移"))
-                                        .clicked()
-                                    {
-                                        self.settings
-                                            .task_columns
-                                            .order
-                                            .swap(position, position - 1);
-                                    }
-                                });
-                            }
-                            ui.label(format!("日志文件：{}", settings::log_file().display()));
-                            if ui.button("打开日志目录").clicked() {
-                                if let Err(error) = settings::open_log_directory() {
-                                    self.settings_message =
-                                        Some(format!("打开日志目录失败：{error}"));
-                                }
-                            }
-                            if ui.button("查看 / 刷新最近日志").clicked() {
-                                self.log_view = Some(settings::recent_log());
-                            }
-                            if let Some(log) = &self.log_view {
-                                match log {
-                                    Ok(text) if text.is_empty() => {
-                                        ui.label("暂无日志");
-                                    }
-                                    Ok(text) => {
-                                        egui::ScrollArea::vertical()
-                                            .id_salt("recent_log")
-                                            .max_height(200.0)
-                                            .stick_to_bottom(true)
-                                            .show(ui, |ui| {
-                                                ui.label(egui::RichText::new(text).monospace());
-                                            });
-                                    }
-                                    Err(error) => {
-                                        ui.label(format!("读取日志失败：{error}"));
-                                    }
-                                }
-                                if ui.button("关闭日志预览").clicked() {
-                                    self.log_view = None;
-                                }
-                            }
-                        });
-                    });
-                if ui.button("恢复默认设置").clicked() {
-                    self.settings = settings::Settings::default();
-                    self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
-                }
-                if ui.button("应用并保存").clicked() {
-                    match self.settings.validated() {
-                        Err(error) => self.settings_message = Some(error),
-                        Ok(settings) => match settings.save() {
-                            Ok(()) => {
-                                settings::log("设置已保存");
-                                self.settings = settings;
-                                self.plugin_list = None;
-                                self.downloads.directory = self.settings.directory.trim().into();
-                                self.downloads.set_concurrency(self.settings.concurrency);
-                                self.downloads.chunk_threads = self.settings.chunk_threads;
-                                self.downloads.hf_mirror = self.settings.hf_mirror;
-                                self.downloads.columns = self.settings.task_columns.clone();
-                                self.initialized = false;
-                                self.settings_message = Some("设置已保存".into());
-                            }
-                            Err(error) => {
-                                self.settings_message = Some(format!("保存失败：{error}"))
-                            }
-                        },
+                    if ui.button("恢复默认设置").clicked() {
+                        self.settings = settings::Settings::default();
+                        self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
                     }
+                    if ui.button("应用并保存").clicked() {
+                        match self.settings.validated() {
+                            Err(error) => self.settings_message = Some(error),
+                            Ok(settings) => match settings.save() {
+                                Ok(()) => {
+                                    settings::log("设置已保存");
+                                    self.settings = settings;
+                                    self.plugin_list = None;
+                                    self.downloads.directory =
+                                        self.settings.directory.trim().into();
+                                    self.downloads.set_concurrency(self.settings.concurrency);
+                                    self.downloads.chunk_threads = self.settings.chunk_threads;
+                                    self.downloads.hf_mirror = self.settings.hf_mirror;
+                                    self.downloads.columns = self.settings.task_columns.clone();
+                                    self.initialized = false;
+                                    self.settings_message = Some("设置已保存".into());
+                                }
+                                Err(error) => {
+                                    self.settings_message = Some(format!("保存失败：{error}"))
+                                }
+                            },
+                        }
+                    }
+                    if let Some(message) = &self.settings_message {
+                        ui.label(message);
+                    }
+                } else {
+                    ui.heading(self.page.title());
+                    ui.label(self.page.description());
+                    ui.separator();
+                    ui.label("此页面功能待实现");
                 }
-                if let Some(message) = &self.settings_message {
-                    ui.label(message);
-                }
-            } else {
-                ui.heading(self.page.title());
-                ui.label(self.page.description());
-                ui.separator();
-                ui.label("此页面功能待实现");
-            }
-        });
+            });
     }
 }
 
