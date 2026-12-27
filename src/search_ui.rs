@@ -161,10 +161,7 @@ impl SearchUi {
             } else {
                 "没有找到匹配的权重文件"
             };
-            ui.horizontal(|ui| {
-                ui.add_space(24.0);
-                ui.label(message);
-            });
+            empty_results(ui, message, self.submitted.is_empty());
             return None;
         }
         if self.expected == 1 {
@@ -302,6 +299,28 @@ impl SearchUi {
     }
 }
 
+fn empty_results(ui: &mut egui::Ui, message: &str, initial: bool) {
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+            crate::navigation_icon(
+                ui.painter(),
+                rect,
+                crate::Page::Models,
+                Color32::from_rgb(49, 145, 174),
+            );
+            ui.add_space(8.0);
+            ui.label(RichText::new(message).size(18.0).strong());
+            if initial {
+                ui.label(RichText::new("支持 Hugging Face、魔塔和 Civitai").weak());
+            }
+        });
+        ui.add_space(24.0);
+    });
+}
+
 #[cfg(test)]
 fn child_name<'a>(path: &'a str, directory: &str) -> Option<&'a str> {
     if directory.is_empty() {
@@ -358,6 +377,19 @@ fn format_size(size: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_results_render_in_both_states() {
+        let ctx = egui::Context::default();
+        for initial in [true, false] {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    empty_results(ui, "搜索结果", initial);
+                });
+            });
+            assert!(!output.shapes.is_empty());
+        }
+    }
 
     #[test]
     fn cache_groups_files_by_directory() {
