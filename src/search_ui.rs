@@ -1,5 +1,5 @@
 use crate::search::{rank_files, start_link, start_search, ModelFile, SearchHandle, Source};
-use eframe::egui::{self, Align, Color32, Layout, RichText, Vec2};
+use eframe::egui::{self, Color32, Layout, RichText, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
@@ -268,19 +268,13 @@ impl SearchUi {
                         }
                         let name = display_file_name(&file.path);
                         let label = ui
-                            .allocate_ui_with_layout(
+                            .add_sized(
                                 Vec2::new(widths[0], 32.0),
-                                Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(RichText::new(name).strong())
-                                            .truncate()
-                                            .sense(egui::Sense::click()),
-                                    )
-                                    .on_hover_text(&file.path)
-                                },
+                                egui::Label::new(RichText::new(name).strong())
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
                             )
-                            .inner;
+                            .on_hover_text(&file.path);
                         if weight && label.clicked() {
                             if !self.selected.remove(&index) {
                                 self.selected.insert(index);
@@ -364,19 +358,16 @@ fn display_file_name(path: &str) -> &str {
 }
 
 fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
-    ui.allocate_ui_with_layout(
+    let label_text = if heading {
+        RichText::new(text).strong().color(Color32::WHITE)
+    } else {
+        RichText::new(text)
+    };
+    ui.add_sized(
         Vec2::new(width, 32.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            let label_text = if heading {
-                RichText::new(text).strong().color(Color32::WHITE)
-            } else {
-                RichText::new(text)
-            };
-            ui.add(egui::Label::new(label_text).truncate())
-                .on_hover_text(text);
-        },
-    );
+        egui::Label::new(label_text).truncate(),
+    )
+    .on_hover_text(text);
 }
 
 fn format_size(size: Option<u64>) -> String {
