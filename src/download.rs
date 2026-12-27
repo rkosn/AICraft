@@ -143,8 +143,8 @@ fn show_resizable_header(ui: &mut eframe::egui::Ui, title: &str, width: &mut u16
         crate::theme::table_header(ui.visuals().dark_mode),
     );
     ui.painter().text(
-        eframe::egui::pos2(rect.left() + 12.0, rect.center().y),
-        Align2::LEFT_CENTER,
+        rect.center(),
+        Align2::CENTER_CENTER,
         title,
         eframe::egui::FontId::proportional(14.0),
         Color32::WHITE,
@@ -559,13 +559,22 @@ impl Downloads {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(eframe::egui::RichText::new("查找文件").strong());
+            ui.allocate_ui_with_layout(
+                eframe::egui::vec2(70.0, 36.0),
+                eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
+                |ui| {
+                    ui.label(eframe::egui::RichText::new("查找文件").strong());
+                },
+            );
             ui.add_sized(
-                [280.0, 30.0],
+                [350.0, 36.0],
                 eframe::egui::TextEdit::singleline(&mut self.view.query).hint_text("按文件名筛选"),
             )
             .on_hover_text("按文件名搜索，忽略大小写");
-            if ui.button("清空").clicked() {
+            if ui
+                .add_sized([64.0, 36.0], eframe::egui::Button::new("清空"))
+                .clicked()
+            {
                 self.view.query.clear();
             }
         });
@@ -695,8 +704,8 @@ impl Downloads {
                                 let was_selected = selected;
                                 ui.allocate_ui_with_layout(
                                     eframe::egui::vec2(self.columns.main_widths[0] as f32, 54.0),
-                                    eframe::egui::Layout::left_to_right(
-                                        eframe::egui::Align::Center,
+                                    eframe::egui::Layout::centered_and_justified(
+                                        eframe::egui::Direction::LeftToRight,
                                     ),
                                     |ui| {
                                         if ui.checkbox(&mut selected, "").changed() {
@@ -719,13 +728,18 @@ impl Downloads {
                                 };
                                 ui.allocate_ui_with_layout(
                                     eframe::egui::vec2(self.columns.main_widths[1] as f32, 54.0),
-                                    eframe::egui::Layout::left_to_right(
-                                        eframe::egui::Align::Center,
+                                    eframe::egui::Layout::centered_and_justified(
+                                        eframe::egui::Direction::LeftToRight,
                                     ),
                                     |ui| {
-                                        ui.add(eframe::egui::Label::new(name).truncate())
-                                            .on_hover_text(&task.name)
-                                            .context_menu(|ui| {
+                                        ui.add(
+                                            eframe::egui::Label::new(name)
+                                                .truncate()
+                                                .halign(eframe::egui::Align::Center),
+                                        )
+                                        .on_hover_text(&task.name)
+                                        .context_menu(
+                                            |ui| {
                                                 if matches!(
                                                     task.state,
                                                     State::Queued
@@ -756,13 +770,14 @@ impl Downloads {
                                                     action = Some((index, 3));
                                                     ui.close_menu();
                                                 }
-                                            });
+                                            },
+                                        );
                                     },
                                 );
                                 ui.allocate_ui_with_layout(
                                     eframe::egui::vec2(self.columns.main_widths[2] as f32, 54.0),
-                                    eframe::egui::Layout::left_to_right(
-                                        eframe::egui::Align::Center,
+                                    eframe::egui::Layout::centered_and_justified(
+                                        eframe::egui::Direction::LeftToRight,
                                     ),
                                     |ui| show_state(ui, task.state),
                                 );
@@ -811,8 +826,12 @@ impl Downloads {
                                                 eframe::egui::Align::Center,
                                             ),
                                             |ui| {
-                                                ui.add(eframe::egui::Label::new(&text).truncate())
-                                                    .on_hover_text(text);
+                                                ui.add(
+                                                    eframe::egui::Label::new(&text)
+                                                        .truncate()
+                                                        .halign(eframe::egui::Align::Center),
+                                                )
+                                                .on_hover_text(text);
                                             },
                                         );
                                     }
