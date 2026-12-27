@@ -1,4 +1,7 @@
-use crate::search::{rank_files, start_link, start_search, ModelFile, SearchHandle, Source};
+use crate::search::{
+    bare_repository, rank_files, start_link, start_repository, start_search, ModelFile,
+    SearchHandle, Source,
+};
 use eframe::egui::{self, Color32, Layout, RichText, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
@@ -10,6 +13,16 @@ fn source_enabled(source: Source, settings: &crate::settings::Settings) -> bool 
         Source::Civitai => settings.search_civitai,
         Source::Direct => true,
     }
+}
+
+fn enabled_repository_sources(settings: &crate::settings::Settings) -> Vec<Source> {
+    [
+        (Source::HuggingFace, settings.search_huggingface),
+        (Source::ModelScope, settings.search_modelscope),
+    ]
+    .into_iter()
+    .filter_map(|(source, enabled)| enabled.then_some(source))
+    .collect()
 }
 
 #[derive(Default)]
@@ -28,19 +41,27 @@ pub struct SearchUi {
 }
 
 impl SearchUi {
-    fn submit(&mut self) {
+    fn submit(&mut self, settings: &crate::settings::Settings) {
         let query = self.query.trim().to_owned();
         if query.is_empty() {
             return;
         }
-        let is_link = query.starts_with("https://")
-            || query.starts_with("http://")
-            || crate::search::bare_repository(&query);
-        self.expected = if is_link { 1 } else { Source::ALL.len() };
+        let is_repository = bare_repository(&query);
+        let is_url = query.starts_with("https://") || query.starts_with("http://");
+        let repository_sources = enabled_repository_sources(settings);
+        self.expected = if is_repository {
+            repository_sources.len().max(1)
+        } else if is_url {
+            1
+        } else {
+            Source::ALL.len()
+        };
         self.browse_directory.clear();
         self.show_auxiliary = false;
         self.directory_cache.clear();
-        self.handle = Some(if is_link {
+        self.handle = Some(if is_repository {
+            start_repository(query.clone(), repository_sources)
+        } else if is_url {
             start_link(query.clone())
         } else {
             start_search(query.clone())
@@ -133,7 +154,7 @@ impl SearchUi {
             })
             .inner;
         if submit {
-            self.submit();
+            self.submit(settings);
         }
         ui.add_space(4.0);
         ui.allocate_ui_with_layout(
@@ -172,41 +193,45 @@ impl SearchUi {
         );
         ui.add_space(16.0);
         let mut enqueue = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("搜索结果").strong());
-            if self.handle.is_some() {
-                ui.spinner();
-                ui.label(format!(
-                    "已完成 {}/{} 个来源",
-                    self.completed, self.expected
-                ));
-            } else if !self.submitted.is_empty() {
-                ui.label(format!("{} 个文件", self.files.len()));
-            }
-            if !self.files.is_empty() {
-                if ui.button("全选").clicked() {
-                    if self.expected == 1 {
-                        if let Some((indices, _)) = self.directory_cache.get(&self.browse_directory)
-                        {
-                            self.selected.extend(
-                                indices
-                                    .iter()
-                                    .copied()
-                                    .filter(|&i| crate::search::is_weight(&self.files[i].path)),
-                            );
-                        }
-                    } else {
-                        self.selected.extend(0..self.files.len());
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 36.0),
+            Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
+            |ui| {
+                ui.label(RichText::new("搜索结果").strong());
+                if self.handle.is_some() {
+                    ui.spinner();
+                    ui.label(format!(
+                        "已完成 {}/{} 个来源",
+                        self.completed, self.expected
+                    ));
+                } else if !self.submitted.is_empty() {
+                    ui.label(format!("{} 个文件", self.files.len()));
+                }
+                if !self.files.is_empty() {
+                    if ui.button("全选").clicked() {
+                        let indices: Vec<usize> = if self.expected == 1 {
+                            self.directory_cache
+                                .get(&self.browse_directory)
+                                .map(|(indices, _)| indices.clone())
+                                .unwrap_or_default()
+                        } else {
+                            (0..self.files.len()).collect()
+                        };
+                        self.selected.extend(
+                            indices
+                                .into_iter()
+                                .filter(|&i| crate::search::is_weight(&self.files[i].path)),
+                        );
                     }
+                    if ui.button("清除选择").clicked() {
+                        self.selected.clear();
+                    }
+                    enqueue = ui
+                        .add_enabled(!self.selected.is_empty(), egui::Button::new("加入下载队列"))
+                        .clicked();
                 }
-                if ui.button("清除选择").clicked() {
-                    self.selected.clear();
-                }
-                enqueue = ui
-                    .add_enabled(!self.selected.is_empty(), egui::Button::new("加入下载队列"))
-                    .clicked();
-            }
-        });
+            },
+        );
         if enqueue {
             let files = self
                 .selected
@@ -238,32 +263,36 @@ impl SearchUi {
             return None;
         }
         if self.expected == 1 {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("目录：/{}", self.browse_directory));
-                ui.checkbox(&mut self.show_auxiliary, "显示辅助文件");
-                if !self.browse_directory.is_empty() && ui.button("上一级").clicked() {
-                    self.browse_directory = self
-                        .browse_directory
-                        .rsplit_once('/')
-                        .map(|(parent, _)| parent.to_owned())
-                        .unwrap_or_default();
-                }
-                let folders = self
-                    .directory_cache
-                    .get(&self.browse_directory)
-                    .map(|(_, folders)| folders.clone())
-                    .unwrap_or_default();
-                for folder in folders {
-                    if ui.button(format!("目录 · {folder}")).clicked() {
-                        self.browse_directory = if self.browse_directory.is_empty() {
-                            folder
-                        } else {
-                            format!("{}/{}", self.browse_directory, folder)
-                        };
-                        break;
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 36.0),
+                Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
+                |ui| {
+                    ui.label(format!("目录：/{}", self.browse_directory));
+                    ui.checkbox(&mut self.show_auxiliary, "显示辅助文件");
+                    if !self.browse_directory.is_empty() && ui.button("上一级").clicked() {
+                        self.browse_directory = self
+                            .browse_directory
+                            .rsplit_once('/')
+                            .map(|(parent, _)| parent.to_owned())
+                            .unwrap_or_default();
                     }
-                }
-            });
+                    let folders = self
+                        .directory_cache
+                        .get(&self.browse_directory)
+                        .map(|(_, folders)| folders.clone())
+                        .unwrap_or_default();
+                    for folder in folders {
+                        if ui.button(format!("目录 · {folder}")).clicked() {
+                            self.browse_directory = if self.browse_directory.is_empty() {
+                                folder
+                            } else {
+                                format!("{}/{}", self.browse_directory, folder)
+                            };
+                            break;
+                        }
+                    }
+                },
+            );
         }
         let checkbox_width = 32.0;
         let table_width = (ui.available_width() - checkbox_width - 48.0).max(500.0);
@@ -470,6 +499,15 @@ mod tests {
         assert!(source_enabled(Source::HuggingFace, &settings));
         assert!(!source_enabled(Source::ModelScope, &settings));
         assert!(source_enabled(Source::Civitai, &settings));
+        assert_eq!(
+            enabled_repository_sources(&settings),
+            vec![Source::HuggingFace]
+        );
+        settings.search_modelscope = true;
+        assert_eq!(
+            enabled_repository_sources(&settings),
+            vec![Source::HuggingFace, Source::ModelScope]
+        );
     }
 
     #[test]

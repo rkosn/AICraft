@@ -440,6 +440,93 @@ pub fn start_search(query: String) -> SearchHandle {
     }
 }
 
+pub fn start_repository(input: String, sources: Vec<Source>) -> SearchHandle {
+    let (tx, results) = mpsc::channel();
+    let (cancel, cancelled) = oneshot::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build();
+        let Ok(runtime) = runtime else {
+            let error = runtime.err().unwrap().to_string();
+            for source in sources {
+                let _ = tx.send(SearchResult {
+                    source,
+                    files: Vec::new(),
+                    warning: Some(format!("无法启动搜索任务：{error}")),
+                });
+            }
+            return;
+        };
+
+        runtime.block_on(async move {
+            if sources.is_empty() {
+                let _ = tx.send(SearchResult {
+                    source: Source::ModelScope,
+                    files: Vec::new(),
+                    warning: Some("请至少启用 Hugging Face 或魔塔平台".into()),
+                });
+                return;
+            }
+            let client = match Client::builder().timeout(Duration::from_secs(60)).build() {
+                Ok(client) => client,
+                Err(error) => {
+                    for source in sources {
+                        let _ = tx.send(SearchResult {
+                            source,
+                            files: Vec::new(),
+                            warning: Some(format!("无法创建 HTTP 客户端：{error}")),
+                        });
+                    }
+                    return;
+                }
+            };
+            let mut tasks = JoinSet::new();
+            for source in sources {
+                let client = client.clone();
+                let repo = Repository {
+                    name: input.rsplit('/').next().unwrap_or(&input).to_owned(),
+                    id: input.clone(),
+                    revision: if source == Source::HuggingFace {
+                        "main"
+                    } else {
+                        "master"
+                    }
+                    .into(),
+                    downloads: 0,
+                };
+                tasks.spawn(async move {
+                    let result = list_files_pages(&client, source, &repo, 1000).await;
+                    (source, result)
+                });
+            }
+            let mut cancelled = cancelled;
+            while !tasks.is_empty() {
+                tokio::select! {
+                    result = tasks.join_next() => {
+                        let Some(Ok((source, result))) = result else { continue };
+                        let (files, warning) = match result {
+                            Ok(mut files) => {
+                                for file in &mut files {
+                                    file.relevance = 100;
+                                }
+                                (files, None)
+                            }
+                            Err(error) => (Vec::new(), Some(error)),
+                        };
+                        let _ = tx.send(SearchResult { source, files, warning });
+                    }
+                    _ = &mut cancelled => return,
+                }
+            }
+        });
+    });
+    SearchHandle {
+        results,
+        cancel: Some(cancel),
+    }
+}
+
 async fn run_search(query: String, tx: Sender<SearchResult>) {
     let client = match Client::builder()
         .timeout(Duration::from_secs(25))
