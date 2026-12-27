@@ -25,6 +25,23 @@ fn enabled_repository_sources(settings: &crate::settings::Settings) -> Vec<Sourc
     .collect()
 }
 
+fn files_for_context_download(
+    files: &[ModelFile],
+    selected: &HashSet<usize>,
+    current: usize,
+) -> Vec<ModelFile> {
+    let indices: Box<dyn Iterator<Item = usize> + '_> = if selected.contains(&current) {
+        Box::new(selected.iter().copied())
+    } else {
+        Box::new(std::iter::once(current))
+    };
+    indices
+        .filter_map(|index| files.get(index))
+        .filter(|file| crate::search::is_weight(&file.path))
+        .cloned()
+        .collect()
+}
+
 #[derive(Default)]
 pub struct SearchUi {
     query: String,
@@ -193,6 +210,7 @@ impl SearchUi {
         );
         ui.add_space(16.0);
         let mut enqueue = false;
+        let mut context_enqueue = None;
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), 36.0),
             Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
@@ -391,6 +409,21 @@ impl SearchUi {
                             }
                         }
                         label.context_menu(|ui| {
+                            if ui
+                                .add_enabled(weight, egui::Button::new("下载所选"))
+                                .clicked()
+                            {
+                                context_enqueue = Some(files_for_context_download(
+                                    &self.files,
+                                    &self.selected,
+                                    index,
+                                ));
+                                ui.close_menu();
+                            }
+                            if ui.button("打开链接").clicked() {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(file.url.clone()));
+                                ui.close_menu();
+                            }
                             if ui.button("复制文件链接").clicked() {
                                 ui.ctx().copy_text(file.url.clone());
                                 ui.close_menu();
@@ -408,6 +441,10 @@ impl SearchUi {
                     });
                 }
             });
+        if let Some(files) = context_enqueue {
+            self.selected.clear();
+            return Some(files);
+        }
         None
     }
 }
@@ -532,6 +569,59 @@ mod tests {
         assert_eq!(
             display_file_name(r"split_files\diffusion_models\anima-aesthetic.safetensors"),
             "anima-aesthetic.safetensors"
+        );
+    }
+
+    #[test]
+    fn context_download_uses_selected_weights_or_clicked_weight() {
+        let files = vec![
+            ModelFile {
+                source: Source::ModelScope,
+                model: "model".into(),
+                repository: "org/model".into(),
+                path: "model.safetensors".into(),
+                size: Some(1),
+                sha256: None,
+                downloads: 0,
+                url: "https://example.com/model.safetensors".into(),
+                relevance: 100,
+            },
+            ModelFile {
+                source: Source::ModelScope,
+                model: "model".into(),
+                repository: "org/model".into(),
+                path: "config.json".into(),
+                size: Some(1),
+                sha256: None,
+                downloads: 0,
+                url: "https://example.com/config.json".into(),
+                relevance: 100,
+            },
+            ModelFile {
+                source: Source::HuggingFace,
+                model: "model".into(),
+                repository: "org/model".into(),
+                path: "second.gguf".into(),
+                size: Some(1),
+                sha256: None,
+                downloads: 0,
+                url: "https://example.com/second.gguf".into(),
+                relevance: 100,
+            },
+        ];
+        assert_eq!(
+            files_for_context_download(&files, &HashSet::from([0, 1]), 0)
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["model.safetensors"]
+        );
+        assert_eq!(
+            files_for_context_download(&files, &HashSet::from([0, 2]), 0)
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["model.safetensors", "second.gguf"]
         );
     }
 

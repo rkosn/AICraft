@@ -765,6 +765,10 @@ impl Downloads {
                                                     action = Some((index, 1));
                                                     ui.close_menu();
                                                 }
+                                                if ui.button("打开文件所在目录").clicked() {
+                                                    action = Some((index, 4));
+                                                    ui.close_menu();
+                                                }
                                                 if ui
                                                     .add_enabled(
                                                         self.controls.is_empty() && !self.deleting,
@@ -853,7 +857,7 @@ impl Downloads {
                     }
                     ui.label(eframe::egui::RichText::new(&task.name).strong())
                         .context_menu(|ui| {
-                            if ui.button("打开文件位置").clicked() {
+                            if ui.button("打开文件所在目录").clicked() {
                                 if let Some(parent) = task.target.parent() {
                                     if let Err(error) = std::process::Command::new("explorer.exe")
                                         .arg(parent)
@@ -985,6 +989,16 @@ impl Downloads {
                 0 => self.pause(index),
                 1 => self.resume(index),
                 2 => self.cancel(index),
+                4 => {
+                    if let Some(parent) = self.tasks[index].target.parent() {
+                        if let Err(error) = std::process::Command::new("explorer.exe")
+                            .arg(parent)
+                            .spawn()
+                        {
+                            self.message = Some(format!("打开目录失败：{error}"));
+                        }
+                    }
+                }
                 _ => {
                     self.pending_delete = Some(index);
                     self.delete_local = false;
