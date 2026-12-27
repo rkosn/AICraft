@@ -270,6 +270,7 @@ impl TaskView {
                         .color(eframe::egui::Color32::WHITE),
                 )
                 .frame(false)
+                .fill(crate::theme::table_header(ui.visuals().dark_mode))
                 .min_size(eframe::egui::vec2(72.0, 32.0)),
             )
             .clicked()
@@ -567,22 +568,16 @@ impl Downloads {
                     eframe::egui::Grid::new("download_rows")
                         .striped(true)
                         .show(ui, |ui| {
-                            let header = eframe::egui::Rect::from_min_size(
-                                ui.cursor().min,
-                                eframe::egui::vec2(ui.available_width(), 40.0),
-                            );
-                            ui.painter().rect_filled(
-                                header,
-                                4,
-                                crate::theme::table_header(ui.visuals().dark_mode),
-                            );
+                            let header_fill = crate::theme::table_header(ui.visuals().dark_mode);
                             ui.add_sized(
-                                [36.0, 32.0],
-                                eframe::egui::Label::new(
+                                [48.0, 32.0],
+                                eframe::egui::Button::new(
                                     eframe::egui::RichText::new("选择")
                                         .strong()
                                         .color(eframe::egui::Color32::WHITE),
-                                ),
+                                )
+                                .fill(header_fill)
+                                .frame(false),
                             );
                             self.view.sort_header(ui, 0, "文件名");
                             self.view.sort_header(ui, 3, "状态");
@@ -599,15 +594,16 @@ impl Downloads {
                                         continue;
                                     }
                                     ui.add_sized(
-                                        [self.columns.widths[column] as f32, 20.0],
-                                        eframe::egui::Label::new(
+                                        [self.columns.widths[column] as f32, 32.0],
+                                        eframe::egui::Button::new(
                                             eframe::egui::RichText::new(
                                                 ["保存位置", "速度", "剩余时间"][column],
                                             )
                                             .strong()
                                             .color(eframe::egui::Color32::WHITE),
                                         )
-                                        .truncate(),
+                                        .fill(header_fill)
+                                        .frame(false),
                                     );
                                 }
                             }
