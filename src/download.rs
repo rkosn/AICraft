@@ -92,6 +92,7 @@ pub struct Downloads {
 #[derive(Default)]
 struct TaskView {
     filter: usize,
+    query: String,
     sort: usize,
     descending: bool,
     selected: HashSet<usize>,
@@ -130,8 +131,12 @@ impl TaskView {
     }
 
     fn indices(&self, tasks: &[Task]) -> Vec<usize> {
+        let query = self.query.trim().to_lowercase();
         let mut rows: Vec<_> = (0..tasks.len())
             .filter(|&i| {
+                if !query.is_empty() && !tasks[i].name.to_lowercase().contains(&query) {
+                    return false;
+                }
                 let state = tasks[i].state;
                 match self.filter {
                     1 => state == State::Downloading,
@@ -298,6 +303,14 @@ impl Downloads {
             ui.colored_label(eframe::egui::Color32::DARK_RED, message);
         }
         ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("查找文件");
+            ui.text_edit_singleline(&mut self.view.query)
+                .on_hover_text("按文件名搜索，忽略大小写");
+            if ui.button("清空").clicked() {
+                self.view.query.clear();
+            }
+        });
         ui.horizontal(|ui| {
             eframe::egui::ComboBox::from_id_salt("task_filter")
                 .selected_text(
@@ -1817,6 +1830,12 @@ mod tests {
         second.speed = 2.0;
         let tasks = vec![task, second];
         let mut view = TaskView::default();
+        view.query = " B ".into();
+        assert_eq!(view.indices(&tasks), vec![1]);
+        view.filter = 3;
+        assert!(view.indices(&tasks).is_empty());
+        view.filter = 0;
+        view.query.clear();
         view.sort_by_column(4);
         assert_eq!(view.indices(&tasks), vec![0, 1]);
         view.sort_by_column(4);
