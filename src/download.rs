@@ -647,8 +647,21 @@ impl Downloads {
                 self.confirm_selected_delete = true;
             }
         });
-        if self.confirm_selected_delete {
-            eframe::egui::Modal::new(eframe::egui::Id::new("confirm_selected_delete_modal"))
+        if self
+            .pending_delete
+            .is_some_and(|index| index >= self.tasks.len())
+        {
+            self.pending_delete = None;
+        }
+        let deleting_one = self.pending_delete;
+        let single_name = deleting_one
+            .and_then(|index| self.tasks.get(index))
+            .map(|task| task.name.clone());
+        let single_is_complete = deleting_one
+            .and_then(|index| self.tasks.get(index))
+            .is_some_and(|task| task.state == State::Complete);
+        if self.confirm_selected_delete || deleting_one.is_some() {
+            eframe::egui::Modal::new(eframe::egui::Id::new("delete_records_modal"))
                 .frame(
                     eframe::egui::Frame::popup(ui.style())
                         .inner_margin(eframe::egui::Margin::same(20))
@@ -659,7 +672,7 @@ impl Downloads {
                         )),
                 )
                 .show(ui.ctx(), |ui| {
-                    ui.set_min_width(360.0);
+                    ui.set_min_width(380.0);
                     ui.horizontal(|ui| {
                         let (icon, _) = ui.allocate_exact_size(
                             eframe::egui::vec2(40.0, 40.0),
@@ -679,14 +692,35 @@ impl Downloads {
                         );
                         ui.add_space(8.0);
                         ui.vertical(|ui| {
-                            ui.heading("删除所选记录？");
+                            ui.heading(if deleting_one.is_some() {
+                                "删除下载记录？"
+                            } else {
+                                "删除所选记录？"
+                            });
                             ui.add_space(3.0);
-                            ui.label("这些下载任务记录将被删除。");
-                            ui.label(
-                                eframe::egui::RichText::new("已下载的本地文件会保留。").weak(),
-                            );
+                            if let Some(name) = &single_name {
+                                ui.label(eframe::egui::RichText::new(name).strong());
+                                ui.add_space(4.0);
+                                ui.label("删除该任务记录？");
+                            } else {
+                                ui.label("这些下载任务记录将被删除。");
+                                ui.label(
+                                    eframe::egui::RichText::new("已下载的本地文件会保留。").weak(),
+                                );
+                            }
                         });
                     });
+                    if deleting_one.is_some() {
+                        ui.add_space(12.0);
+                        ui.checkbox(
+                            &mut self.delete_local,
+                            if single_is_complete {
+                                "同时删除本地文件"
+                            } else {
+                                "同时清理下载临时文件"
+                            },
+                        );
+                    }
                     ui.add_space(18.0);
                     ui.separator();
                     ui.add_space(10.0);
@@ -697,18 +731,30 @@ impl Downloads {
                                 .add_enabled(
                                     self.controls.is_empty() && !self.deleting,
                                     eframe::egui::Button::new(
-                                        eframe::egui::RichText::new("确认删除")
-                                            .color(eframe::egui::Color32::WHITE),
+                                        eframe::egui::RichText::new(if deleting_one.is_some() {
+                                            "删除记录"
+                                        } else {
+                                            "删除所选"
+                                        })
+                                        .color(eframe::egui::Color32::WHITE),
                                     )
                                     .fill(eframe::egui::Color32::from_rgb(183, 57, 49)),
                                 )
                                 .clicked()
                             {
-                                self.delete_selected_records();
-                                self.confirm_selected_delete = false;
+                                if let Some(index) = deleting_one {
+                                    self.delete_task(index, self.delete_local);
+                                    self.pending_delete = None;
+                                    self.delete_local = false;
+                                } else {
+                                    self.delete_selected_records();
+                                    self.confirm_selected_delete = false;
+                                }
                             }
                             if ui.button("取消").clicked() {
                                 self.confirm_selected_delete = false;
+                                self.pending_delete = None;
+                                self.delete_local = false;
                             }
                         },
                     );
@@ -1041,43 +1087,6 @@ impl Downloads {
                     self.pending_delete = Some(index);
                     self.delete_local = false;
                 }
-            }
-        }
-        if let Some(index) = self.pending_delete {
-            if let Some(task) = self.tasks.get(index) {
-                let name = task.name.clone();
-                let complete = task.state == State::Complete;
-                eframe::egui::Window::new("删除下载记录")
-                    .collapsible(false)
-                    .resizable(false)
-                    .show(ui.ctx(), |ui| {
-                        ui.label(name);
-                        ui.checkbox(
-                            &mut self.delete_local,
-                            if complete {
-                                "同时删除本地文件"
-                            } else {
-                                "同时清理下载临时文件"
-                            },
-                        );
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(
-                                    self.controls.is_empty() && !self.deleting,
-                                    eframe::egui::Button::new("确认删除"),
-                                )
-                                .clicked()
-                            {
-                                self.delete_task(index, self.delete_local);
-                                self.pending_delete = None;
-                            }
-                            if ui.button("取消").clicked() {
-                                self.pending_delete = None;
-                            }
-                        });
-                    });
-            } else {
-                self.pending_delete = None;
             }
         }
     }
@@ -2318,6 +2327,30 @@ mod tests {
     fn selected_delete_confirmation_renders_as_modal() {
         let mut downloads = Downloads::default();
         downloads.confirm_selected_delete = true;
+        let ctx = eframe::egui::Context::default();
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
+        });
+        assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn single_delete_confirmation_renders_as_modal() {
+        let mut downloads = Downloads::default();
+        downloads.tasks.push(Task {
+            name: "model.safetensors".into(),
+            url: String::new(),
+            target: PathBuf::from("model.safetensors"),
+            state: State::Complete,
+            received: 1,
+            total: Some(1),
+            sha256: None,
+            overwrite: false,
+            chunk_threads: 1,
+            error: None,
+            speed: 0.0,
+        });
+        downloads.pending_delete = Some(0);
         let ctx = eframe::egui::Context::default();
         let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
