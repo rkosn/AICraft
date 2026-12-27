@@ -140,7 +140,7 @@ impl Default for TaskColumns {
         Self {
             sort: 0,
             descending: false,
-            table_view: false,
+            table_view: true,
             location: true,
             speed: true,
             remaining: true,

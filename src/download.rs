@@ -60,6 +60,7 @@ fn default_chunk_threads() -> usize {
 
 enum Event {
     Progress(usize, u64, Option<u64>, f64),
+    Segments(usize, Vec<(u64, u64)>),
     Retrying(usize, u8),
     Started(usize),
     Finished(usize, State, Option<String>),
@@ -75,6 +76,7 @@ pub struct Downloads {
     pub columns: crate::settings::TaskColumns,
     history: PathBuf,
     controls: HashMap<usize, Arc<AtomicU8>>,
+    segments: HashMap<usize, Vec<(u64, u64)>>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     pub message: Option<String>,
@@ -122,6 +124,52 @@ fn show_state(ui: &mut eframe::egui::Ui, state: State) {
             _ => state.label().to_owned(),
         };
         ui.label(label);
+    });
+}
+
+fn show_progress(ui: &mut eframe::egui::Ui, task: &Task, segments: Option<&Vec<(u64, u64)>>) {
+    use eframe::egui::{self, Color32};
+    ui.vertical(|ui| {
+        ui.add(
+            egui::ProgressBar::new(task_fraction(task) as f32)
+                .fill(state_color(task.state))
+                .show_percentage(),
+        );
+        if let Some(segments) = segments.filter(|s| !s.is_empty()) {
+            ui.label(
+                egui::RichText::new(format!("{} 个分块线程", segments.len()))
+                    .small()
+                    .weak(),
+            );
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width().min(320.0), 8.0),
+                egui::Sense::hover(),
+            );
+            let width = rect.width() / segments.len() as f32;
+            let mut details = Vec::new();
+            for (i, &(received, total)) in segments.iter().enumerate() {
+                let left = rect.left() + width * i as f32;
+                let cell = egui::Rect::from_min_max(
+                    egui::pos2(left, rect.top()),
+                    egui::pos2(left + (width - 2.0).max(0.0), rect.bottom()),
+                );
+                ui.painter()
+                    .rect_filled(cell, 2, ui.visuals().widgets.inactive.bg_fill);
+                let fraction = if total == 0 {
+                    0.0
+                } else {
+                    (received as f64 / total as f64).clamp(0.0, 1.0)
+                };
+                let filled = egui::Rect::from_min_size(
+                    cell.min,
+                    egui::vec2(cell.width() * fraction as f32, cell.height()),
+                );
+                ui.painter()
+                    .rect_filled(filled, 2, Color32::from_rgb(49, 145, 174));
+                details.push(format!("线程 {}：{:.0}%", i + 1, fraction * 100.0));
+            }
+            response.on_hover_text(details.join("\n"));
+        }
     });
 }
 
@@ -239,6 +287,7 @@ impl Default for Downloads {
             columns: crate::settings::TaskColumns::default(),
             history,
             controls: HashMap::new(),
+            segments: HashMap::new(),
             tx,
             rx,
             message: None,
@@ -510,11 +559,7 @@ impl Downloads {
                                     }
                                 });
                                 show_state(ui, task.state);
-                                ui.add(
-                                    eframe::egui::ProgressBar::new(task_fraction(task) as f32)
-                                        .fill(state_color(task.state))
-                                        .show_percentage(),
-                                );
+                                show_progress(ui, task, self.segments.get(&index));
                                 for column in self.columns.order {
                                     let text = match column {
                                         0 if self.columns.location => {
@@ -612,11 +657,7 @@ impl Downloads {
                             })
                         })
                         .unwrap_or_else(|| "—".into());
-                    ui.add(
-                        eframe::egui::ProgressBar::new(task_fraction(task) as f32)
-                            .fill(state_color(task.state))
-                            .show_percentage(),
-                    );
+                    show_progress(ui, task, self.segments.get(&index));
                     ui.horizontal_wrapped(|ui| {
                         for column in self.columns.order {
                             let width = self.columns.widths[column] as f32;
@@ -919,6 +960,9 @@ impl Downloads {
         let mut progressed = false;
         for event in self.rx.try_iter() {
             match event {
+                Event::Segments(i, segments) => {
+                    self.segments.insert(i, segments);
+                }
                 Event::Progress(i, received, total, speed) => {
                     progressed = true;
                     self.tasks[i].received = received;
@@ -932,6 +976,7 @@ impl Downloads {
                 }
                 Event::Started(i) => self.tasks[i].state = State::Downloading,
                 Event::Finished(i, state, error) => {
+                    self.segments.remove(&i);
                     crate::settings::log(&format!(
                         "下载任务 {}：{}",
                         self.tasks[i].name,
@@ -1605,6 +1650,7 @@ async fn segmented(
         return SegmentResult::Fallback;
     }
     let received = Arc::new(AtomicU64::new(0));
+    let segment_counts: Vec<_> = (0..threads).map(|_| Arc::new(AtomicU64::new(0))).collect();
     let mut workers = tokio::task::JoinSet::new();
     for segment in 0..threads {
         let start = total * segment as u64 / threads as u64;
@@ -1617,6 +1663,8 @@ async fn segmented(
             existing = 0;
         }
         received.fetch_add(existing, Ordering::Relaxed);
+        segment_counts[segment].store(existing, Ordering::Relaxed);
+        let segment_count = segment_counts[segment].clone();
         let client = client.clone();
         let url = url.to_owned();
         let tag = tag.clone();
@@ -1661,6 +1709,7 @@ async fn segmented(
                     return Err(());
                 }
                 file.write_all(&chunk).map_err(|_| ())?;
+                segment_count.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             }
             if count != end - start + 1 {
@@ -1687,6 +1736,12 @@ async fn segmented(
                     _ => {}
                 }
                 let count = received.load(Ordering::Relaxed);
+                let segments = segment_counts.iter().enumerate().map(|(i, count)| {
+                    let length = total * (i as u64 + 1) / threads as u64
+                        - total * i as u64 / threads as u64;
+                    (count.load(Ordering::Relaxed), length)
+                }).collect();
+                let _ = tx.send(Event::Segments(index, segments));
                 let _ = tx.send(Event::Progress(index, count, Some(total),
                     (count - sample) as f64 / last.elapsed().as_secs_f64()));
                 sample = count;
@@ -1876,6 +1931,31 @@ mod tests {
         assert_ne!(state_color(State::Complete), state_color(State::Failed));
         assert_ne!(state_color(State::Downloading), state_color(State::Paused));
         assert_eq!(state_color(State::Failed), state_color(State::Interrupted));
+    }
+
+    #[test]
+    fn segmented_progress_renders() {
+        let task = Task {
+            name: "model".into(),
+            url: String::new(),
+            target: PathBuf::new(),
+            state: State::Downloading,
+            received: 50,
+            total: Some(100),
+            sha256: None,
+            overwrite: false,
+            chunk_threads: 2,
+            error: None,
+            speed: 0.0,
+        };
+        let segments = vec![(20, 50), (30, 50)];
+        let ctx = eframe::egui::Context::default();
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                show_progress(ui, &task, Some(&segments));
+            });
+        });
+        assert!(!output.shapes.is_empty());
     }
 
     #[test]
@@ -2099,6 +2179,7 @@ mod tests {
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::new(),
+            segments: HashMap::new(),
             tx,
             rx,
             message: None,
@@ -2163,6 +2244,7 @@ mod tests {
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::from([(1, control.clone())]),
+            segments: HashMap::new(),
             tx,
             rx,
             message: None,

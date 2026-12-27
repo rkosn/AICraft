@@ -130,11 +130,19 @@ pub struct App {
     log_view: Option<Result<String, String>>,
     plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
     plugin_manager: plugins::Manager,
+    plugin_tab: PluginTab,
     pending_uninstall: Option<std::path::PathBuf>,
     path_picker: Option<(
         settings::PathField,
         std::sync::mpsc::Receiver<Result<Option<String>, String>>,
     )>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PluginTab {
+    #[default]
+    Installed,
+    Search,
 }
 
 impl Default for App {
@@ -157,6 +165,7 @@ impl Default for App {
             log_view: None,
             plugin_list: None,
             plugin_manager: plugins::Manager::default(),
+            plugin_tab: PluginTab::default(),
             pending_uninstall: None,
             path_picker: None,
         }
@@ -312,24 +321,14 @@ impl eframe::App for App {
                     ui.label(egui::RichText::new("搜索和管理自定义节点").weak());
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.plugin_manager.query)
-                                .hint_text("关键词或 GitHub / GitLab 仓库地址")
-                                .desired_width(400.0),
+                        ui.selectable_value(
+                            &mut self.plugin_tab,
+                            PluginTab::Installed,
+                            "已安装节点",
                         );
-                        if ui
-                            .add_enabled(
-                                !self.plugin_manager.busy,
-                                egui::Button::new(
-                                    egui::RichText::new("搜索仓库").color(egui::Color32::WHITE),
-                                )
-                                .fill(egui::Color32::from_rgb(31, 105, 128)),
-                            )
-                            .clicked()
-                        {
-                            self.plugin_manager.search();
-                        }
+                        ui.selectable_value(&mut self.plugin_tab, PluginTab::Search, "搜索安装");
                     });
+                    ui.separator();
                     if let Some(message) = &self.plugin_manager.message {
                         ui.label(message);
                     }
@@ -361,162 +360,191 @@ impl eframe::App for App {
                                 });
                         });
                     }
-                    let mut install = None;
-                    if !self.plugin_manager.results.is_empty() {
-                        egui::ScrollArea::vertical()
-                            .id_salt("plugin_search_results")
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                for repo in &self.plugin_manager.results {
-                                    ui.group(|ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(&repo.name).strong());
-                                            if ui
-                                                .add_enabled(
-                                                    !self.plugin_manager.busy,
-                                                    egui::Button::new("安装"),
-                                                )
-                                                .clicked()
-                                            {
-                                                install = Some(repo.url.clone());
-                                            }
-                                        });
-                                        ui.label(egui::RichText::new(&repo.description).weak());
-                                    });
-                                    ui.add_space(8.0);
-                                }
-                            });
-                    }
-                    if let Some(url) = install {
-                        self.plugin_manager.install(
-                            std::path::Path::new(&self.settings.comfy_root),
-                            &url,
-                            self.settings
-                                .auto_install_comfy_dependencies
-                                .then(|| std::path::Path::new(&self.settings.comfy_python)),
-                        );
-                    }
-                    ui.add_space(16.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                    section_heading(ui, "已安装的自定义节点");
-                    if ui.button("刷新列表").clicked() {
-                        self.plugin_list = None;
-                    }
-                    if self.plugin_list.is_none() {
-                        self.plugin_list = Some(plugins::installed(std::path::Path::new(
-                            &self.settings.comfy_root,
-                        )));
-                    }
-                    match self.plugin_list.as_ref().unwrap() {
-                        Err(error) => {
-                            ui.label(error);
-                            if ui.button("前往设置").clicked() {
-                                self.page = Page::Settings;
+                    if self.plugin_tab == PluginTab::Search {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.plugin_manager.query)
+                                    .hint_text("关键词或 GitHub / GitLab 仓库地址")
+                                    .desired_width(400.0),
+                            );
+                            if ui
+                                .add_enabled(
+                                    !self.plugin_manager.busy,
+                                    egui::Button::new(
+                                        egui::RichText::new("搜索仓库").color(egui::Color32::WHITE),
+                                    )
+                                    .fill(egui::Color32::from_rgb(31, 105, 128)),
+                                )
+                                .clicked()
+                            {
+                                self.plugin_manager.search();
                             }
-                        }
-                        Ok(list) if list.is_empty() => {
-                            plugin_empty_state(ui);
-                        }
-                        Ok(list) => {
-                            egui::ScrollArea::vertical().show(ui, |ui| {
-                                for plugin in list {
-                                    ui.group(|ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(egui::RichText::new(&plugin.name).strong());
-                                        ui.label(
-                                            egui::RichText::new(plugin.path.display().to_string())
-                                                .weak(),
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{} · {} 个依赖文件",
-                                                if plugin.git {
-                                                    "Git 仓库"
-                                                } else {
-                                                    "本地目录"
-                                                },
-                                                plugin.requirements.len()
-                                            ))
-                                            .small()
-                                            .weak(),
-                                        );
-                                        if plugin.git
-                                            && ui
-                                                .add_enabled(
-                                                    !self.plugin_manager.busy,
-                                                    egui::Button::new("更新"),
-                                                )
-                                                .clicked()
-                                        {
-                                            self.plugin_manager.update(plugin);
-                                        }
-                                        ui.horizontal(|ui| {
-                                            if ui
-                                                .add_enabled(
-                                                    !self.plugin_manager.busy
-                                                        && plugin.requirements.iter().any(|p| {
-                                                            p.file_name().is_some_and(|n| {
-                                                                n == "requirements.txt"
-                                                            })
-                                                        }),
-                                                    egui::Button::new("安装依赖"),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.plugin_manager.install_dependencies(
-                                                    std::path::Path::new(
-                                                        &self.settings.comfy_python,
-                                                    ),
-                                                    plugin,
-                                                );
-                                            }
-                                            if ui
-                                                .add_enabled(
-                                                    !self.plugin_manager.busy,
-                                                    egui::Button::new("卸载"),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.pending_uninstall = Some(plugin.path.clone());
-                                            }
-                                        });
-                                        if self.pending_uninstall.as_ref() == Some(&plugin.path) {
-                                            ui.label("将永久删除此插件目录及其中的文件。");
+                        });
+                        let mut install = None;
+                        if !self.plugin_manager.results.is_empty() {
+                            egui::ScrollArea::vertical()
+                                .id_salt("plugin_search_results")
+                                .max_height(220.0)
+                                .show(ui, |ui| {
+                                    for repo in &self.plugin_manager.results {
+                                        ui.group(|ui| {
+                                            ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(&repo.name).strong());
                                                 if ui
                                                     .add_enabled(
                                                         !self.plugin_manager.busy,
-                                                        egui::Button::new("确认卸载"),
+                                                        egui::Button::new("安装"),
                                                     )
                                                     .clicked()
                                                 {
-                                                    self.plugin_manager.uninstall(
-                                                        std::path::Path::new(
-                                                            &self.settings.comfy_root,
-                                                        ),
-                                                        &plugin.path,
-                                                    );
-                                                    self.pending_uninstall = None;
-                                                }
-                                                if ui.button("取消").clicked() {
-                                                    self.pending_uninstall = None;
+                                                    install = Some(repo.url.clone());
                                                 }
                                             });
-                                        }
-                                        if let Some(modified) = plugin.modified {
-                                            if let Ok(age) = modified.elapsed() {
-                                                ui.label(format!(
-                                                    "修改于 {} 天前",
-                                                    age.as_secs() / 86400
-                                                ));
-                                            }
-                                        }
-                                    });
-                                    ui.add_space(8.0);
+                                            ui.label(egui::RichText::new(&repo.description).weak());
+                                        });
+                                        ui.add_space(8.0);
+                                    }
+                                });
+                        }
+                        if let Some(url) = install {
+                            self.plugin_manager.install(
+                                std::path::Path::new(&self.settings.comfy_root),
+                                &url,
+                                self.settings
+                                    .auto_install_comfy_dependencies
+                                    .then(|| std::path::Path::new(&self.settings.comfy_python)),
+                            );
+                        }
+                    }
+                    if self.plugin_tab == PluginTab::Installed {
+                        ui.add_space(16.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        section_heading(ui, "已安装的自定义节点");
+                        if ui.button("刷新列表").clicked() {
+                            self.plugin_list = None;
+                        }
+                        if self.plugin_list.is_none() {
+                            self.plugin_list = Some(plugins::installed(std::path::Path::new(
+                                &self.settings.comfy_root,
+                            )));
+                        }
+                        match self.plugin_list.as_ref().unwrap() {
+                            Err(error) => {
+                                ui.label(error);
+                                if ui.button("前往设置").clicked() {
+                                    self.page = Page::Settings;
                                 }
-                            });
+                            }
+                            Ok(list) if list.is_empty() => {
+                                plugin_empty_state(ui);
+                            }
+                            Ok(list) => {
+                                egui::ScrollArea::vertical().show(ui, |ui| {
+                                    for plugin in list {
+                                        ui.group(|ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(egui::RichText::new(&plugin.name).strong());
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    plugin.path.display().to_string(),
+                                                )
+                                                .weak(),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} · {} 个依赖文件",
+                                                    if plugin.git {
+                                                        "Git 仓库"
+                                                    } else {
+                                                        "本地目录"
+                                                    },
+                                                    plugin.requirements.len()
+                                                ))
+                                                .small()
+                                                .weak(),
+                                            );
+                                            if plugin.git
+                                                && ui
+                                                    .add_enabled(
+                                                        !self.plugin_manager.busy,
+                                                        egui::Button::new("更新"),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                self.plugin_manager.update(plugin);
+                                            }
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .add_enabled(
+                                                        !self.plugin_manager.busy
+                                                            && plugin.requirements.iter().any(
+                                                                |p| {
+                                                                    p.file_name().is_some_and(|n| {
+                                                                        n == "requirements.txt"
+                                                                    })
+                                                                },
+                                                            ),
+                                                        egui::Button::new("安装依赖"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.plugin_manager.install_dependencies(
+                                                        std::path::Path::new(
+                                                            &self.settings.comfy_python,
+                                                        ),
+                                                        plugin,
+                                                    );
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        !self.plugin_manager.busy,
+                                                        egui::Button::new("卸载"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.pending_uninstall =
+                                                        Some(plugin.path.clone());
+                                                }
+                                            });
+                                            if self.pending_uninstall.as_ref() == Some(&plugin.path)
+                                            {
+                                                ui.label("将永久删除此插件目录及其中的文件。");
+                                                ui.horizontal(|ui| {
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.plugin_manager.busy,
+                                                            egui::Button::new("确认卸载"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.plugin_manager.uninstall(
+                                                            std::path::Path::new(
+                                                                &self.settings.comfy_root,
+                                                            ),
+                                                            &plugin.path,
+                                                        );
+                                                        self.pending_uninstall = None;
+                                                    }
+                                                    if ui.button("取消").clicked() {
+                                                        self.pending_uninstall = None;
+                                                    }
+                                                });
+                                            }
+                                            if let Some(modified) = plugin.modified {
+                                                if let Ok(age) = modified.elapsed() {
+                                                    ui.label(format!(
+                                                        "修改于 {} 天前",
+                                                        age.as_secs() / 86400
+                                                    ));
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(8.0);
+                                    }
+                                });
+                            }
                         }
                     }
                 } else if self.page == Page::Settings {
@@ -723,6 +751,15 @@ mod tests {
             Page::ALL.iter().map(|page| page.title()).collect();
         assert_eq!(titles.len(), 4);
         assert!(Page::ALL.iter().all(|page| !page.description().is_empty()));
+    }
+
+    #[test]
+    fn plugin_tabs_are_exclusive() {
+        let mut tab = PluginTab::default();
+        assert!(tab == PluginTab::Installed);
+        tab = PluginTab::Search;
+        assert!(tab != PluginTab::Installed);
+        assert!(tab == PluginTab::Search);
     }
 
     #[test]
