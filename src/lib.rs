@@ -8,6 +8,12 @@ pub mod settings;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
+fn settings_section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(title).size(18.0).strong());
+    ui.add_space(8.0);
+}
+
 // Visual polish adapted from unslop by Damir Sokolovsky, CC BY 4.0.
 fn navigation_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: egui::Color32) {
     let p = |x: f32, y: f32| rect.min + egui::vec2(x, y);
@@ -468,13 +474,12 @@ impl eframe::App for App {
                     ui.heading(egui::RichText::new("设置").size(24.0));
                     ui.label(egui::RichText::new("配置保存目录和应用偏好").weak());
                     ui.add_space(16.0);
-                    ui.add_space(16.0);
                     egui::ScrollArea::vertical()
                         .max_height(ui.available_height() - 48.0)
                         .show(ui, |ui| {
                             ui.group(|ui| {
                                 ui.set_width(ui.available_width());
-                                ui.strong("文件保存");
+                                settings_section(ui, "文件保存");
                                 ui.horizontal(|ui| {
                                     ui.label("Hugging Face 下载源");
                                     ui.radio_value(&mut self.settings.hf_mirror, false, "官网");
@@ -492,10 +497,10 @@ impl eframe::App for App {
                                     self.path_picker = Some((field, settings::choose_path(field)));
                                 }
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(12.0);
                             ui.group(|ui| {
                                 ui.set_width(ui.available_width());
-                                ui.strong("ComfyUI 环境");
+                                settings_section(ui, "ComfyUI 环境");
                                 ui.label("ComfyUI 根目录");
                                 ui.text_edit_singleline(&mut self.settings.comfy_root);
                                 if self.path_picker.is_none()
@@ -516,10 +521,10 @@ impl eframe::App for App {
                                     "安装插件后自动安装 requirements.txt",
                                 );
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(12.0);
                             ui.group(|ui| {
                                 ui.set_width(ui.available_width());
-                                ui.strong("下载并发");
+                                settings_section(ui, "下载并发");
                                 ui.add(
                                     egui::Slider::new(&mut self.settings.concurrency, 1..=8)
                                         .text("同时下载文件数"),
@@ -529,10 +534,10 @@ impl eframe::App for App {
                                         .text("单文件分块线程数"),
                                 );
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(12.0);
                             ui.group(|ui| {
                                 ui.set_width(ui.available_width());
-                                ui.strong("界面");
+                                settings_section(ui, "界面");
                                 ui.checkbox(&mut self.settings.dark, "深色主题");
                                 ui.label("下载列表显示");
                                 ui.checkbox(
@@ -564,16 +569,26 @@ impl eframe::App for App {
                                         }
                                     });
                                 }
-                                ui.label(format!("日志文件：{}", settings::log_file().display()));
-                                if ui.button("打开日志目录").clicked() {
-                                    if let Err(error) = settings::open_log_directory() {
-                                        self.settings_message =
-                                            Some(format!("打开日志目录失败：{error}"));
+                            });
+                            ui.add_space(12.0);
+                            ui.group(|ui| {
+                                ui.set_width(ui.available_width());
+                                settings_section(ui, "日志");
+                                ui.label(
+                                    egui::RichText::new(settings::log_file().display().to_string())
+                                        .weak(),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui.button("打开日志目录").clicked() {
+                                        if let Err(error) = settings::open_log_directory() {
+                                            self.settings_message =
+                                                Some(format!("打开日志目录失败：{error}"));
+                                        }
                                     }
-                                }
-                                if ui.button("查看 / 刷新最近日志").clicked() {
-                                    self.log_view = Some(settings::recent_log());
-                                }
+                                    if ui.button("查看 / 刷新最近日志").clicked() {
+                                        self.log_view = Some(settings::recent_log());
+                                    }
+                                });
                                 if let Some(log) = &self.log_view {
                                     match log {
                                         Ok(text) if text.is_empty() => {
@@ -602,7 +617,15 @@ impl eframe::App for App {
                         self.settings = settings::Settings::default();
                         self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
                     }
-                    if ui.button("应用并保存").clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("应用并保存").color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(31, 105, 128)),
+                        )
+                        .clicked()
+                    {
                         match self.settings.validated() {
                             Err(error) => self.settings_message = Some(error),
                             Ok(settings) => match settings.save() {
@@ -667,5 +690,16 @@ mod tests {
         );
         assert!(row.contains_rect(icon));
         assert_eq!(icon.center().y, row.center().y);
+    }
+
+    #[test]
+    fn settings_section_renders_heading() {
+        let ctx = egui::Context::default();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                settings_section(ui, "文件保存");
+            });
+        });
+        assert!(!output.shapes.is_empty());
     }
 }
