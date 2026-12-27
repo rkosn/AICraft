@@ -575,10 +575,13 @@ impl Downloads {
                                 4,
                                 crate::theme::table_header(ui.visuals().dark_mode),
                             );
-                            ui.label(
-                                eframe::egui::RichText::new("选择")
-                                    .strong()
-                                    .color(eframe::egui::Color32::WHITE),
+                            ui.add_sized(
+                                [36.0, 32.0],
+                                eframe::egui::Label::new(
+                                    eframe::egui::RichText::new("选择")
+                                        .strong()
+                                        .color(eframe::egui::Color32::WHITE),
+                                ),
                             );
                             self.view.sort_header(ui, 0, "文件");
                             self.view.sort_header(ui, 3, "状态");
@@ -612,7 +615,13 @@ impl Downloads {
                                 let task = &self.tasks[index];
                                 let mut selected = self.view.selected.contains(&index);
                                 let was_selected = selected;
-                                if ui.checkbox(&mut selected, "").changed() {
+                                if ui
+                                    .add_sized(
+                                        [36.0, 28.0],
+                                        eframe::egui::Checkbox::new(&mut selected, ""),
+                                    )
+                                    .changed()
+                                {
                                     if selected {
                                         self.view.selected.insert(index);
                                     } else {

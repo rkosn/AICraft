@@ -76,19 +76,31 @@ impl SearchUi {
         self.poll(ui.ctx());
         let submit = ui
             .horizontal(|ui| {
-                let width = (ui.available_width() - 120.0).clamp(160.0, 640.0);
-                let input = ui.add_sized(
-                    [width, 36.0],
-                    egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("输入模型关键词或粘贴仓库链接"),
-                );
-                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let button = egui::Button::new(RichText::new("搜索").color(Color32::WHITE))
-                    .fill(Color32::from_rgb(31, 105, 128));
-                let clicked = ui
-                    .add_enabled(!self.query.trim().is_empty(), button)
-                    .clicked();
-                enter || clicked
+                let width = (ui.available_width() - 104.0).max(180.0);
+                let mut submit = false;
+                ui.group(|ui| {
+                    ui.set_min_height(48.0);
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("⌕").size(22.0).color(crate::theme::accent()));
+                        let input = ui.add_sized(
+                            [ui.available_width(), 36.0],
+                            egui::TextEdit::singleline(&mut self.query)
+                                .frame(false)
+                                .hint_text("搜索模型名称、仓库或文件名"),
+                        );
+                        submit =
+                            input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    });
+                });
+                submit
+                    || ui
+                        .add_sized(
+                            [88.0, 48.0],
+                            egui::Button::new(RichText::new("搜索").color(Color32::WHITE))
+                                .fill(crate::theme::accent()),
+                        )
+                        .clicked()
             })
             .inner;
         if submit {
@@ -213,7 +225,7 @@ impl SearchUi {
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         Vec2::new(checkbox_width, 32.0),
-                        egui::Label::new(RichText::new("选").color(Color32::WHITE)),
+                        egui::Label::new(RichText::new("选择").color(Color32::WHITE)),
                     );
                     for (title, width) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
                         .into_iter()
