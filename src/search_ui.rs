@@ -92,34 +92,36 @@ impl SearchUi {
             .horizontal(|ui| {
                 let width = (ui.available_width() - 104.0).clamp(360.0, 560.0);
                 let mut submit = false;
-                ui.group(|ui| {
-                    ui.set_min_height(36.0);
-                    ui.set_width(width);
-                    ui.horizontal(|ui| {
-                        let (icon, _) =
-                            ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-                        ui.painter().circle_stroke(
-                            icon.center() - Vec2::new(1.5, 1.5),
-                            6.0,
-                            egui::Stroke::new(1.6_f32, crate::theme::accent()),
-                        );
-                        ui.painter().line_segment(
-                            [
-                                icon.center() + Vec2::new(3.0, 3.0),
-                                icon.center() + Vec2::new(8.0, 8.0),
-                            ],
-                            egui::Stroke::new(1.6_f32, crate::theme::accent()),
-                        );
-                        let input = ui.add_sized(
-                            [ui.available_width(), 28.0],
-                            egui::TextEdit::singleline(&mut self.query)
-                                .frame(false)
-                                .hint_text("搜索模型名称、仓库或文件名"),
-                        );
-                        submit =
-                            input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.set_height(32.0);
+                        ui.set_width(width);
+                        ui.horizontal(|ui| {
+                            let (icon, _) =
+                                ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+                            ui.painter().circle_stroke(
+                                icon.center() - Vec2::new(1.5, 1.5),
+                                6.0,
+                                egui::Stroke::new(1.6_f32, crate::theme::accent()),
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    icon.center() + Vec2::new(3.0, 3.0),
+                                    icon.center() + Vec2::new(8.0, 8.0),
+                                ],
+                                egui::Stroke::new(1.6_f32, crate::theme::accent()),
+                            );
+                            let input = ui.add_sized(
+                                [ui.available_width(), 24.0],
+                                egui::TextEdit::singleline(&mut self.query)
+                                    .frame(false)
+                                    .hint_text("搜索模型名称、仓库或文件名"),
+                            );
+                            submit =
+                                input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        });
                     });
-                });
                 submit
                     || ui
                         .add_sized(
