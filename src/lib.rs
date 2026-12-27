@@ -157,7 +157,8 @@ enum PluginTab {
 
 impl Default for App {
     fn default() -> Self {
-        let settings = settings::Settings::load();
+        let mut settings = settings::Settings::load();
+        settings.task_columns.table_view = true;
         let mut downloads = download::Downloads::default();
         downloads.directory = settings.directory.clone();
         downloads.concurrency = settings.concurrency;
@@ -621,10 +622,6 @@ impl eframe::App for App {
                                 section_heading(ui, "界面");
                                 ui.checkbox(&mut self.settings.dark, "深色主题");
                                 ui.label("下载列表显示");
-                                ui.checkbox(
-                                    &mut self.settings.task_columns.table_view,
-                                    "使用表格视图",
-                                );
                                 ui.checkbox(&mut self.settings.task_columns.location, "保存位置");
                                 ui.checkbox(&mut self.settings.task_columns.speed, "下载速度");
                                 ui.checkbox(&mut self.settings.task_columns.remaining, "剩余时间");

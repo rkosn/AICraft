@@ -262,7 +262,15 @@ impl TaskView {
         } else {
             " ↑"
         };
-        if ui.button(format!("{label}{suffix}")).clicked() {
+        if ui
+            .add(
+                eframe::egui::Button::new(
+                    eframe::egui::RichText::new(format!("{label}{suffix}")).strong(),
+                )
+                .frame(false),
+            )
+            .clicked()
+        {
             self.sort_by_column(column);
         }
     }
@@ -556,7 +564,16 @@ impl Downloads {
                     eframe::egui::Grid::new("download_rows")
                         .striped(true)
                         .show(ui, |ui| {
-                            ui.label("选择");
+                            let header = eframe::egui::Rect::from_min_size(
+                                ui.cursor().min,
+                                eframe::egui::vec2(ui.available_width(), 40.0),
+                            );
+                            ui.painter().rect_filled(
+                                header,
+                                4,
+                                crate::theme::table_header(ui.visuals().dark_mode),
+                            );
+                            ui.label(eframe::egui::RichText::new("选择").strong());
                             self.view.sort_header(ui, 0, "文件");
                             self.view.sort_header(ui, 3, "状态");
                             self.view.sort_header(ui, 4, "进度");
@@ -584,6 +601,7 @@ impl Downloads {
                             for index in self.view.indices(&self.tasks) {
                                 let task = &self.tasks[index];
                                 let mut selected = self.view.selected.contains(&index);
+                                let was_selected = selected;
                                 if ui.checkbox(&mut selected, "").changed() {
                                     if selected {
                                         self.view.selected.insert(index);
@@ -591,7 +609,16 @@ impl Downloads {
                                         self.view.selected.remove(&index);
                                     }
                                 }
-                                ui.label(&task.name).context_menu(|ui| {
+                                let name = if was_selected {
+                                    eframe::egui::RichText::new(&task.name)
+                                        .background_color(crate::theme::table_selected(
+                                            ui.visuals().dark_mode,
+                                        ))
+                                        .strong()
+                                } else {
+                                    eframe::egui::RichText::new(&task.name).strong()
+                                };
+                                ui.label(name).context_menu(|ui| {
                                     if matches!(
                                         task.state,
                                         State::Queued | State::Downloading | State::Retrying(_)

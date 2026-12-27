@@ -4,6 +4,30 @@ pub fn accent() -> Color32 {
     Color32::from_rgb(24, 105, 125)
 }
 
+pub fn table_header(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(48, 58, 68)
+    } else {
+        Color32::from_rgb(219, 229, 235)
+    }
+}
+
+pub fn table_stripe(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(39, 45, 53)
+    } else {
+        Color32::from_rgb(235, 241, 245)
+    }
+}
+
+pub fn table_selected(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(37, 72, 83)
+    } else {
+        Color32::from_rgb(207, 230, 237)
+    }
+}
+
 pub fn sidebar(dark: bool) -> Color32 {
     if dark {
         Color32::from_rgb(25, 29, 34)
@@ -40,6 +64,7 @@ pub fn style(ctx: &egui::Context, dark: bool) -> egui::Style {
         Color32::from_rgb(31, 42, 51)
     };
     visuals.panel_fill = canvas;
+    visuals.faint_bg_color = table_stripe(dark);
     visuals.window_fill = surface;
     visuals.override_text_color = None;
     visuals.selection.bg_fill = accent();
@@ -91,5 +116,9 @@ mod tests {
         assert_ne!(light.visuals.panel_fill, dark.visuals.panel_fill);
         assert_ne!(sidebar(false), light.visuals.panel_fill);
         assert_ne!(sidebar(true), dark.visuals.panel_fill);
+        for dark in [false, true] {
+            assert_ne!(table_header(dark), table_stripe(dark));
+            assert_ne!(table_selected(dark), table_stripe(dark));
+        }
     }
 }

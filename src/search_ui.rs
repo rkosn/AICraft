@@ -197,6 +197,13 @@ impl SearchUi {
             available * 0.13,
             available * 0.10,
         ];
+        let header =
+            egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0));
+        ui.painter().rect_filled(
+            header,
+            4,
+            crate::theme::table_header(ui.visuals().dark_mode),
+        );
         ui.horizontal(|ui| {
             ui.allocate_space(Vec2::new(24.0, 32.0));
             for (title, width) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
@@ -218,6 +225,7 @@ impl SearchUi {
                 } else {
                     (0..self.files.len()).collect()
                 };
+                let mut visible_row = 0;
                 for index in indices {
                     let file = &self.files[index];
                     let weight = crate::search::is_weight(&file.path);
@@ -226,19 +234,16 @@ impl SearchUi {
                     }
                     let row_start = ui.cursor().min;
                     let background =
-                        egui::Rect::from_min_size(row_start, Vec2::new(ui.available_width(), 36.0));
+                        egui::Rect::from_min_size(row_start, Vec2::new(ui.available_width(), 40.0));
                     let fill = if self.selected.contains(&index) {
-                        if ui.visuals().dark_mode {
-                            Color32::from_rgb(35, 65, 75)
-                        } else {
-                            Color32::from_rgb(217, 235, 240)
-                        }
-                    } else if index % 2 == 0 {
-                        ui.visuals().faint_bg_color
+                        crate::theme::table_selected(ui.visuals().dark_mode)
+                    } else if visible_row % 2 == 0 {
+                        crate::theme::table_stripe(ui.visuals().dark_mode)
                     } else {
                         Color32::TRANSPARENT
                     };
-                    ui.painter().rect_filled(background, 4, fill);
+                    visible_row += 1;
+                    ui.painter().rect_filled(background, 0, fill);
                     ui.horizontal(|ui| {
                         let mut checked = self.selected.contains(&index);
                         let checkbox = ui
@@ -353,7 +358,7 @@ fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
         Layout::left_to_right(Align::Center),
         |ui| {
             let label_text = if heading {
-                RichText::new(text).strong().weak()
+                RichText::new(text).strong()
             } else {
                 RichText::new(text)
             };
