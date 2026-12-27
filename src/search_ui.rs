@@ -189,13 +189,14 @@ impl SearchUi {
                 }
             });
         }
-        let available = (ui.available_width() - 64.0).max(500.0);
+        let checkbox_width = 32.0;
+        let table_width = (ui.available_width() - checkbox_width).max(500.0);
         let widths = [
-            available * 0.32,
-            available * 0.25,
-            available * 0.17,
-            available * 0.13,
-            available * 0.10,
+            table_width * 0.36,
+            table_width * 0.26,
+            table_width * 0.14,
+            table_width * 0.12,
+            table_width * 0.12,
         ];
         let header =
             egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0));
@@ -206,7 +207,7 @@ impl SearchUi {
         );
         ui.horizontal(|ui| {
             ui.add_sized(
-                Vec2::new(24.0, 32.0),
+                Vec2::new(checkbox_width, 32.0),
                 egui::Label::new(RichText::new("选").color(Color32::WHITE)),
             );
             for (title, width) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
@@ -251,7 +252,7 @@ impl SearchUi {
                         let mut checked = self.selected.contains(&index);
                         let checkbox = ui
                             .allocate_ui_with_layout(
-                                Vec2::new(24.0, 32.0),
+                                Vec2::new(checkbox_width, 32.0),
                                 Layout::centered_and_justified(egui::Direction::LeftToRight),
                                 |ui| ui.add_enabled(weight, egui::Checkbox::new(&mut checked, "")),
                             )
@@ -263,13 +264,14 @@ impl SearchUi {
                                 self.selected.remove(&index);
                             }
                         }
+                        let name = file.path.rsplit('/').next().unwrap_or(&file.path);
                         let label = ui
                             .allocate_ui_with_layout(
                                 Vec2::new(widths[0], 32.0),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
                                     ui.add(
-                                        egui::Label::new(RichText::new(&file.path).strong())
+                                        egui::Label::new(RichText::new(name).strong())
                                             .truncate()
                                             .sense(egui::Sense::click()),
                                     )
