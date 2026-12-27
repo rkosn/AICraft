@@ -93,7 +93,7 @@ impl SearchUi {
                 let width = (ui.available_width() - 104.0).clamp(360.0, 560.0);
                 let mut submit = false;
                 ui.group(|ui| {
-                    ui.set_min_height(40.0);
+                    ui.set_min_height(36.0);
                     ui.set_width(width);
                     ui.horizontal(|ui| {
                         let (icon, _) =
@@ -111,7 +111,7 @@ impl SearchUi {
                             egui::Stroke::new(1.6_f32, crate::theme::accent()),
                         );
                         let input = ui.add_sized(
-                            [ui.available_width(), 32.0],
+                            [ui.available_width(), 28.0],
                             egui::TextEdit::singleline(&mut self.query)
                                 .frame(false)
                                 .hint_text("搜索模型名称、仓库或文件名"),
@@ -123,7 +123,7 @@ impl SearchUi {
                 submit
                     || ui
                         .add_sized(
-                            [80.0, 40.0],
+                            [80.0, 36.0],
                             egui::Button::new(RichText::new("搜索").color(Color32::WHITE))
                                 .fill(crate::theme::accent()),
                         )
@@ -134,32 +134,34 @@ impl SearchUi {
             self.submit();
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("显示平台").small().weak());
-            ui.checkbox(
-                &mut settings.search_huggingface,
-                RichText::new("Hugging Face").small(),
-            );
-            ui.checkbox(
-                &mut settings.search_modelscope,
-                RichText::new("魔塔").small(),
-            );
-            ui.checkbox(
-                &mut settings.search_civitai,
-                RichText::new("Civitai").small(),
-            );
-            egui::ComboBox::from_id_salt("search_platform_priority")
-                .width(132.0)
-                .selected_text(format!(
-                    "优先平台 · {}",
-                    Source::ALL[settings.search_priority.min(2)].label()
-                ))
-                .show_ui(ui, |ui| {
-                    for (index, source) in Source::ALL.iter().enumerate() {
-                        ui.selectable_value(&mut settings.search_priority, index, source.label());
-                    }
-                });
-        });
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 32.0),
+            Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(RichText::new("显示平台").weak());
+                ui.checkbox(
+                    &mut settings.search_huggingface,
+                    RichText::new("Hugging Face"),
+                );
+                ui.checkbox(&mut settings.search_modelscope, RichText::new("魔塔"));
+                ui.checkbox(&mut settings.search_civitai, RichText::new("Civitai"));
+                egui::ComboBox::from_id_salt("search_platform_priority")
+                    .width(132.0)
+                    .selected_text(format!(
+                        "优先平台 · {}",
+                        Source::ALL[settings.search_priority.min(2)].label()
+                    ))
+                    .show_ui(ui, |ui| {
+                        for (index, source) in Source::ALL.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut settings.search_priority,
+                                index,
+                                source.label(),
+                            );
+                        }
+                    });
+            },
+        );
         ui.add_space(16.0);
         let mut enqueue = false;
         ui.horizontal(|ui| {
