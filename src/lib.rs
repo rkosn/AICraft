@@ -308,9 +308,29 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 page_heading(ui, self.page);
                 if self.page == Page::Models {
-                    if let Some(files) = self.search.show(ui, &self.downloads.directory) {
+                    let old_platforms = (
+                        self.settings.search_huggingface,
+                        self.settings.search_modelscope,
+                        self.settings.search_civitai,
+                        self.settings.search_priority,
+                    );
+                    if let Some(files) =
+                        self.search
+                            .show(ui, &self.downloads.directory, &mut self.settings)
+                    {
                         self.downloads.enqueue(files);
                         self.page = Page::Downloads;
+                    }
+                    let new_platforms = (
+                        self.settings.search_huggingface,
+                        self.settings.search_modelscope,
+                        self.settings.search_civitai,
+                        self.settings.search_priority,
+                    );
+                    if old_platforms != new_platforms {
+                        if let Err(error) = self.settings.save() {
+                            self.settings_message = Some(format!("保存平台偏好失败：{error}"));
+                        }
                     }
                 } else if self.page == Page::Downloads {
                     self.downloads.show(ui);
@@ -572,6 +592,26 @@ impl eframe::App for App {
                                     );
                                 });
                                 ui.label("默认保存目录");
+                                section_heading(ui, "模型搜索平台");
+                                ui.checkbox(&mut self.settings.search_huggingface, "Hugging Face");
+                                ui.checkbox(&mut self.settings.search_modelscope, "魔塔");
+                                ui.checkbox(&mut self.settings.search_civitai, "Civitai");
+                                egui::ComboBox::from_label("优先显示")
+                                    .selected_text(
+                                        ["Hugging Face", "魔塔", "Civitai"]
+                                            [self.settings.search_priority],
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for (i, label) in
+                                            ["Hugging Face", "魔塔", "Civitai"].iter().enumerate()
+                                        {
+                                            ui.selectable_value(
+                                                &mut self.settings.search_priority,
+                                                i,
+                                                *label,
+                                            );
+                                        }
+                                    });
                                 ui.text_edit_singleline(&mut self.settings.directory);
                                 if self.path_picker.is_none() && ui.button("选择保存目录").clicked()
                                 {

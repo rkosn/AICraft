@@ -3,6 +3,15 @@ use eframe::egui::{self, Color32, Layout, RichText, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
+fn source_enabled(source: Source, settings: &crate::settings::Settings) -> bool {
+    match source {
+        Source::HuggingFace => settings.search_huggingface,
+        Source::ModelScope => settings.search_modelscope,
+        Source::Civitai => settings.search_civitai,
+        Source::Direct => true,
+    }
+}
+
 #[derive(Default)]
 pub struct SearchUi {
     query: String,
@@ -72,7 +81,12 @@ impl SearchUi {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, directory: &str) -> Option<Vec<ModelFile>> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        directory: &str,
+        settings: &mut crate::settings::Settings,
+    ) -> Option<Vec<ModelFile>> {
         self.poll(ui.ctx());
         let submit = ui
             .horizontal(|ui| {
@@ -82,7 +96,20 @@ impl SearchUi {
                     ui.set_min_height(48.0);
                     ui.set_width(width);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("⌕").size(22.0).color(crate::theme::accent()));
+                        let (icon, _) =
+                            ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+                        ui.painter().circle_stroke(
+                            icon.center() - Vec2::new(1.5, 1.5),
+                            6.0,
+                            egui::Stroke::new(1.6_f32, crate::theme::accent()),
+                        );
+                        ui.painter().line_segment(
+                            [
+                                icon.center() + Vec2::new(3.0, 3.0),
+                                icon.center() + Vec2::new(8.0, 8.0),
+                            ],
+                            egui::Stroke::new(1.6_f32, crate::theme::accent()),
+                        );
                         let input = ui.add_sized(
                             [ui.available_width(), 36.0],
                             egui::TextEdit::singleline(&mut self.query)
@@ -106,6 +133,22 @@ impl SearchUi {
         if submit {
             self.submit();
         }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("平台").weak());
+            ui.checkbox(&mut settings.search_huggingface, "Hugging Face");
+            ui.checkbox(&mut settings.search_modelscope, "魔塔");
+            ui.checkbox(&mut settings.search_civitai, "Civitai");
+            egui::ComboBox::from_id_salt("search_platform_priority")
+                .selected_text(format!(
+                    "优先：{}",
+                    Source::ALL[settings.search_priority.min(2)].label()
+                ))
+                .show_ui(ui, |ui| {
+                    for (index, source) in Source::ALL.iter().enumerate() {
+                        ui.selectable_value(&mut settings.search_priority, index, source.label());
+                    }
+                });
+        });
         ui.add_space(16.0);
         let mut enqueue = false;
         ui.horizontal(|ui| {
@@ -235,7 +278,7 @@ impl SearchUi {
                     }
                 });
                 ui.add_space(4.0);
-                let indices = if self.expected == 1 {
+                let mut indices = if self.expected == 1 {
                     self.directory_cache
                         .get(&self.browse_directory)
                         .map(|(rows, _)| rows.clone())
@@ -243,6 +286,11 @@ impl SearchUi {
                 } else {
                     (0..self.files.len()).collect()
                 };
+                if self.expected != 1 {
+                    indices.retain(|&i| source_enabled(self.files[i].source, settings));
+                    let preferred = Source::ALL[settings.search_priority.min(2)];
+                    indices.sort_by_key(|&i| usize::from(self.files[i].source != preferred));
+                }
                 let mut visible_row = 0;
                 for index in indices {
                     let file = &self.files[index];
@@ -393,6 +441,15 @@ fn format_size(size: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_preferences_filter_results() {
+        let mut settings = crate::settings::Settings::default();
+        settings.search_modelscope = false;
+        assert!(source_enabled(Source::HuggingFace, &settings));
+        assert!(!source_enabled(Source::ModelScope, &settings));
+        assert!(source_enabled(Source::Civitai, &settings));
+    }
 
     #[test]
     fn empty_results_render_in_both_states() {

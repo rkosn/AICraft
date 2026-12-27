@@ -111,6 +111,10 @@ pub fn choose_path(field: PathField) -> std::sync::mpsc::Receiver<Result<Option<
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub search_huggingface: bool,
+    pub search_modelscope: bool,
+    pub search_civitai: bool,
+    pub search_priority: usize,
     pub task_columns: TaskColumns,
     pub directory: String,
     pub concurrency: usize,
@@ -172,6 +176,10 @@ impl Default for Settings {
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         Self {
+            search_huggingface: true,
+            search_modelscope: true,
+            search_civitai: true,
+            search_priority: 0,
             task_columns: TaskColumns::default(),
             directory: home.join("Downloads").display().to_string(),
             concurrency: 3,
@@ -209,6 +217,7 @@ impl Settings {
         }
         settings.concurrency = settings.concurrency.clamp(1, 8);
         settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
+        settings.search_priority = settings.search_priority.min(2);
         settings.task_columns.normalize();
         Ok(settings)
     }
@@ -228,6 +237,7 @@ impl Settings {
             .unwrap_or_default();
         settings.concurrency = settings.concurrency.clamp(1, 8);
         settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
+        settings.search_priority = settings.search_priority.min(2);
         settings.task_columns.normalize();
         if !PathBuf::from(&settings.directory).is_absolute() {
             settings.directory = Self::default().directory;
@@ -303,6 +313,10 @@ mod tests {
     #[test]
     fn settings_round_trip_preserves_preferences() {
         let settings = Settings {
+            search_huggingface: true,
+            search_modelscope: false,
+            search_civitai: true,
+            search_priority: 2,
             task_columns: TaskColumns::default(),
             directory: "D:/Models".into(),
             concurrency: 6,
