@@ -648,30 +648,71 @@ impl Downloads {
             }
         });
         if self.confirm_selected_delete {
-            eframe::egui::Modal::new(eframe::egui::Id::new("confirm_selected_delete_modal")).show(
-                ui.ctx(),
-                |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading("删除所选记录？");
-                    ui.label("下载任务记录将被删除，本地文件会保留。");
-                    ui.add_space(8.0);
+            eframe::egui::Modal::new(eframe::egui::Id::new("confirm_selected_delete_modal"))
+                .frame(
+                    eframe::egui::Frame::popup(ui.style())
+                        .inner_margin(eframe::egui::Margin::same(20))
+                        .corner_radius(12.0)
+                        .stroke(eframe::egui::Stroke::new(
+                            1.0_f32,
+                            ui.visuals().widgets.noninteractive.bg_stroke.color,
+                        )),
+                )
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(360.0);
                     ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                self.controls.is_empty() && !self.deleting,
-                                eframe::egui::Button::new("确认删除所选"),
-                            )
-                            .clicked()
-                        {
-                            self.delete_selected_records();
-                            self.confirm_selected_delete = false;
-                        }
-                        if ui.button("取消").clicked() {
-                            self.confirm_selected_delete = false;
-                        }
+                        let (icon, _) = ui.allocate_exact_size(
+                            eframe::egui::vec2(40.0, 40.0),
+                            eframe::egui::Sense::hover(),
+                        );
+                        ui.painter().circle_filled(
+                            icon.center(),
+                            18.0,
+                            eframe::egui::Color32::from_rgb(190, 66, 55),
+                        );
+                        ui.painter().text(
+                            icon.center(),
+                            eframe::egui::Align2::CENTER_CENTER,
+                            "!",
+                            eframe::egui::FontId::proportional(22.0),
+                            eframe::egui::Color32::WHITE,
+                        );
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.heading("删除所选记录？");
+                            ui.add_space(3.0);
+                            ui.label("这些下载任务记录将被删除。");
+                            ui.label(
+                                eframe::egui::RichText::new("已下载的本地文件会保留。").weak(),
+                            );
+                        });
                     });
-                },
-            );
+                    ui.add_space(18.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    ui.with_layout(
+                        eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                        |ui| {
+                            if ui
+                                .add_enabled(
+                                    self.controls.is_empty() && !self.deleting,
+                                    eframe::egui::Button::new(
+                                        eframe::egui::RichText::new("确认删除")
+                                            .color(eframe::egui::Color32::WHITE),
+                                    )
+                                    .fill(eframe::egui::Color32::from_rgb(183, 57, 49)),
+                                )
+                                .clicked()
+                            {
+                                self.delete_selected_records();
+                                self.confirm_selected_delete = false;
+                            }
+                            if ui.button("取消").clicked() {
+                                self.confirm_selected_delete = false;
+                            }
+                        },
+                    );
+                });
         }
         let mut action = None;
         if self.columns.table_view {
