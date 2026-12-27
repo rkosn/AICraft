@@ -206,6 +206,7 @@ impl SearchUi {
             crate::theme::table_header(ui.visuals().dark_mode),
         );
         ui.horizontal(|ui| {
+            ui.add_space(8.0);
             ui.add_sized(
                 Vec2::new(checkbox_width, 32.0),
                 egui::Label::new(RichText::new("选").color(Color32::WHITE)),
