@@ -190,7 +190,7 @@ impl SearchUi {
             });
         }
         let checkbox_width = 32.0;
-        let table_width = (ui.available_width() - checkbox_width).max(500.0);
+        let table_width = (ui.available_width() - checkbox_width - 48.0).max(500.0);
         let widths = [
             table_width * 0.36,
             table_width * 0.26,
@@ -264,7 +264,7 @@ impl SearchUi {
                                 self.selected.remove(&index);
                             }
                         }
-                        let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+                        let name = display_file_name(&file.path);
                         let label = ui
                             .allocate_ui_with_layout(
                                 Vec2::new(widths[0], 32.0),
@@ -357,6 +357,10 @@ fn build_directory_cache(files: &[ModelFile]) -> BTreeMap<String, (Vec<usize>, B
     cache
 }
 
+fn display_file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
     ui.allocate_ui_with_layout(
         Vec2::new(width, 32.0),
@@ -396,6 +400,18 @@ mod tests {
             });
             assert!(!output.shapes.is_empty());
         }
+    }
+
+    #[test]
+    fn displays_filename_for_slash_and_backslash_paths() {
+        assert_eq!(
+            display_file_name("split_files/diffusion_models/anima-aesthetic.safetensors"),
+            "anima-aesthetic.safetensors"
+        );
+        assert_eq!(
+            display_file_name(r"split_files\diffusion_models\anima-aesthetic.safetensors"),
+            "anima-aesthetic.safetensors"
+        );
     }
 
     #[test]
