@@ -14,6 +14,26 @@ fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.add_space(8.0);
 }
 
+fn plugin_empty_state(ui: &mut egui::Ui) {
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+            navigation_icon(
+                ui.painter(),
+                rect,
+                Page::Plugins,
+                egui::Color32::from_rgb(49, 145, 174),
+            );
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("未发现已安装节点").size(18.0).strong());
+            ui.label(egui::RichText::new("搜索仓库以安装自定义节点").weak());
+        });
+        ui.add_space(24.0);
+    });
+}
+
 // Visual polish adapted from unslop by Damir Sokolovsky, CC BY 4.0.
 fn navigation_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: egui::Color32) {
     let p = |x: f32, y: f32| rect.min + egui::vec2(x, y);
@@ -397,7 +417,7 @@ impl eframe::App for App {
                             }
                         }
                         Ok(list) if list.is_empty() => {
-                            ui.label("未发现已安装节点");
+                            plugin_empty_state(ui);
                         }
                         Ok(list) => {
                             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -729,6 +749,15 @@ mod tests {
                 section_heading(ui, "文件保存");
                 section_heading(ui, "已安装的自定义节点");
             });
+        });
+        assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn plugin_empty_state_renders() {
+        let ctx = egui::Context::default();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, plugin_empty_state);
         });
         assert!(!output.shapes.is_empty());
     }
