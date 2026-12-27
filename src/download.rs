@@ -225,6 +225,92 @@ fn show_progress(ui: &mut eframe::egui::Ui, task: &Task, segments: Option<&[Segm
     });
 }
 
+fn show_table_progress(
+    ui: &mut eframe::egui::Ui,
+    task: &Task,
+    segments: Option<&[SegmentProgress]>,
+) {
+    use eframe::egui::{Align2, Color32, FontId, Sense};
+    let bounds = ui.max_rect();
+    let segments = segments.filter(|items| !items.is_empty());
+    let group_height = if segments.is_some() { 46.0 } else { 20.0 };
+    let top = bounds.center().y - group_height / 2.0;
+    let width = (bounds.width() - 24.0).clamp(32.0, 360.0);
+    let bar = eframe::egui::Rect::from_min_size(
+        eframe::egui::pos2(bounds.center().x - width / 2.0, top),
+        eframe::egui::vec2(width, 20.0),
+    );
+    let background = ui.visuals().widgets.inactive.bg_fill;
+    ui.painter().rect_filled(bar, 10.0, background);
+    let fraction = task_fraction(task) as f32;
+    if fraction > 0.0 {
+        ui.painter().rect_filled(
+            eframe::egui::Rect::from_min_size(
+                bar.min,
+                eframe::egui::vec2(bar.width() * fraction, bar.height()),
+            ),
+            10.0,
+            state_color(task.state),
+        );
+    }
+    let percent_color = if ui.visuals().dark_mode {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(31, 42, 50)
+    };
+    ui.painter().text(
+        bar.center(),
+        Align2::CENTER_CENTER,
+        format!("{:.0}%", fraction * 100.0),
+        FontId::proportional(13.0),
+        percent_color,
+    );
+
+    if let Some(segments) = segments {
+        let label_y = bar.bottom() + 8.0;
+        ui.painter().text(
+            eframe::egui::pos2(bounds.center().x, label_y),
+            Align2::CENTER_CENTER,
+            format!("分块进度 · 实际线程 {} 个", segments.len()),
+            FontId::proportional(11.0),
+            ui.visuals().text_color(),
+        );
+        let track = eframe::egui::Rect::from_center_size(
+            eframe::egui::pos2(bounds.center().x, label_y + 13.0),
+            eframe::egui::vec2(width, 8.0),
+        );
+        let cell_width = track.width() / segments.len() as f32;
+        let id = ui.id().with("table-mdm-segment");
+        for (index, segment) in segments.iter().enumerate() {
+            let cell = eframe::egui::Rect::from_min_max(
+                eframe::egui::pos2(track.left() + cell_width * index as f32 + 1.0, track.top()),
+                eframe::egui::pos2(
+                    track.left() + cell_width * (index + 1) as f32 - 1.0,
+                    track.bottom(),
+                ),
+            );
+            ui.painter().rect_filled(cell, 2.0, background);
+            let segment_fraction = segment_fraction(segment);
+            if segment_fraction > 0.0 {
+                ui.painter().rect_filled(
+                    eframe::egui::Rect::from_min_size(
+                        cell.min,
+                        eframe::egui::vec2(cell.width() * segment_fraction as f32, cell.height()),
+                    ),
+                    2.0,
+                    if segment_is_complete(segment) {
+                        Color32::from_rgb(55, 145, 103)
+                    } else {
+                        Color32::from_rgb(49, 145, 174)
+                    },
+                );
+            }
+            ui.interact(cell, id.with(index), Sense::hover())
+                .on_hover_text(segment_detail(index, segment));
+        }
+    }
+}
+
 fn segment_fraction(segment: &SegmentProgress) -> f64 {
     segment
         .total
@@ -686,18 +772,11 @@ impl Downloads {
                                         eframe::egui::Align::Center,
                                     ),
                                     |ui| {
-                                        let segments = self.segments.get(&index).map(Vec::as_slice);
-                                        let content_height =
-                                            if segments.is_some_and(|items| !items.is_empty()) {
-                                                48.0
-                                            } else {
-                                                20.0
-                                            };
-                                        ui.add_space(
-                                            ((ui.available_height() - content_height) / 2.0)
-                                                .max(0.0),
-                                        );
-                                        show_progress(ui, task, segments);
+                                        show_table_progress(
+                                            ui,
+                                            task,
+                                            self.segments.get(&index).map(Vec::as_slice),
+                                        )
                                     },
                                 );
                                 for column in self.columns.order {
@@ -2157,6 +2236,9 @@ mod tests {
         let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, |ui| {
                 show_progress(ui, &task, Some(&segments));
+                ui.allocate_ui(eframe::egui::vec2(260.0, 54.0), |ui| {
+                    show_table_progress(ui, &task, Some(&segments));
+                });
             });
         });
         assert!(!output.shapes.is_empty());
