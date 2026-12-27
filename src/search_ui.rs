@@ -195,7 +195,7 @@ impl SearchUi {
                 }
             });
         }
-        let available = (ui.available_width() - 48.0).max(500.0);
+        let available = (ui.available_width() - 64.0).max(500.0);
         let widths = [
             available * 0.32,
             available * 0.25,
@@ -204,7 +204,7 @@ impl SearchUi {
             available * 0.10,
         ];
         ui.horizontal(|ui| {
-            ui.add_space(24.0);
+            ui.allocate_space(Vec2::new(24.0, 32.0));
             for (title, width) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
                 .into_iter()
                 .zip(widths)
@@ -230,13 +230,31 @@ impl SearchUi {
                     if !weight && !self.show_auxiliary {
                         continue;
                     }
+                    let row_start = ui.cursor().min;
+                    let background =
+                        egui::Rect::from_min_size(row_start, Vec2::new(ui.available_width(), 36.0));
+                    let fill = if self.selected.contains(&index) {
+                        if ui.visuals().dark_mode {
+                            Color32::from_rgb(35, 65, 75)
+                        } else {
+                            Color32::from_rgb(217, 235, 240)
+                        }
+                    } else if index % 2 == 0 {
+                        ui.visuals().faint_bg_color
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect_filled(background, 4, fill);
                     ui.horizontal(|ui| {
-                        ui.add_space(24.0);
                         let mut checked = self.selected.contains(&index);
-                        if ui
-                            .add_enabled(weight, egui::Checkbox::new(&mut checked, ""))
-                            .changed()
-                        {
+                        let checkbox = ui
+                            .allocate_ui_with_layout(
+                                Vec2::new(24.0, 32.0),
+                                Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| ui.add_enabled(weight, egui::Checkbox::new(&mut checked, "")),
+                            )
+                            .inner;
+                        if checkbox.changed() {
                             if checked {
                                 self.selected.insert(index);
                             } else {
@@ -245,7 +263,7 @@ impl SearchUi {
                         }
                         let label = ui
                             .allocate_ui_with_layout(
-                                Vec2::new(widths[0], 28.0),
+                                Vec2::new(widths[0], 32.0),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
                                     ui.add(
@@ -278,7 +296,6 @@ impl SearchUi {
                         cell(ui, widths[3], &format_size(file.size), false);
                         cell(ui, widths[4], &format!("{}%", file.relevance), false);
                     });
-                    ui.separator();
                 }
             });
         None
@@ -316,11 +333,11 @@ fn build_directory_cache(files: &[ModelFile]) -> BTreeMap<String, (Vec<usize>, B
 
 fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
     ui.allocate_ui_with_layout(
-        Vec2::new(width, 28.0),
+        Vec2::new(width, 32.0),
         Layout::left_to_right(Align::Center),
         |ui| {
             let label_text = if heading {
-                RichText::new(text).strong()
+                RichText::new(text).strong().weak()
             } else {
                 RichText::new(text)
             };
