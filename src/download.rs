@@ -58,9 +58,15 @@ fn default_chunk_threads() -> usize {
     4
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SegmentProgress {
+    received: u64,
+    total: Option<u64>,
+}
+
 enum Event {
     Progress(usize, u64, Option<u64>, f64),
-    Segments(usize, Vec<(u64, u64)>),
+    Segments(usize, Vec<SegmentProgress>),
     Retrying(usize, u8),
     Started(usize),
     Finished(usize, State, Option<String>),
@@ -76,7 +82,7 @@ pub struct Downloads {
     pub columns: crate::settings::TaskColumns,
     history: PathBuf,
     controls: HashMap<usize, Arc<AtomicU8>>,
-    segments: HashMap<usize, Vec<(u64, u64)>>,
+    segments: HashMap<usize, Vec<SegmentProgress>>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     pub message: Option<String>,
@@ -127,52 +133,110 @@ fn show_state(ui: &mut eframe::egui::Ui, state: State) {
     });
 }
 
-fn show_progress(ui: &mut eframe::egui::Ui, task: &Task, segments: Option<&Vec<(u64, u64)>>) {
-    use eframe::egui::{self, Color32};
+fn show_progress(ui: &mut eframe::egui::Ui, task: &Task, segments: Option<&[SegmentProgress]>) {
+    use eframe::egui::{self, Color32, RichText, Sense};
     ui.vertical(|ui| {
         ui.add(
             egui::ProgressBar::new(task_fraction(task) as f32)
                 .fill(state_color(task.state))
                 .show_percentage(),
         );
-        if let Some(segments) = segments.filter(|s| !s.is_empty()) {
+        let Some(segments) = segments.filter(|segments| !segments.is_empty()) else {
+            return;
+        };
+
+        let count = segments.len();
+        ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new(format!("{} 个分块线程", segments.len()))
+                RichText::new(format!("分块进度 · 实际线程 {count} 个"))
                     .small()
                     .weak(),
+            )
+            .on_hover_text("悬停每个分块可查看该线程的独立进度");
+        });
+
+        let width = ui.available_width().min(360.0).max(1.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 10.0), Sense::hover());
+        let cell_width = rect.width() / count as f32;
+        let id = ui.id().with("mdm-segment");
+        for (index, segment) in segments.iter().enumerate() {
+            let left = rect.left() + cell_width * index as f32;
+            let gap = (cell_width * 0.12).min(3.0);
+            let cell = egui::Rect::from_min_max(
+                egui::pos2(left + gap / 2.0, rect.top()),
+                egui::pos2(
+                    (left + cell_width - gap / 2.0).max(left + gap / 2.0),
+                    rect.bottom(),
+                ),
             );
-            let (rect, response) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width().min(320.0), 8.0),
-                egui::Sense::hover(),
-            );
-            let width = rect.width() / segments.len() as f32;
-            let mut details = Vec::new();
-            for (i, &(received, total)) in segments.iter().enumerate() {
-                let left = rect.left() + width * i as f32;
-                let cell = egui::Rect::from_min_max(
-                    egui::pos2(left, rect.top()),
-                    egui::pos2(left + (width - 2.0).max(0.0), rect.bottom()),
-                );
-                ui.painter()
-                    .rect_filled(cell, 2, ui.visuals().widgets.inactive.bg_fill);
-                let fraction = if total == 0 {
-                    0.0
-                } else {
-                    (received as f64 / total as f64).clamp(0.0, 1.0)
-                };
+            ui.painter()
+                .rect_filled(cell, 2.0, ui.visuals().widgets.inactive.bg_fill);
+            let fraction = segment_fraction(segment);
+            if fraction > 0.0 {
                 let filled = egui::Rect::from_min_size(
                     cell.min,
                     egui::vec2(cell.width() * fraction as f32, cell.height()),
                 );
-                ui.painter()
-                    .rect_filled(filled, 2, Color32::from_rgb(49, 145, 174));
-                details.push(format!("线程 {}：{:.0}%", i + 1, fraction * 100.0));
+                let color = if segment_is_complete(segment) {
+                    Color32::from_rgb(55, 145, 103)
+                } else {
+                    Color32::from_rgb(49, 145, 174)
+                };
+                ui.painter().rect_filled(filled, 2.0, color);
             }
-            response.on_hover_text(details.join("\n"));
+            ui.interact(cell, id.with(index), Sense::hover())
+                .on_hover_text(segment_detail(index, segment));
         }
     });
 }
 
+fn segment_fraction(segment: &SegmentProgress) -> f64 {
+    segment
+        .total
+        .filter(|total| *total > 0)
+        .map(|total| (segment.received as f64 / total as f64).clamp(0.0, 1.0))
+        .unwrap_or(0.0)
+}
+
+fn segment_is_complete(segment: &SegmentProgress) -> bool {
+    segment
+        .total
+        .is_some_and(|total| total > 0 && segment.received >= total)
+}
+
+fn segment_detail(index: usize, segment: &SegmentProgress) -> String {
+    let progress = segment
+        .total
+        .filter(|total| *total > 0)
+        .map(|_| format!("{:.1}%", segment_fraction(segment) * 100.0))
+        .unwrap_or_else(|| "未知总大小".into());
+    let total = segment
+        .total
+        .map(format_size)
+        .unwrap_or_else(|| "未知".into());
+    format!(
+        "线程 {}：{}（{} / {}）",
+        index + 1,
+        progress,
+        format_size(segment.received),
+        total
+    )
+}
+
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} {}", bytes, UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
 fn task_fraction(task: &Task) -> f64 {
     task.total
         .filter(|n| *n > 0)
@@ -559,7 +623,11 @@ impl Downloads {
                                     }
                                 });
                                 show_state(ui, task.state);
-                                show_progress(ui, task, self.segments.get(&index));
+                                show_progress(
+                                    ui,
+                                    task,
+                                    self.segments.get(&index).map(Vec::as_slice),
+                                );
                                 for column in self.columns.order {
                                     let text = match column {
                                         0 if self.columns.location => {
@@ -657,7 +725,7 @@ impl Downloads {
                             })
                         })
                         .unwrap_or_else(|| "—".into());
-                    show_progress(ui, task, self.segments.get(&index));
+                    show_progress(ui, task, self.segments.get(&index).map(Vec::as_slice));
                     ui.horizontal_wrapped(|ui| {
                         for column in self.columns.order {
                             let width = self.columns.widths[column] as f32;
@@ -1461,6 +1529,13 @@ async fn transfer(
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.rsplit('/').next()?.parse::<u64>().ok())
             .or_else(|| response.content_length().map(|n| n + start));
+        let _ = tx.send(Event::Segments(
+            index,
+            vec![SegmentProgress {
+                received: start,
+                total,
+            }],
+        ));
         let etag = response
             .headers()
             .get("etag")
@@ -1718,6 +1793,19 @@ async fn segmented(
             Ok(())
         });
     }
+    let _ = tx.send(Event::Segments(
+        index,
+        segment_counts
+            .iter()
+            .enumerate()
+            .map(|(i, count)| SegmentProgress {
+                received: count.load(Ordering::Relaxed),
+                total: Some(
+                    total * (i as u64 + 1) / threads as u64 - total * i as u64 / threads as u64,
+                ),
+            })
+            .collect(),
+    ));
     let mut last = Instant::now();
     let mut sample = received.load(Ordering::Relaxed);
     let mut result = SegmentResult::Complete;
@@ -1736,11 +1824,18 @@ async fn segmented(
                     _ => {}
                 }
                 let count = received.load(Ordering::Relaxed);
-                let segments = segment_counts.iter().enumerate().map(|(i, count)| {
-                    let length = total * (i as u64 + 1) / threads as u64
-                        - total * i as u64 / threads as u64;
-                    (count.load(Ordering::Relaxed), length)
-                }).collect();
+                let segments = segment_counts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, count)| {
+                        let length = total * (i as u64 + 1) / threads as u64
+                            - total * i as u64 / threads as u64;
+                        SegmentProgress {
+                            received: count.load(Ordering::Relaxed),
+                            total: Some(length),
+                        }
+                    })
+                    .collect();
                 let _ = tx.send(Event::Segments(index, segments));
                 let _ = tx.send(Event::Progress(index, count, Some(total),
                     (count - sample) as f64 / last.elapsed().as_secs_f64()));
@@ -1751,6 +1846,19 @@ async fn segmented(
     }
     workers.shutdown().await;
     if matches!(result, SegmentResult::Complete) {
+        let _ = tx.send(Event::Segments(
+            index,
+            segment_counts
+                .iter()
+                .enumerate()
+                .map(|(i, count)| SegmentProgress {
+                    received: count.load(Ordering::Relaxed),
+                    total: Some(
+                        total * (i as u64 + 1) / threads as u64 - total * i as u64 / threads as u64,
+                    ),
+                })
+                .collect(),
+        ));
         let merge = (|| -> std::io::Result<()> {
             let mut output = fs::File::create(partial(&task.target))?;
             for i in 0..threads {
@@ -1948,7 +2056,23 @@ mod tests {
             error: None,
             speed: 0.0,
         };
-        let segments = vec![(20, 50), (30, 50)];
+        let segments = vec![
+            SegmentProgress {
+                received: 20,
+                total: Some(50),
+            },
+            SegmentProgress {
+                received: 30,
+                total: Some(50),
+            },
+        ];
+        assert_eq!(segment_fraction(&segments[0]), 0.4);
+        assert_eq!(segment_fraction(&segments[1]), 0.6);
+        assert_eq!(
+            segment_detail(0, &segments[0]),
+            "线程 1：40.0%（20 B / 50 B）"
+        );
+        assert_eq!(format_size(1024 * 1024), "1.0 MiB");
         let ctx = eframe::egui::Context::default();
         let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, |ui| {
@@ -2137,7 +2261,10 @@ mod tests {
             .await
             .unwrap_err()
             .contains("403"));
-        assert!(rx.try_recv().is_err());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected)
+        ));
         server.join().unwrap();
     }
 
@@ -2404,7 +2531,7 @@ mod tests {
         )
         .unwrap();
         fs::write(segment_path(&task.target, 1), b"x").unwrap();
-        let (tx, _) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let result = segmented(
             &reqwest::Client::new(),
             &task.url,
@@ -2415,6 +2542,23 @@ mod tests {
         )
         .await;
         assert!(matches!(result, SegmentResult::Complete));
+        let initial_segments = rx
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Segments(_, segments) => Some(segments),
+                _ => None,
+            })
+            .last()
+            .expect("segmented transfer emits per-thread progress");
+        assert_eq!(initial_segments.len(), 4);
+        assert_eq!(
+            initial_segments
+                .iter()
+                .map(|segment| segment.total.unwrap())
+                .sum::<u64>(),
+            total
+        );
+        assert!(initial_segments.iter().all(segment_is_complete));
         assert_eq!(fs::metadata(partial(&task.target)).unwrap().len(), total);
         assert_eq!(
             finish_download(&task, &AtomicU8::new(0)).unwrap(),
