@@ -6,9 +6,9 @@ pub fn accent() -> Color32 {
 
 pub fn table_header(dark: bool) -> Color32 {
     if dark {
-        Color32::from_rgb(48, 58, 68)
+        Color32::from_rgb(48, 65, 78)
     } else {
-        Color32::from_rgb(219, 229, 235)
+        Color32::from_rgb(49, 72, 88)
     }
 }
 
@@ -16,7 +16,7 @@ pub fn table_stripe(dark: bool) -> Color32 {
     if dark {
         Color32::from_rgb(39, 45, 53)
     } else {
-        Color32::from_rgb(235, 241, 245)
+        Color32::from_rgb(228, 237, 243)
     }
 }
 
@@ -94,7 +94,6 @@ pub fn style(ctx: &egui::Context, dark: bool) -> egui::Style {
         widget.corner_radius = egui::CornerRadius::same(6);
         widget.fg_stroke = Stroke::new(1.0_f32, ink);
     }
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 8.0);
@@ -116,6 +115,7 @@ mod tests {
         assert_ne!(light.visuals.panel_fill, dark.visuals.panel_fill);
         assert_ne!(sidebar(false), light.visuals.panel_fill);
         assert_ne!(sidebar(true), dark.visuals.panel_fill);
+        assert_ne!(light.visuals.widgets.active.fg_stroke.color, Color32::WHITE);
         for dark in [false, true] {
             assert_ne!(table_header(dark), table_stripe(dark));
             assert_ne!(table_selected(dark), table_stripe(dark));

@@ -265,7 +265,9 @@ impl TaskView {
         if ui
             .add(
                 eframe::egui::Button::new(
-                    eframe::egui::RichText::new(format!("{label}{suffix}")).strong(),
+                    eframe::egui::RichText::new(format!("{label}{suffix}"))
+                        .strong()
+                        .color(eframe::egui::Color32::WHITE),
                 )
                 .frame(false),
             )
@@ -573,7 +575,11 @@ impl Downloads {
                                 4,
                                 crate::theme::table_header(ui.visuals().dark_mode),
                             );
-                            ui.label(eframe::egui::RichText::new("选择").strong());
+                            ui.label(
+                                eframe::egui::RichText::new("选择")
+                                    .strong()
+                                    .color(eframe::egui::Color32::WHITE),
+                            );
                             self.view.sort_header(ui, 0, "文件");
                             self.view.sort_header(ui, 3, "状态");
                             self.view.sort_header(ui, 4, "进度");
@@ -591,7 +597,11 @@ impl Downloads {
                                     ui.add_sized(
                                         [self.columns.widths[column] as f32, 20.0],
                                         eframe::egui::Label::new(
-                                            ["保存位置", "速度", "剩余时间"][column],
+                                            eframe::egui::RichText::new(
+                                                ["保存位置", "速度", "剩余时间"][column],
+                                            )
+                                            .strong()
+                                            .color(eframe::egui::Color32::WHITE),
                                         )
                                         .truncate(),
                                     );

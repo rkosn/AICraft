@@ -205,7 +205,10 @@ impl SearchUi {
             crate::theme::table_header(ui.visuals().dark_mode),
         );
         ui.horizontal(|ui| {
-            ui.allocate_space(Vec2::new(24.0, 32.0));
+            ui.add_sized(
+                Vec2::new(24.0, 32.0),
+                egui::Label::new(RichText::new("选").color(Color32::WHITE)),
+            );
             for (title, width) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
                 .into_iter()
                 .zip(widths)
@@ -266,7 +269,7 @@ impl SearchUi {
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
                                     ui.add(
-                                        egui::Label::new(&file.path)
+                                        egui::Label::new(RichText::new(&file.path).strong())
                                             .truncate()
                                             .sense(egui::Sense::click()),
                                     )
@@ -358,7 +361,7 @@ fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
         Layout::left_to_right(Align::Center),
         |ui| {
             let label_text = if heading {
-                RichText::new(text).strong()
+                RichText::new(text).strong().color(Color32::WHITE)
             } else {
                 RichText::new(text)
             };
