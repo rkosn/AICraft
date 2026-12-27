@@ -9,11 +9,9 @@ pub mod settings;
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
 // Visual polish adapted from unslop by Damir Sokolovsky, CC BY 4.0.
-fn navigation_icon(ui: &mut egui::Ui, page: Page, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+fn navigation_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: egui::Color32) {
     let p = |x: f32, y: f32| rect.min + egui::vec2(x, y);
     let stroke = egui::Stroke::new(1.5_f32, color);
-    let painter = ui.painter();
     match page {
         Page::Models => {
             painter.circle_stroke(p(8.0, 8.0), 5.0, stroke);
@@ -229,20 +227,17 @@ impl eframe::App for App {
                             color,
                         );
                     }
-                    ui.allocate_new_ui(
-                        egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(
-                            rect.min + egui::vec2(12.0, 0.0),
-                            rect.max,
-                        )),
-                        |ui| {
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    navigation_icon(ui, page, color);
-                                    ui.label(egui::RichText::new(page.title()).color(color));
-                                },
-                            );
-                        },
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(rect.left() + 22.0, rect.center().y),
+                        egui::vec2(20.0, 20.0),
+                    );
+                    navigation_icon(ui.painter(), icon_rect, page, color);
+                    ui.painter().text(
+                        egui::pos2(rect.left() + 40.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        page.title(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        color,
                     );
                     if response.clicked() {
                         self.page = page;
@@ -661,5 +656,16 @@ mod tests {
         let icon = application_icon().unwrap();
         assert!(icon.width > 0 && icon.height > 0);
         assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+    }
+
+    #[test]
+    fn navigation_icon_stays_inside_row() {
+        let row = egui::Rect::from_min_size(egui::pos2(20.0, 40.0), egui::vec2(180.0, 40.0));
+        let icon = egui::Rect::from_center_size(
+            egui::pos2(row.left() + 22.0, row.center().y),
+            egui::vec2(20.0, 20.0),
+        );
+        assert!(row.contains_rect(icon));
+        assert_eq!(icon.center().y, row.center().y);
     }
 }
