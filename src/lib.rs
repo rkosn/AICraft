@@ -5,6 +5,7 @@ pub mod plugins;
 pub mod search;
 mod search_ui;
 pub mod settings;
+mod theme;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
@@ -12,6 +13,15 @@ fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.add_space(4.0);
     ui.label(egui::RichText::new(title).size(18.0).strong());
     ui.add_space(8.0);
+}
+
+fn page_heading(ui: &mut egui::Ui, page: Page) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(page.title()).size(28.0).strong());
+    ui.label(egui::RichText::new(page.description()).size(15.0).weak());
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(16.0);
 }
 
 fn plugin_empty_state(ui: &mut egui::Ui) {
@@ -102,7 +112,7 @@ impl Page {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Models => "搜索模型并浏览仓库文件",
+            Self::Models => "从 Hugging Face、魔塔和 Civitai 查找模型权重文件",
             Self::Downloads => "查看和管理下载任务",
             Self::Plugins => "管理 ComfyUI 自定义节点",
             Self::Settings => "配置保存目录和应用偏好",
@@ -141,8 +151,8 @@ pub struct App {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum PluginTab {
     #[default]
-    Installed,
     Search,
+    Installed,
 }
 
 impl Default for App {
@@ -205,28 +215,16 @@ impl eframe::App for App {
             self.plugin_list = None;
         }
         if !self.initialized {
-            let mut visuals = if self.settings.dark {
-                egui::Visuals::dark()
-            } else {
-                egui::Visuals::light()
-            };
-            visuals.selection.bg_fill = egui::Color32::from_rgb(31, 105, 128);
-            visuals.hyperlink_color = egui::Color32::from_rgb(25, 100, 124);
-            visuals.panel_fill = if self.settings.dark {
-                egui::Color32::from_rgb(30, 33, 37)
-            } else {
-                egui::Color32::from_rgb(246, 247, 248)
-            };
-            let mut style = (*ctx.style()).clone();
-            style.visuals = visuals;
-            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-            style.spacing.button_padding = egui::vec2(12.0, 8.0);
-            style.spacing.window_margin = egui::Margin::same(16);
-            ctx.set_style(style);
+            ctx.set_style(theme::style(ctx, self.settings.dark));
             self.initialized = true;
         }
         egui::SidePanel::left("navigation")
             .exact_width(208.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::sidebar(self.settings.dark))
+                    .inner_margin(12),
+            )
             .show(ctx, |ui| {
                 ui.add_space(16.0);
                 ui.add(egui::Label::new(
@@ -252,8 +250,19 @@ impl eframe::App for App {
                         ui.visuals().text_color()
                     };
                     if selected || response.hovered() {
-                        ui.painter()
-                            .rect_filled(rect, 6, ui.visuals().widgets.hovered.bg_fill);
+                        ui.painter().rect_filled(
+                            rect,
+                            6,
+                            if selected {
+                                if self.settings.dark {
+                                    egui::Color32::from_rgb(42, 65, 75)
+                                } else {
+                                    egui::Color32::from_rgb(208, 226, 233)
+                                }
+                            } else {
+                                ui.visuals().widgets.hovered.bg_fill
+                            },
+                        );
                     }
                     if selected {
                         ui.painter().rect_filled(
@@ -294,8 +303,9 @@ impl eframe::App for App {
             });
         });
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(16))
+            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
+                page_heading(ui, self.page);
                 if self.page == Page::Models {
                     if let Some(files) = self.search.show(ui, &self.downloads.directory) {
                         self.downloads.enqueue(files);
@@ -317,16 +327,13 @@ impl eframe::App for App {
                         }
                     }
                 } else if self.page == Page::Plugins {
-                    ui.heading(egui::RichText::new("ComfyUI 插件").size(24.0));
-                    ui.label(egui::RichText::new("搜索和管理自定义节点").weak());
-                    ui.add_space(16.0);
                     ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.plugin_tab, PluginTab::Search, "搜索插件");
                         ui.selectable_value(
                             &mut self.plugin_tab,
                             PluginTab::Installed,
-                            "已安装节点",
+                            "已安装插件",
                         );
-                        ui.selectable_value(&mut self.plugin_tab, PluginTab::Search, "搜索安装");
                     });
                     ui.separator();
                     if let Some(message) = &self.plugin_manager.message {
@@ -548,9 +555,6 @@ impl eframe::App for App {
                         }
                     }
                 } else if self.page == Page::Settings {
-                    ui.heading(egui::RichText::new("设置").size(24.0));
-                    ui.label(egui::RichText::new("配置保存目录和应用偏好").weak());
-                    ui.add_space(16.0);
                     egui::ScrollArea::vertical()
                         .max_height(ui.available_height() - 48.0)
                         .show(ui, |ui| {
@@ -756,10 +760,10 @@ mod tests {
     #[test]
     fn plugin_tabs_are_exclusive() {
         let mut tab = PluginTab::default();
-        assert!(tab == PluginTab::Installed);
-        tab = PluginTab::Search;
-        assert!(tab != PluginTab::Installed);
         assert!(tab == PluginTab::Search);
+        tab = PluginTab::Installed;
+        assert!(tab != PluginTab::Search);
+        assert!(tab == PluginTab::Installed);
     }
 
     #[test]

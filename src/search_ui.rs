@@ -74,9 +74,6 @@ impl SearchUi {
 
     pub fn show(&mut self, ui: &mut egui::Ui, directory: &str) -> Option<Vec<ModelFile>> {
         self.poll(ui.ctx());
-        ui.heading(RichText::new("模型搜索").size(24.0));
-        ui.label(RichText::new("从 Hugging Face、魔塔和 Civitai 查找模型权重文件").weak());
-        ui.add_space(16.0);
         let submit = ui
             .horizontal(|ui| {
                 let width = (ui.available_width() - 120.0).clamp(160.0, 640.0);
