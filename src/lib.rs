@@ -347,6 +347,19 @@ impl eframe::App for App {
                             self.downloads.message = Some(format!("保存排序设置失败：{error}"));
                         }
                     }
+                    let (main_widths, widths) = self.downloads.column_width_preferences();
+                    if (main_widths, widths)
+                        != (
+                            self.settings.task_columns.main_widths,
+                            self.settings.task_columns.widths,
+                        )
+                    {
+                        self.settings.task_columns.main_widths = main_widths;
+                        self.settings.task_columns.widths = widths;
+                        if let Err(error) = self.settings.save() {
+                            self.downloads.message = Some(format!("保存表格列宽失败：{error}"));
+                        }
+                    }
                 } else if self.page == Page::Plugins {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.plugin_tab, PluginTab::Search, "搜索插件");

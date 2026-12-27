@@ -137,6 +137,12 @@ pub struct TaskColumns {
     pub remaining: bool,
     pub order: [usize; 3],
     pub widths: [u16; 3],
+    #[serde(default = "default_main_widths")]
+    pub main_widths: [u16; 4],
+}
+
+fn default_main_widths() -> [u16; 4] {
+    [48, 280, 110, 260]
 }
 
 impl Default for TaskColumns {
@@ -150,6 +156,7 @@ impl Default for TaskColumns {
             remaining: true,
             order: [0, 1, 2],
             widths: [320, 100, 120],
+            main_widths: default_main_widths(),
         }
     }
 }
@@ -166,6 +173,9 @@ impl TaskColumns {
         }
         for width in &mut self.widths {
             *width = (*width).clamp(60, 600);
+        }
+        for width in &mut self.main_widths {
+            *width = (*width).clamp(48, 900);
         }
     }
 }
@@ -308,6 +318,22 @@ mod tests {
         );
         assert!(!settings.dark);
         assert!(!settings.auto_install_comfy_dependencies);
+    }
+
+    #[test]
+    fn task_column_widths_restore_and_stay_in_range() {
+        let mut settings = Settings::default();
+        settings.task_columns.main_widths = [12, 410, 130, 510];
+        settings.task_columns.widths = [700, 90, 140];
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(restored.task_columns.main_widths, [12, 410, 130, 510]);
+        assert_eq!(restored.task_columns.widths, [700, 90, 140]);
+
+        let mut restored = restored;
+        restored.task_columns.normalize();
+        assert_eq!(restored.task_columns.main_widths, [48, 410, 130, 510]);
+        assert_eq!(restored.task_columns.widths, [600, 90, 140]);
     }
 
     #[test]

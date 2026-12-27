@@ -133,6 +133,41 @@ fn show_state(ui: &mut eframe::egui::Ui, state: State) {
     });
 }
 
+fn show_resizable_header(ui: &mut eframe::egui::Ui, title: &str, width: &mut u16, id: &str) {
+    use eframe::egui::{Align2, Color32, Sense, Stroke};
+    let size = eframe::egui::vec2(*width as f32, 42.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        0.0,
+        crate::theme::table_header(ui.visuals().dark_mode),
+    );
+    ui.painter().text(
+        eframe::egui::pos2(rect.left() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        eframe::egui::FontId::proportional(14.0),
+        Color32::WHITE,
+    );
+    ui.painter().line_segment(
+        [rect.right_bottom(), rect.right_top()],
+        Stroke::new(1.0_f32, Color32::from_white_alpha(70)),
+    );
+    let grip = eframe::egui::Rect::from_min_max(
+        eframe::egui::pos2(rect.right() - 5.0, rect.top()),
+        rect.right_bottom(),
+    );
+    let response = ui.interact(grip, ui.id().with(("column_resize", id)), Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx()
+            .set_cursor_icon(eframe::egui::CursorIcon::ResizeColumn);
+    }
+    if response.dragged() {
+        let delta = ui.input(|input| input.pointer.delta().x);
+        *width = ((*width as f32 + delta).round() as u16).clamp(48, 900);
+    }
+}
+
 fn show_progress(ui: &mut eframe::egui::Ui, task: &Task, segments: Option<&[SegmentProgress]>) {
     use eframe::egui::{self, Color32, RichText, Sense};
     ui.vertical(|ui| {
@@ -305,6 +340,10 @@ impl Downloads {
     pub fn sort_preferences(&self) -> (usize, bool) {
         (self.view.sort, self.view.descending)
     }
+
+    pub fn column_width_preferences(&self) -> ([u16; 4], [u16; 3]) {
+        (self.columns.main_widths, self.columns.widths)
+    }
 }
 
 impl Default for Downloads {
@@ -434,7 +473,7 @@ impl Downloads {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(eframe::egui::RichText::new("查找文件").weak());
+            ui.label(eframe::egui::RichText::new("查找文件").strong());
             ui.add_sized(
                 [280.0, 30.0],
                 eframe::egui::TextEdit::singleline(&mut self.view.query).hint_text("按文件名筛选"),
@@ -444,7 +483,7 @@ impl Downloads {
                 self.view.query.clear();
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             eframe::egui::ComboBox::from_id_salt("task_filter")
                 .selected_text(
                     [
@@ -480,8 +519,6 @@ impl Downloads {
                 self.view.selected.clear();
             }
             ui.label(format!("已选 {} 项", self.view.selected.len()));
-        });
-        ui.horizontal(|ui| {
             if ui
                 .add_enabled(!self.deleting, eframe::egui::Button::new("暂停所选"))
                 .clicked()
@@ -537,17 +574,17 @@ impl Downloads {
                 .id_salt("download_table")
                 .show(ui, |ui| {
                     eframe::egui::Grid::new("download_rows")
-                        .spacing(eframe::egui::vec2(12.0, 12.0))
+                        .striped(true)
+                        .spacing(eframe::egui::vec2(0.0, 2.0))
                         .show(ui, |ui| {
-                            ui.add_sized([48.0, 36.0], eframe::egui::Label::new("选择"));
-                            for (title, width) in
-                                [("文件名", 280.0), ("状态", 110.0), ("进度", 260.0)]
+                            for (index, title) in
+                                ["选择", "文件名", "状态", "进度"].into_iter().enumerate()
                             {
-                                ui.add_sized(
-                                    [width, 36.0],
-                                    eframe::egui::Label::new(
-                                        eframe::egui::RichText::new(title).strong(),
-                                    ),
+                                show_resizable_header(
+                                    ui,
+                                    title,
+                                    &mut self.columns.main_widths[index],
+                                    ["select", "name", "state", "progress"][index],
                                 );
                             }
                             for column in self.columns.order {
@@ -557,23 +594,11 @@ impl Downloads {
                                     self.columns.remaining,
                                 ][column];
                                 if visible {
-                                    if column == 1 {
-                                        ui.add_sized(
-                                            [self.columns.widths[column] as f32, 36.0],
-                                            eframe::egui::Label::new(
-                                                eframe::egui::RichText::new("下载速度").strong(),
-                                            ),
-                                        );
-                                        continue;
-                                    }
-                                    ui.add_sized(
-                                        [self.columns.widths[column] as f32, 32.0],
-                                        eframe::egui::Label::new(
-                                            eframe::egui::RichText::new(
-                                                ["保存位置", "速度", "剩余时间"][column],
-                                            )
-                                            .strong(),
-                                        ),
+                                    show_resizable_header(
+                                        ui,
+                                        ["保存位置", "下载速度", "剩余时间"][column],
+                                        &mut self.columns.widths[column],
+                                        ["location", "speed", "remaining"][column],
                                     );
                                 }
                             }
@@ -582,19 +607,21 @@ impl Downloads {
                                 let task = &self.tasks[index];
                                 let mut selected = self.view.selected.contains(&index);
                                 let was_selected = selected;
-                                if ui
-                                    .add_sized(
-                                        [36.0, 28.0],
-                                        eframe::egui::Checkbox::new(&mut selected, ""),
-                                    )
-                                    .changed()
-                                {
-                                    if selected {
-                                        self.view.selected.insert(index);
-                                    } else {
-                                        self.view.selected.remove(&index);
-                                    }
-                                }
+                                ui.allocate_ui_with_layout(
+                                    eframe::egui::vec2(self.columns.main_widths[0] as f32, 54.0),
+                                    eframe::egui::Layout::left_to_right(
+                                        eframe::egui::Align::Center,
+                                    ),
+                                    |ui| {
+                                        if ui.checkbox(&mut selected, "").changed() {
+                                            if selected {
+                                                self.view.selected.insert(index);
+                                            } else {
+                                                self.view.selected.remove(&index);
+                                            }
+                                        }
+                                    },
+                                );
                                 let name = if was_selected {
                                     eframe::egui::RichText::new(&task.name)
                                         .background_color(crate::theme::table_selected(
@@ -604,39 +631,67 @@ impl Downloads {
                                 } else {
                                     eframe::egui::RichText::new(&task.name).strong()
                                 };
-                                ui.label(name).context_menu(|ui| {
-                                    if matches!(
-                                        task.state,
-                                        State::Queued | State::Downloading | State::Retrying(_)
-                                    ) && ui.button("暂停").clicked()
-                                    {
-                                        action = Some((index, 0));
-                                        ui.close_menu();
-                                    }
-                                    if matches!(
-                                        task.state,
-                                        State::Paused | State::Interrupted | State::Failed
-                                    ) && ui.button("继续").clicked()
-                                    {
-                                        action = Some((index, 1));
-                                        ui.close_menu();
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            self.controls.is_empty() && !self.deleting,
-                                            eframe::egui::Button::new("删除记录"),
+                                ui.allocate_ui_with_layout(
+                                    eframe::egui::vec2(self.columns.main_widths[1] as f32, 54.0),
+                                    eframe::egui::Layout::left_to_right(
+                                        eframe::egui::Align::Center,
+                                    ),
+                                    |ui| {
+                                        ui.add(eframe::egui::Label::new(name).truncate())
+                                            .on_hover_text(&task.name)
+                                            .context_menu(|ui| {
+                                                if matches!(
+                                                    task.state,
+                                                    State::Queued
+                                                        | State::Downloading
+                                                        | State::Retrying(_)
+                                                ) && ui.button("暂停").clicked()
+                                                {
+                                                    action = Some((index, 0));
+                                                    ui.close_menu();
+                                                }
+                                                if matches!(
+                                                    task.state,
+                                                    State::Paused
+                                                        | State::Interrupted
+                                                        | State::Failed
+                                                ) && ui.button("继续").clicked()
+                                                {
+                                                    action = Some((index, 1));
+                                                    ui.close_menu();
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        self.controls.is_empty() && !self.deleting,
+                                                        eframe::egui::Button::new("删除记录"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action = Some((index, 3));
+                                                    ui.close_menu();
+                                                }
+                                            });
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    eframe::egui::vec2(self.columns.main_widths[2] as f32, 54.0),
+                                    eframe::egui::Layout::left_to_right(
+                                        eframe::egui::Align::Center,
+                                    ),
+                                    |ui| show_state(ui, task.state),
+                                );
+                                ui.allocate_ui_with_layout(
+                                    eframe::egui::vec2(self.columns.main_widths[3] as f32, 54.0),
+                                    eframe::egui::Layout::left_to_right(
+                                        eframe::egui::Align::Center,
+                                    ),
+                                    |ui| {
+                                        show_progress(
+                                            ui,
+                                            task,
+                                            self.segments.get(&index).map(Vec::as_slice),
                                         )
-                                        .clicked()
-                                    {
-                                        action = Some((index, 3));
-                                        ui.close_menu();
-                                    }
-                                });
-                                show_state(ui, task.state);
-                                show_progress(
-                                    ui,
-                                    task,
-                                    self.segments.get(&index).map(Vec::as_slice),
+                                    },
                                 );
                                 for column in self.columns.order {
                                     let text = match column {
@@ -661,11 +716,19 @@ impl Downloads {
                                         _ => None,
                                     };
                                     if let Some(text) = text {
-                                        ui.add_sized(
-                                            [self.columns.widths[column] as f32, 20.0],
-                                            eframe::egui::Label::new(&text).truncate(),
-                                        )
-                                        .on_hover_text(text);
+                                        ui.allocate_ui_with_layout(
+                                            eframe::egui::vec2(
+                                                self.columns.widths[column] as f32,
+                                                54.0,
+                                            ),
+                                            eframe::egui::Layout::left_to_right(
+                                                eframe::egui::Align::Center,
+                                            ),
+                                            |ui| {
+                                                ui.add(eframe::egui::Label::new(&text).truncate())
+                                                    .on_hover_text(text);
+                                            },
+                                        );
                                     }
                                 }
                                 ui.end_row();
