@@ -69,6 +69,95 @@ fn plugin_empty_state(ui: &mut egui::Ui) {
     });
 }
 
+fn plugin_repository_row(
+    ui: &mut egui::Ui,
+    repo: &plugins::Repository,
+    install_enabled: bool,
+    alternate: bool,
+) -> bool {
+    let mut install = false;
+    let fill = if alternate {
+        ui.visuals().faint_bg_color
+    } else {
+        ui.visuals().widgets.noninteractive.bg_fill
+    };
+    let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let host = if repo.url.contains("gitlab.com") {
+        "GitLab"
+    } else {
+        "GitHub"
+    };
+
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(14, 9))
+        .show(ui, |ui| {
+            let content_width = (ui.available_width() - 126.0).max(0.0);
+            ui.horizontal_centered(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(content_width, 62.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_width(content_width);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.horizontal(|ui| {
+                            egui::Frame::new()
+                                .fill(crate::theme::accent())
+                                .corner_radius(4.0)
+                                .inner_margin(egui::Margin::symmetric(7, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(host)
+                                            .small()
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    );
+                                });
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&repo.name).strong().size(16.0),
+                                )
+                                .truncate(),
+                            );
+                        });
+                        if !repo.description.trim().is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(repo.description.trim()).size(13.0),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&repo.url)
+                                    .size(12.0)
+                                    .color(ui.visuals().weak_text_color()),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                if ui
+                    .add_enabled(
+                        install_enabled,
+                        egui::Button::new(
+                            egui::RichText::new("安装插件").color(egui::Color32::WHITE),
+                        )
+                        .fill(crate::theme::accent())
+                        .min_size(egui::vec2(96.0, 34.0)),
+                    )
+                    .clicked()
+                {
+                    install = true;
+                }
+            });
+        });
+    install
+}
+
 // Visual polish adapted from unslop by Damir Sokolovsky, CC BY 4.0.
 fn navigation_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: egui::Color32) {
     let p = |x: f32, y: f32| rect.min + egui::vec2(x, y);
@@ -539,66 +628,41 @@ impl eframe::App for App {
                         });
                         let mut install = None;
                         if !self.plugin_manager.results.is_empty() {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("仓库结果").strong());
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} 个插件",
-                                        self.plugin_manager.results.len()
-                                    ))
-                                    .weak(),
-                                );
-                            });
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(2, 4))
+                                .show(ui, |ui| {
+                                    ui.horizontal_centered(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("搜索结果")
+                                                .strong()
+                                                .size(16.0),
+                                        );
+                                        egui::Frame::new()
+                                            .fill(ui.visuals().faint_bg_color)
+                                            .corner_radius(8.0)
+                                            .inner_margin(egui::Margin::symmetric(8, 3))
+                                            .show(ui, |ui| {
+                                                ui.label(format!(
+                                                    "{} 个仓库",
+                                                    self.plugin_manager.results.len()
+                                                ));
+                                            });
+                                    });
+                                });
                             egui::ScrollArea::vertical()
                                 .id_salt("plugin_search_results")
-                                .max_height(220.0)
+                                .max_height(320.0)
                                 .show(ui, |ui| {
-                                    for repo in &self.plugin_manager.results {
-                                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.add_space(3.0);
-                                            ui.horizontal(|ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(&repo.name)
-                                                            .strong()
-                                                            .size(16.0),
-                                                    );
-                                                    if !repo.description.is_empty() {
-                                                        ui.label(
-                                                            egui::RichText::new(&repo.description)
-                                                                .weak(),
-                                                        );
-                                                    }
-                                                    ui.label(
-                                                        egui::RichText::new(&repo.url)
-                                                            .small()
-                                                            .weak(),
-                                                    );
-                                                });
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        if ui
-                                                            .add_enabled(
-                                                                !self.plugin_manager.busy,
-                                                                egui::Button::new("安装插件")
-                                                                    .fill(crate::theme::accent())
-                                                                    .min_size(egui::vec2(
-                                                                        88.0, 34.0,
-                                                                    )),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            install = Some(repo.url.clone());
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                        });
-                                        ui.add_space(12.0);
+                                    for (index, repo) in self.plugin_manager.results.iter().enumerate() {
+                                        if plugin_repository_row(
+                                            ui,
+                                            repo,
+                                            !self.plugin_manager.busy,
+                                            index % 2 == 1,
+                                        ) {
+                                            install = Some(repo.url.clone());
+                                        }
+                                        ui.add_space(6.0);
                                     }
                                 });
                         } else if !self.plugin_manager.busy
@@ -1062,6 +1126,22 @@ mod tests {
         let ctx = egui::Context::default();
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, plugin_empty_state);
+        });
+        assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn plugin_repository_row_renders_repository_details_and_action() {
+        let ctx = egui::Context::default();
+        let repo = plugins::Repository {
+            name: "sample/custom-node".into(),
+            url: "https://github.com/sample/custom-node".into(),
+            description: "A ComfyUI custom node repository".into(),
+        };
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(!plugin_repository_row(ui, &repo, true, false));
+            });
         });
         assert!(!output.shapes.is_empty());
     }
