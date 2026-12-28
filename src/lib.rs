@@ -1,5 +1,6 @@
 use eframe::egui;
 
+pub mod credentials;
 pub mod download;
 pub mod plugins;
 pub mod search;
@@ -452,6 +453,10 @@ pub struct App {
     initialized: bool,
     settings: settings::Settings,
     session_credentials: search::Credentials,
+    credential_status: [credentials::CredentialStatus; 3],
+    credential_validation: Option<std::sync::mpsc::Receiver<[credentials::CredentialStatus; 3]>>,
+    show_credential: [bool; 3],
+    credential_message: Option<String>,
     settings_message: Option<String>,
     log_view: Option<Result<String, String>>,
     plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
@@ -529,13 +534,46 @@ impl Default for App {
         downloads.credentials = search::Credentials::default();
         downloads.columns = settings.task_columns.clone();
         downloads.restore_sort();
+        let (session_credentials, credential_message) = match credentials::load() {
+            Ok(credentials) => (credentials, None),
+            Err(error) => (search::Credentials::default(), Some(error)),
+        };
+        let credential_status = [
+            if session_credentials.huggingface.is_empty() {
+                credentials::CredentialStatus::NotSet
+            } else {
+                credentials::CredentialStatus::Checking
+            },
+            if session_credentials.modelscope.is_empty() {
+                credentials::CredentialStatus::NotSet
+            } else {
+                credentials::CredentialStatus::Checking
+            },
+            if session_credentials.civitai.is_empty() {
+                credentials::CredentialStatus::NotSet
+            } else {
+                credentials::CredentialStatus::Checking
+            },
+        ];
+        let credential_validation = if credential_status
+            .iter()
+            .any(|status| *status == credentials::CredentialStatus::Checking)
+        {
+            Some(credentials::start_validation(session_credentials.clone()))
+        } else {
+            None
+        };
         Self {
             page: Page::default(),
             search: search_ui::SearchUi::default(),
             downloads,
             initialized: false,
             settings,
-            session_credentials: search::Credentials::default(),
+            session_credentials,
+            credential_status,
+            credential_validation,
+            show_credential: [false; 3],
+            credential_message,
             settings_message: None,
             log_view: None,
             plugin_list: None,
@@ -564,6 +602,21 @@ impl eframe::App for App {
             .git_proxy_enabled
             .then(|| self.settings.git_proxy.trim().to_owned())
             .filter(|proxy| !proxy.is_empty());
+        if let Some(receiver) = &self.credential_validation {
+            match receiver.try_recv() {
+                Ok(statuses) => {
+                    self.credential_status = statuses;
+                    self.credential_validation = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.credential_status = [credentials::CredentialStatus::Unavailable; 3];
+                    self.credential_validation = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                }
+            }
+        }
         if let Some((field, receiver)) = &self.path_picker {
             match receiver.try_recv() {
                 Ok(result) => {
@@ -1194,20 +1247,66 @@ impl eframe::App for App {
                             settings_card(
                                 ui,
                                 "访问凭据",
-                                "访问私有仓库或受限模型时填写。内容仅在本次运行中保留，不写入设置文件。",
+                                "凭据以 Windows 当前用户加密后保存在本机。启动时自动加载并检查有效性。",
                                 |ui| {
                                     ui.columns(2, |columns| {
                                         columns[0].label(egui::RichText::new("Hugging Face Token").strong());
-                                        columns[0].add(egui::TextEdit::singleline(&mut self.session_credentials.huggingface).password(true).hint_text("粘贴访问令牌").desired_width(f32::INFINITY));
-                                        columns[0].label("访问私有仓库时填写。");
+                                        columns[0].horizontal(|ui| {
+                                            let changed = ui.add(egui::TextEdit::singleline(&mut self.session_credentials.huggingface).password(!self.show_credential[0]).hint_text("粘贴访问令牌").desired_width(ui.available_width() - 66.0)).changed();
+                                            if changed { self.credential_status[0] = if self.session_credentials.huggingface.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
+                                            if ui.button(if self.show_credential[0] { "隐藏" } else { "显示" }).clicked() { self.show_credential[0] = !self.show_credential[0]; }
+                                        });
+                                        columns[0].horizontal(|ui| {
+                                            ui.colored_label(self.credential_status[0].color(), self.credential_status[0].label());
+                                            ui.label(egui::RichText::new("私有仓库访问").weak());
+                                        });
                                         columns[1].label(egui::RichText::new("ModelScope Access Token").strong());
-                                        columns[1].add(egui::TextEdit::singleline(&mut self.session_credentials.modelscope).password(true).hint_text("粘贴 Access Token").desired_width(f32::INFINITY));
-                                        columns[1].label("访问受限仓库时填写。");
+                                        columns[1].horizontal(|ui| {
+                                            let changed = ui.add(egui::TextEdit::singleline(&mut self.session_credentials.modelscope).password(!self.show_credential[1]).hint_text("粘贴 Access Token").desired_width(ui.available_width() - 66.0)).changed();
+                                            if changed { self.credential_status[1] = if self.session_credentials.modelscope.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
+                                            if ui.button(if self.show_credential[1] { "隐藏" } else { "显示" }).clicked() { self.show_credential[1] = !self.show_credential[1]; }
+                                        });
+                                        columns[1].horizontal(|ui| {
+                                            ui.colored_label(self.credential_status[1].color(), self.credential_status[1].label());
+                                            ui.label(egui::RichText::new("受限仓库访问").weak());
+                                        });
                                     });
                                     ui.add_space(8.0);
                                     ui.label(egui::RichText::new("Civitai API Key").strong());
-                                    ui.add(egui::TextEdit::singleline(&mut self.session_credentials.civitai).password(true).hint_text("粘贴 API Key").desired_width(f32::INFINITY));
-                                    ui.label("访问受限模型时填写。");
+                                    ui.horizontal(|ui| {
+                                        let changed = ui.add(egui::TextEdit::singleline(&mut self.session_credentials.civitai).password(!self.show_credential[2]).hint_text("粘贴 API Key").desired_width(ui.available_width() - 66.0)).changed();
+                                        if changed { self.credential_status[2] = if self.session_credentials.civitai.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
+                                        if ui.button(if self.show_credential[2] { "隐藏" } else { "显示" }).clicked() { self.show_credential[2] = !self.show_credential[2]; }
+                                    });
+                                    ui.colored_label(self.credential_status[2].color(), self.credential_status[2].label());
+                                    ui.add_space(10.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("保存凭据").clicked() {
+                                            match credentials::save(&self.session_credentials) {
+                                                Ok(()) => {
+                                                    self.credential_message = Some(if self.session_credentials.huggingface.is_empty() && self.session_credentials.modelscope.is_empty() && self.session_credentials.civitai.is_empty() { "凭据已清除".into() } else { "凭据已加密保存".into() });
+                                                    self.credential_status = [
+                                                        if self.session_credentials.huggingface.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
+                                                        if self.session_credentials.modelscope.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
+                                                        if self.session_credentials.civitai.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
+                                                    ];
+                                                    self.credential_validation = Some(credentials::start_validation(self.session_credentials.clone()));
+                                                }
+                                                Err(error) => self.credential_message = Some(error),
+                                            }
+                                        }
+                                        if ui.button("重新验证").clicked() {
+                                            self.credential_status = [
+                                                if self.session_credentials.huggingface.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
+                                                if self.session_credentials.modelscope.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
+                                                if self.session_credentials.civitai.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
+                                            ];
+                                            self.credential_validation = Some(credentials::start_validation(self.session_credentials.clone()));
+                                        }
+                                    });
+                                    if let Some(message) = &self.credential_message {
+                                        ui.label(message);
+                                    }
                                 },
                             );
                             ui.add_space(12.0);
