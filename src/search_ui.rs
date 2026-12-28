@@ -72,7 +72,7 @@ pub struct SearchUi {
     directory_cache: BTreeMap<String, (Vec<usize>, BTreeSet<String>)>,
     warnings: Vec<String>,
     selected: HashSet<usize>,
-    column_widths: Option<[f32; 5]>,
+    column_widths: Option<[f32; 6]>,
     column_view_width: f32,
 }
 
@@ -336,14 +336,14 @@ impl SearchUi {
                 },
             );
         }
-        let checkbox_width = 32.0;
-        let table_width = (ui.available_width() - checkbox_width - 12.0).max(360.0);
+        let table_width = (ui.available_width() - 12.0).max(420.0);
         let mut widths = self.column_widths.unwrap_or([
-            table_width * 0.36,
-            table_width * 0.26,
-            table_width * 0.14,
-            table_width * 0.12,
-            table_width * 0.12,
+            44.0,
+            (table_width - 44.0) * 0.36,
+            (table_width - 44.0) * 0.26,
+            (table_width - 44.0) * 0.14,
+            (table_width - 44.0) * 0.12,
+            (table_width - 44.0) * 0.12,
         ]);
         if self.column_view_width > 0.0 && (table_width - self.column_view_width).abs() > 4.0 {
             let scale = table_width / self.column_view_width;
@@ -356,7 +356,7 @@ impl SearchUi {
             .id_salt("model_results")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let full_width = checkbox_width + widths.iter().sum::<f32>();
+                let full_width = widths.iter().sum::<f32>();
                 ui.set_min_width(full_width);
                 let header =
                     egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_width, 40.0));
@@ -366,9 +366,12 @@ impl SearchUi {
                     crate::theme::table_header(ui.visuals().dark_mode),
                 );
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        Vec2::new(checkbox_width, 32.0),
-                        egui::Label::new(RichText::new("选择").color(Color32::WHITE)),
+                    crate::resizable_table_header(
+                        ui,
+                        "选择",
+                        &mut widths[0],
+                        ("model_search", 0),
+                        32.0,
                     );
                     for (index, title) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
                         .into_iter()
@@ -377,8 +380,8 @@ impl SearchUi {
                         crate::resizable_table_header(
                             ui,
                             title,
-                            &mut widths[index],
-                            ("model_search", index),
+                            &mut widths[index + 1],
+                            ("model_search", index + 1),
                             32.0,
                         );
                     }
@@ -420,7 +423,7 @@ impl SearchUi {
                         let mut checked = self.selected.contains(&index);
                         let checkbox = ui
                             .allocate_ui_with_layout(
-                                Vec2::new(checkbox_width, 32.0),
+                                Vec2::new(widths[0], 32.0),
                                 Layout::centered_and_justified(egui::Direction::LeftToRight),
                                 |ui| ui.add_enabled(weight, egui::Checkbox::new(&mut checked, "")),
                             )
@@ -435,7 +438,7 @@ impl SearchUi {
                         let name = display_file_name(&file.path);
                         let label = ui
                             .add_sized(
-                                Vec2::new(widths[0], 32.0),
+                                Vec2::new(widths[1], 32.0),
                                 egui::Label::new(RichText::new(name).strong())
                                     .truncate()
                                     .sense(egui::Sense::click()),
@@ -485,10 +488,10 @@ impl SearchUi {
                         } else {
                             format!("{} · {}", file.model, file.repository)
                         };
-                        cell(ui, widths[1], &model, false);
-                        cell(ui, widths[2], file.source.label(), false);
-                        cell(ui, widths[3], &format_size(file.size), false);
-                        cell(ui, widths[4], &format!("{}%", file.relevance), false);
+                        cell(ui, widths[2], &model, false);
+                        cell(ui, widths[3], file.source.label(), false);
+                        cell(ui, widths[4], &format_size(file.size), false);
+                        cell(ui, widths[5], &format!("{}%", file.relevance), false);
                     });
                 }
             });
