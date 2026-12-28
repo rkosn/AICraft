@@ -832,16 +832,21 @@ impl eframe::App for App {
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(name_width - 28.0);
                                                         ui.set_min_height(36.0);
-                                                        let (cell_rect, _) = ui.allocate_exact_size(
-                                                            egui::vec2(name_width - 28.0, 36.0),
-                                                            egui::Sense::hover(),
-                                                        );
-                                                        ui.painter().text(
-                                                            cell_rect.center(),
-                                                            egui::Align2::CENTER_CENTER,
-                                                            &plugin.name,
-                                                            egui::TextStyle::Body.resolve(ui.style()),
-                                                            ui.visuals().strong_text_color(),
+                                                        ui.with_layout(
+                                                            egui::Layout::left_to_right(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(
+                                                                            &plugin.name,
+                                                                        )
+                                                                        .strong(),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                            },
                                                         );
                                                     });
                                                 egui::Frame::new()

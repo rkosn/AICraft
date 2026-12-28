@@ -262,6 +262,21 @@ fn format_size(bytes: u64) -> String {
         format!("{value:.1} {}", UNITS[unit])
     }
 }
+
+fn format_remaining(total: u64, received: u64, speed: f64) -> Option<String> {
+    if !speed.is_finite() || speed <= 0.0 {
+        return None;
+    }
+    let seconds =
+        ((total.saturating_sub(received) as f64 / speed).ceil()).clamp(0.0, u64::MAX as f64) as u64;
+    Some(format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    ))
+}
+
 fn task_fraction(task: &Task) -> f64 {
     task.total
         .filter(|n| *n > 0)
@@ -807,12 +822,11 @@ impl Downloads {
                                         }
                                         2 if self.columns.remaining => Some(
                                             task.total
-                                                .filter(|_| task.speed > 0.0)
-                                                .map(|n| {
-                                                    format!(
-                                                        "{:.0} 秒",
-                                                        n.saturating_sub(task.received) as f64
-                                                            / task.speed
+                                                .and_then(|total| {
+                                                    format_remaining(
+                                                        total,
+                                                        task.received,
+                                                        task.speed,
                                                     )
                                                 })
                                                 .unwrap_or_else(|| "—".into()),
@@ -897,14 +911,7 @@ impl Downloads {
                         });
                     let remaining = task
                         .total
-                        .and_then(|n| {
-                            (task.speed > 0.0).then(|| {
-                                format!(
-                                    "{:.0} 秒",
-                                    n.saturating_sub(task.received) as f64 / task.speed
-                                )
-                            })
-                        })
+                        .and_then(|total| format_remaining(total, task.received, task.speed))
                         .unwrap_or_else(|| "—".into());
                     show_progress(ui, task);
                     ui.horizontal_wrapped(|ui| {
@@ -2286,6 +2293,9 @@ mod tests {
             "线程 1：40.0%（20 B / 50 B）"
         );
         assert_eq!(format_size(1024 * 1024), "1.0 MiB");
+        assert_eq!(format_remaining(75, 0, 1.0).as_deref(), Some("00:01:15"));
+        assert_eq!(format_remaining(3_723, 0, 1.0).as_deref(), Some("01:02:03"));
+        assert_eq!(format_remaining(1, 0, 0.0), None);
         let ctx = eframe::egui::Context::default();
         let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, |ui| {
