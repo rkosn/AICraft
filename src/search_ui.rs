@@ -69,6 +69,7 @@ pub struct SearchUi {
     expected: usize,
     browse_directory: String,
     show_auxiliary: bool,
+    browse_mode: bool,
     directory_cache: BTreeMap<String, (Vec<usize>, BTreeSet<String>)>,
     warnings: Vec<String>,
     selected: HashSet<usize>,
@@ -88,6 +89,7 @@ impl SearchUi {
         }
         let is_repository = bare_repository(&query);
         let is_url = query.starts_with("https://") || query.starts_with("http://");
+        self.browse_mode = is_repository || is_url;
         let repository_sources = enabled_repository_sources(settings);
         self.expected = if is_repository {
             repository_sources.len().max(1)
@@ -128,7 +130,7 @@ impl SearchUi {
                     .push(format!("{}：{}", result.source.label(), warning));
             }
         }
-        if self.expected == Source::ALL.len() {
+        if self.expected == Source::ALL.len() && !self.browse_mode {
             rank_files(&mut self.files, &self.submitted);
         } else {
             self.directory_cache = build_directory_cache(&self.files);
@@ -251,7 +253,7 @@ impl SearchUi {
                 }
                 if !self.files.is_empty() {
                     if ui.button("全选").clicked() {
-                        let indices: Vec<usize> = if self.expected == 1 {
+                        let indices: Vec<usize> = if self.browse_mode {
                             self.directory_cache
                                 .get(&self.browse_directory)
                                 .map(|(indices, _)| indices.clone())
@@ -304,7 +306,7 @@ impl SearchUi {
             empty_results(ui, message, self.submitted.is_empty());
             return None;
         }
-        if self.expected == 1 {
+        if self.browse_mode {
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), 36.0),
                 Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
@@ -323,15 +325,21 @@ impl SearchUi {
                         .get(&self.browse_directory)
                         .map(|(_, folders)| folders.clone())
                         .unwrap_or_default();
-                    for folder in folders {
-                        if ui.button(format!("目录 · {folder}")).clicked() {
-                            self.browse_directory = if self.browse_directory.is_empty() {
-                                folder
-                            } else {
-                                format!("{}/{}", self.browse_directory, folder)
-                            };
-                            break;
-                        }
+                    if !folders.is_empty() {
+                        egui::ComboBox::from_id_salt("repository_directory_picker")
+                            .selected_text(format!("进入文件夹（{}）", folders.len()))
+                            .show_ui(ui, |ui| {
+                                for folder in folders {
+                                    if ui.selectable_label(false, &folder).clicked() {
+                                        self.browse_directory = if self.browse_directory.is_empty()
+                                        {
+                                            folder
+                                        } else {
+                                            format!("{}/{}", self.browse_directory, folder)
+                                        };
+                                    }
+                                }
+                            });
                     }
                 },
             );
@@ -387,7 +395,7 @@ impl SearchUi {
                     }
                 });
                 ui.add_space(4.0);
-                let mut indices = if self.expected == 1 {
+                let mut indices = if self.browse_mode {
                     self.directory_cache
                         .get(&self.browse_directory)
                         .map(|(rows, _)| rows.clone())
@@ -395,7 +403,7 @@ impl SearchUi {
                 } else {
                     (0..self.files.len()).collect()
                 };
-                if self.expected != 1 {
+                if !self.browse_mode {
                     indices.retain(|&i| source_enabled(self.files[i].source, settings));
                     let preferred = Source::ALL[settings.search_priority.min(2)];
                     indices.sort_by_key(|&i| usize::from(self.files[i].source != preferred));
@@ -409,7 +417,7 @@ impl SearchUi {
                     }
                     let row_start = ui.cursor().min;
                     let background =
-                        egui::Rect::from_min_size(row_start, Vec2::new(ui.available_width(), 36.0));
+                        egui::Rect::from_min_size(row_start, Vec2::new(full_width, 36.0));
                     let fill = if self.selected.contains(&index) {
                         crate::theme::table_selected(ui.visuals().dark_mode)
                     } else if visible_row % 2 == 0 {

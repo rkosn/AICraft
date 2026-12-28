@@ -78,7 +78,10 @@ fn settings_card<R>(
             .inner_margin(egui::Margin::same(18))
             .show(ui, |ui| {
                 ui.set_width(card_inner_width);
-                result = Some(add_contents(ui));
+                result = Some(
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
+                        .inner,
+                );
             });
     } else {
         ui.horizontal_top(|ui| {
@@ -101,7 +104,10 @@ fn settings_card<R>(
                 .inner_margin(egui::Margin::same(18))
                 .show(ui, |ui| {
                     ui.set_width(card_inner_width);
-                    result = Some(add_contents(ui));
+                    result = Some(
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
+                            .inner,
+                    );
                 });
         });
     }
@@ -1358,7 +1364,8 @@ mod tests {
     #[test]
     fn settings_card_renders_group_heading_description_and_content() {
         let ctx = egui::Context::default();
-        let mut enabled = true;
+        let mut first_y = 0.0;
+        let mut second_y = 0.0;
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 settings_card(
@@ -1366,12 +1373,17 @@ mod tests {
                     "文件保存",
                     "设置模型文件的默认保存位置。",
                     |ui| {
-                        ui.checkbox(&mut enabled, "启用设置项");
+                        first_y = ui.label("第一行设置").rect.center().y;
+                        second_y = ui.label("第二行设置").rect.center().y;
                     },
                 );
             });
         });
         assert!(!output.shapes.is_empty());
+        assert!(
+            second_y > first_y,
+            "settings card controls must stack vertically"
+        );
     }
 
     #[test]
