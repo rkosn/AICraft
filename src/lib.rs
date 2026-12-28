@@ -148,7 +148,9 @@ fn settings_card<R>(
     description: &str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let row_width = ui.available_width();
+    // Lock the settings row to the panel width so a wide card cannot shrink the
+    // layout width used to position the next row.
+    let row_width = ui.max_rect().width();
     let stacked = row_width < 760.0;
     let description_width = (row_width * 0.22).clamp(156.0, 208.0);
     let card_outer_width = if stacked {
@@ -170,39 +172,52 @@ fn settings_card<R>(
             .corner_radius(14.0)
             .inner_margin(egui::Margin::same(18))
             .show(ui, |ui| {
-                ui.set_width(card_inner_width);
+                ui.set_min_width(card_inner_width);
+                ui.set_max_width(card_inner_width);
                 result = Some(
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
                         .inner,
                 );
             });
     } else {
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(description_width, 1.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.label(egui::RichText::new(title).size(18.0).strong());
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(description).color(ui.visuals().weak_text_color()),
-                    );
-                },
-            );
-            ui.add_space(16.0);
-            egui::Frame::new()
-                .fill(surface)
-                .stroke(egui::Stroke::new(1.0_f32, border.gamma_multiply(0.45)))
-                .corner_radius(14.0)
-                .inner_margin(egui::Margin::same(18))
-                .show(ui, |ui| {
-                    ui.set_width(card_inner_width);
-                    result = Some(
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
-                            .inner,
-                    );
-                });
-        });
+        let row_top = ui.cursor().top();
+        let row_rect = egui::Rect::from_min_max(
+            egui::pos2(ui.max_rect().left(), row_top),
+            ui.max_rect().right_bottom(),
+        );
+        let _ = ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(row_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Min)),
+            |ui| {
+                let description = ui.allocate_ui_with_layout(
+                    egui::vec2(description_width, 1.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.label(egui::RichText::new(title).size(18.0).strong());
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(description).color(ui.visuals().weak_text_color()),
+                        );
+                    },
+                );
+                ui.add_space((description_width - description.response.rect.width()).max(0.0));
+                ui.add_space(16.0);
+                egui::Frame::new()
+                    .fill(surface)
+                    .stroke(egui::Stroke::new(1.0_f32, border.gamma_multiply(0.45)))
+                    .corner_radius(14.0)
+                    .inner_margin(egui::Margin::same(18))
+                    .show(ui, |ui| {
+                        ui.set_min_width(card_inner_width);
+                        ui.set_max_width(card_inner_width);
+                        result = Some(
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
+                                .inner,
+                        );
+                    });
+            },
+        );
     }
     result.expect("settings content is rendered")
 }
@@ -1407,14 +1422,19 @@ impl eframe::App for App {
                                                 "当前使用浅色主题"
                                             }).weak());
                                         });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui.button(theme_toggle_label(self.settings.dark)).clicked() {
-                                                    toggle_theme(&mut self.settings.dark);
-                                                }
-                                            },
-                                        );
+                                        let button_width = 172.0;
+                                        ui.add_space((ui.available_width() - button_width).max(0.0));
+                                        if ui
+                                            .add_sized(
+                                                [button_width, 40.0],
+                                                egui::Button::new(theme_toggle_label(
+                                                    self.settings.dark,
+                                                )),
+                                            )
+                                            .clicked()
+                                        {
+                                            toggle_theme(&mut self.settings.dark);
+                                        }
                                     });
                                 },
                             );
@@ -1565,23 +1585,44 @@ mod tests {
         let ctx = egui::Context::default();
         let mut first_y = 0.0;
         let mut second_y = 0.0;
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                settings_card(
-                    ui,
-                    "文件保存",
-                    "设置模型文件的默认保存位置。",
-                    |ui| {
-                        first_y = ui.label("第一行设置").rect.center().y;
-                        second_y = ui.label("第二行设置").rect.center().y;
-                    },
-                );
-            });
-        });
+        let mut first_column_x = 0.0;
+        let mut second_column_x = 0.0;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    settings_card(
+                        ui,
+                        "文件保存",
+                        "设置模型文件的默认保存位置。",
+                        |ui| {
+                            let first = ui.label("第一行设置");
+                            first_y = first.rect.center().y;
+                            first_column_x = first.rect.left();
+                            second_y = ui.label("第二行设置").rect.center().y;
+                        },
+                    );
+                    settings_card(ui, "界面外观", "切换应用主题。", |ui| {
+                        second_column_x = ui.label("颜色主题").rect.left();
+                        let _ = ui.button("切换到深色主题");
+                    });
+                });
+            },
+        );
         assert!(!output.shapes.is_empty());
         assert!(
             second_y > first_y,
             "settings card controls must stack vertically"
+        );
+        assert_eq!(
+            first_column_x, second_column_x,
+            "settings cards must share a left edge"
         );
     }
 
