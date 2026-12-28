@@ -320,27 +320,6 @@ impl SearchUi {
                             .map(|(parent, _)| parent.to_owned())
                             .unwrap_or_default();
                     }
-                    let folders = self
-                        .directory_cache
-                        .get(&self.browse_directory)
-                        .map(|(_, folders)| folders.clone())
-                        .unwrap_or_default();
-                    if !folders.is_empty() {
-                        egui::ComboBox::from_id_salt("repository_directory_picker")
-                            .selected_text(format!("进入文件夹（{}）", folders.len()))
-                            .show_ui(ui, |ui| {
-                                for folder in folders {
-                                    if ui.selectable_label(false, &folder).clicked() {
-                                        self.browse_directory = if self.browse_directory.is_empty()
-                                        {
-                                            folder
-                                        } else {
-                                            format!("{}/{}", self.browse_directory, folder)
-                                        };
-                                    }
-                                }
-                            });
-                    }
                 },
             );
         }
@@ -364,7 +343,13 @@ impl SearchUi {
             .id_salt("model_results")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let full_width = widths.iter().sum::<f32>();
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let viewport_width = ui.available_width();
+                let mut full_width = widths.iter().sum::<f32>();
+                if full_width < viewport_width {
+                    widths[5] += viewport_width - full_width;
+                    full_width = viewport_width;
+                }
                 ui.set_min_width(full_width);
                 let header =
                     egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_width, 40.0));
@@ -409,6 +394,70 @@ impl SearchUi {
                     indices.sort_by_key(|&i| usize::from(self.files[i].source != preferred));
                 }
                 let mut visible_row = 0;
+                if self.browse_mode {
+                    let folders = self
+                        .directory_cache
+                        .get(&self.browse_directory)
+                        .map(|(_, folders)| folders.iter().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    for folder in folders {
+                        let row_start = ui.cursor().min;
+                        let background =
+                            egui::Rect::from_min_size(row_start, Vec2::new(full_width, 36.0));
+                        let fill = if visible_row % 2 == 0 {
+                            crate::theme::table_stripe(ui.visuals().dark_mode)
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        visible_row += 1;
+                        ui.painter().rect_filled(background, 0.0, fill);
+                        ui.horizontal(|ui| {
+                            ui.allocate_space(Vec2::new(widths[0], 36.0));
+                            let (folder_rect, response) = ui.allocate_exact_size(
+                                Vec2::new(widths[1], 36.0),
+                                egui::Sense::click(),
+                            );
+                            let icon_left = folder_rect.left() + 12.0;
+                            let icon_top = folder_rect.center().y - 5.0;
+                            let icon_color = Color32::from_rgb(73, 156, 227);
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(icon_left, icon_top),
+                                    Vec2::new(17.0, 11.0),
+                                ),
+                                2.0,
+                                icon_color,
+                            );
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(icon_left + 1.0, icon_top - 3.0),
+                                    Vec2::new(7.0, 4.0),
+                                ),
+                                1.0,
+                                icon_color,
+                            );
+                            ui.painter().with_clip_rect(folder_rect).text(
+                                egui::pos2(icon_left + 25.0, folder_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                &folder,
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                ui.visuals().text_color(),
+                            );
+                            let response = response.on_hover_text(format!("打开文件夹：{folder}"));
+                            if response.clicked() {
+                                self.browse_directory = if self.browse_directory.is_empty() {
+                                    folder
+                                } else {
+                                    format!("{}/{}", self.browse_directory, folder)
+                                };
+                                self.selected.clear();
+                            }
+                            for width in &widths[2..] {
+                                ui.allocate_space(Vec2::new(*width, 36.0));
+                            }
+                        });
+                    }
+                }
                 for index in indices {
                     let file = &self.files[index];
                     let weight = crate::search::is_weight(&file.path);
