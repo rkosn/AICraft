@@ -212,6 +212,10 @@ fn plugin_search_results_heading(ui: &mut egui::Ui, count: usize) -> egui::Rect 
         .rect
 }
 
+fn is_plugin_search_summary(message: &str) -> bool {
+    message.starts_with("找到 ") && message.ends_with(" 个仓库")
+}
+
 // Visual polish adapted from unslop by Damir Sokolovsky, CC BY 4.0.
 fn navigation_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: egui::Color32) {
     let p = |x: f32, y: f32| rect.min + egui::vec2(x, y);
@@ -615,11 +619,12 @@ impl eframe::App for App {
                         .weak(),
                     );
                     ui.add_space(10.0);
-                    if let Some(message) = self.plugin_manager.message.as_ref().filter(|message| {
-                        !(self.plugin_tab == PluginTab::Search
-                            && !self.plugin_manager.results.is_empty()
-                            && message.starts_with("找到 "))
-                    }) {
+                    if let Some(message) = self
+                        .plugin_manager
+                        .message
+                        .as_ref()
+                        .filter(|message| !is_plugin_search_summary(message))
+                    {
                         ui.group(|ui| {
                             ui.set_width(ui.available_width());
                             ui.label(egui::RichText::new(message).strong());
@@ -703,7 +708,11 @@ impl eframe::App for App {
                                 });
                         } else if !self.plugin_manager.busy
                             && !self.plugin_manager.query.trim().is_empty()
-                            && self.plugin_manager.message.is_none()
+                            && self
+                                .plugin_manager
+                                .message
+                                .as_deref()
+                                .map_or(true, is_plugin_search_summary)
                         {
                             ui.group(|ui| {
                                 ui.set_width(ui.available_width());
@@ -1201,6 +1210,14 @@ mod tests {
         let border = plugin_search_border();
         assert_eq!(border.color, crate::theme::accent());
         assert!(border.width >= 1.5);
+    }
+
+    #[test]
+    fn plugin_search_summary_is_not_a_persistent_status_message() {
+        assert!(is_plugin_search_summary("找到 1 个仓库"));
+        assert!(is_plugin_search_summary("找到 0 个仓库"));
+        assert!(!is_plugin_search_summary("插件安装完成"));
+        assert!(!is_plugin_search_summary("正在搜索插件…"));
     }
 
     #[test]
