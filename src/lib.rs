@@ -187,6 +187,8 @@ fn plugin_search_field(ui: &mut egui::Ui, query: &mut String) -> egui::Response 
         egui::TextEdit::singleline(query)
             .hint_text("关键词或 GitHub / GitLab 仓库地址")
             .vertical_align(egui::Align::Center)
+            .frame(false)
+            .margin(egui::vec2(10.0, 6.0))
             .background_color(ui.visuals().widgets.inactive.bg_fill),
     );
     ui.painter().rect_stroke(
