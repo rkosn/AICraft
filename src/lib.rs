@@ -686,21 +686,31 @@ impl eframe::App for App {
                                                     .inner_margin(egui::Margin::symmetric(14, 12))
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(cell_width - 28.0);
-                                                        ui.set_min_height(24.0);
+                                                        ui.set_min_height(32.0);
+                                                        let (header_rect, response) = ui.allocate_exact_size(
+                                                            egui::vec2(cell_width - 28.0, 32.0),
+                                                            egui::Sense::click(),
+                                                        );
                                                         if let Some(column) = column {
                                                             let label = self.installed_sort.label(column, title);
-                                                            if ui.add_sized(
-                                                                egui::vec2(cell_width - 28.0, 24.0),
-                                                                egui::Button::new(egui::RichText::new(label).strong())
-                                                                    .fill(header_fill)
-                                                                    .stroke(egui::Stroke::NONE),
-                                                            ).clicked() {
+                                                            ui.painter().text(
+                                                                header_rect.center(),
+                                                                egui::Align2::CENTER_CENTER,
+                                                                label,
+                                                                egui::TextStyle::Button.resolve(ui.style()),
+                                                                ui.visuals().strong_text_color(),
+                                                            );
+                                                            if response.clicked() {
                                                                 self.installed_sort.click(column);
                                                             }
                                                         } else {
-                                                            ui.vertical_centered_justified(|ui| {
-                                                                ui.label(egui::RichText::new(title).strong());
-                                                            });
+                                                            ui.painter().text(
+                                                                header_rect.center(),
+                                                                egui::Align2::CENTER_CENTER,
+                                                                title,
+                                                                egui::TextStyle::Button.resolve(ui.style()),
+                                                                ui.visuals().strong_text_color(),
+                                                            );
                                                         }
                                                     });
                                             }
