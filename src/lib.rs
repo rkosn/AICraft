@@ -683,12 +683,12 @@ impl eframe::App for App {
                                                 egui::Frame::new()
                                                     .fill(header_fill)
                                                     .stroke(egui::Stroke::new(1.0_f32, border))
-                                                    .inner_margin(egui::Margin::symmetric(14, 12))
+                                                    .inner_margin(egui::Margin::symmetric(14, 8))
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(cell_width - 28.0);
-                                                        ui.set_min_height(32.0);
+                                                        ui.set_min_height(28.0);
                                                         let (header_rect, response) = ui.allocate_exact_size(
-                                                            egui::vec2(cell_width - 28.0, 32.0),
+                                                            egui::vec2(cell_width - 28.0, 28.0),
                                                             egui::Sense::click(),
                                                         );
                                                         if let Some(column) = column {
@@ -719,30 +719,32 @@ impl eframe::App for App {
                                             for plugin in ordered_plugins {
                                                 egui::Frame::new()
                                                     .stroke(egui::Stroke::new(0.5_f32, border))
-                                                    .inner_margin(egui::Margin::symmetric(14, 10))
+                                                    .inner_margin(egui::Margin::symmetric(14, 6))
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(name_width - 28.0);
-                                                        ui.set_min_height(42.0);
+                                                        ui.set_min_height(36.0);
                                                         ui.vertical_centered_justified(|ui| {
                                                             ui.label(egui::RichText::new(&plugin.name).strong());
                                                         });
                                                     });
                                                 egui::Frame::new()
                                                     .stroke(egui::Stroke::new(0.5_f32, border))
-                                                    .inner_margin(egui::Margin::symmetric(14, 10))
+                                                    .inner_margin(egui::Margin::symmetric(14, 6))
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(modified_width - 28.0);
-                                                        ui.set_min_height(42.0);
+                                                        ui.set_min_height(36.0);
                                                         ui.vertical_centered_justified(|ui| {
                                                             ui.label(plugin.modified.map(format_modified_time).unwrap_or_else(|| "—".into()));
                                                         });
                                                     });
                                                 egui::Frame::new()
                                                     .stroke(egui::Stroke::new(0.5_f32, border))
-                                                    .inner_margin(egui::Margin::symmetric(14, 10))
+                                                    .inner_margin(egui::Margin::symmetric(14, 6))
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(actions_width - 28.0);
-                                                        ui.set_min_height(42.0);
+                                                        ui.set_min_height(36.0);
+                                                        ui.spacing_mut().interact_size.y = 30.0;
+                                                        ui.spacing_mut().button_padding.y = 4.0;
                                                         ui.horizontal_centered(|ui| {
                                                             if ui.button("打开目录").clicked() {
                                                                 let _ = std::process::Command::new("explorer.exe").arg(&plugin.path).spawn();
