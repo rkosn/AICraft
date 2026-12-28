@@ -212,6 +212,19 @@ fn show_table_progress(ui: &mut eframe::egui::Ui, task: &Task) {
     );
 }
 
+fn centered_cell_label(
+    ui: &mut eframe::egui::Ui,
+    text: &str,
+    size: eframe::egui::Vec2,
+) -> eframe::egui::Response {
+    ui.add_sized(
+        size,
+        eframe::egui::Label::new(text)
+            .truncate()
+            .halign(eframe::egui::Align::Center),
+    )
+}
+
 #[cfg(test)]
 fn segment_fraction(segment: &SegmentProgress) -> f64 {
     segment
@@ -843,10 +856,13 @@ impl Downloads {
                                                 eframe::egui::Align::Center,
                                             ),
                                             |ui| {
-                                                ui.add(
-                                                    eframe::egui::Label::new(&text)
-                                                        .truncate()
-                                                        .halign(eframe::egui::Align::Center),
+                                                centered_cell_label(
+                                                    ui,
+                                                    &text,
+                                                    eframe::egui::vec2(
+                                                        self.columns.widths[column] as f32,
+                                                        54.0,
+                                                    ),
                                                 )
                                                 .on_hover_text(text);
                                             },
@@ -920,27 +936,21 @@ impl Downloads {
                             match column {
                                 0 if self.columns.size => {
                                     let size = format_size(task.total.unwrap_or(task.received));
-                                    ui.add_sized(
-                                        [width, 20.0],
-                                        eframe::egui::Label::new(&size).truncate(),
-                                    )
-                                    .on_hover_text(size);
+                                    centered_cell_label(ui, &size, eframe::egui::vec2(width, 20.0))
+                                        .on_hover_text(size);
                                 }
                                 1 if self.columns.speed => {
-                                    ui.add_sized(
-                                        [width, 20.0],
-                                        eframe::egui::Label::new(format!(
-                                            "{:.2} MB/s",
-                                            task.speed / 1_048_576.0
-                                        ))
-                                        .truncate(),
+                                    centered_cell_label(
+                                        ui,
+                                        &format!("{:.2} MB/s", task.speed / 1_048_576.0),
+                                        eframe::egui::vec2(width, 20.0),
                                     );
                                 }
                                 2 if self.columns.remaining => {
-                                    ui.add_sized(
-                                        [width, 20.0],
-                                        eframe::egui::Label::new(format!("剩余 {remaining}"))
-                                            .truncate(),
+                                    centered_cell_label(
+                                        ui,
+                                        &format!("剩余 {remaining}"),
+                                        eframe::egui::vec2(width, 20.0),
                                     );
                                 }
                                 _ => {}
@@ -2233,6 +2243,18 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn centered_task_metadata_uses_the_full_column_width() {
+        let ctx = eframe::egui::Context::default();
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                let response = centered_cell_label(ui, "3.6 GiB", eframe::egui::vec2(180.0, 40.0));
+                assert!((response.rect.width() - 180.0).abs() < 0.1);
+            });
+        });
+        assert!(!output.shapes.is_empty());
+    }
 
     #[test]
     fn empty_downloads_renders() {

@@ -15,6 +15,53 @@ fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.add_space(8.0);
 }
 
+fn settings_card<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    description: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let inner_width = (ui.available_width() - 34.0).max(0.0);
+    let surface = ui.visuals().window_fill;
+    let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    egui::Frame::new()
+        .fill(surface)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_min_width(inner_width);
+            section_heading(ui, title);
+            ui.label(egui::RichText::new(description).weak());
+            ui.add_space(10.0);
+            add_contents(ui)
+        })
+        .inner
+}
+
+fn settings_path_input(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    button: &str,
+    button_enabled: bool,
+) -> bool {
+    ui.label(egui::RichText::new(label).strong());
+    let input_width = (ui.available_width() - 132.0).clamp(180.0, 640.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_sized(
+            [input_width, 38.0],
+            egui::TextEdit::singleline(value).vertical_align(egui::Align::Center),
+        );
+        ui.add_enabled(
+            button_enabled,
+            egui::Button::new(button).min_size(egui::vec2(116.0, 38.0)),
+        )
+        .clicked()
+    })
+    .inner
+}
+
 fn page_heading(ui: &mut egui::Ui, page: Page) {
     ui.add_space(4.0);
     ui.label(egui::RichText::new(page.title()).size(28.0).strong());
@@ -915,161 +962,220 @@ impl eframe::App for App {
                     }
                 } else if self.page == Page::Settings {
                     egui::ScrollArea::vertical()
+                        .id_salt("settings_content")
                         .max_height(ui.available_height() - 48.0)
                         .show(ui, |ui| {
-                            ui.group(|ui| {
-                                ui.set_width(ui.available_width());
-                                section_heading(ui, "文件保存");
-                                ui.horizontal(|ui| {
-                                    ui.label("Hugging Face 下载源");
-                                    ui.radio_value(&mut self.settings.hf_mirror, false, "官网");
-                                    ui.radio_value(
-                                        &mut self.settings.hf_mirror,
-                                        true,
-                                        "hf-mirror.com",
+                            settings_card(
+                                ui,
+                                "文件保存",
+                                "设置模型文件的默认保存位置与 Hugging Face 下载源。",
+                                |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(egui::RichText::new("Hugging Face 下载源").strong());
+                                        ui.radio_value(&mut self.settings.hf_mirror, false, "官网");
+                                        ui.radio_value(&mut self.settings.hf_mirror, true, "hf-mirror.com");
+                                    });
+                                    ui.add_space(8.0);
+                                    let can_choose = self.path_picker.is_none();
+                                    if settings_path_input(
+                                        ui,
+                                        "默认保存目录",
+                                        &mut self.settings.directory,
+                                        "选择目录…",
+                                        can_choose,
+                                    ) {
+                                        let field = settings::PathField::Downloads;
+                                        self.path_picker = Some((field, settings::choose_path(field)));
+                                    }
+                                },
+                            );
+                            ui.add_space(12.0);
+                            settings_card(
+                                ui,
+                                "模型搜索平台",
+                                "选择参与搜索的平台，并设置结果优先级。",
+                                |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.checkbox(&mut self.settings.search_huggingface, "Hugging Face");
+                                        ui.checkbox(&mut self.settings.search_modelscope, "魔塔");
+                                        ui.checkbox(&mut self.settings.search_civitai, "Civitai");
+                                    });
+                                    ui.add_space(6.0);
+                                    egui::ComboBox::from_label("优先显示")
+                                        .selected_text(
+                                            ["Hugging Face", "魔塔", "Civitai"]
+                                                [self.settings.search_priority],
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            for (i, label) in
+                                                ["Hugging Face", "魔塔", "Civitai"].iter().enumerate()
+                                            {
+                                                ui.selectable_value(
+                                                    &mut self.settings.search_priority,
+                                                    i,
+                                                    *label,
+                                                );
+                                            }
+                                        });
+                                },
+                            );
+                            ui.add_space(12.0);
+                            settings_card(
+                                ui,
+                                "ComfyUI 环境",
+                                "设置插件安装目录和用于依赖安装的 Python。",
+                                |ui| {
+                                    let can_choose = self.path_picker.is_none();
+                                    if settings_path_input(
+                                        ui,
+                                        "ComfyUI 根目录",
+                                        &mut self.settings.comfy_root,
+                                        "选择目录…",
+                                        can_choose,
+                                    ) {
+                                        let field = settings::PathField::ComfyRoot;
+                                        self.path_picker = Some((field, settings::choose_path(field)));
+                                    }
+                                    ui.add_space(8.0);
+                                    if settings_path_input(
+                                        ui,
+                                        "ComfyUI Python 路径",
+                                        &mut self.settings.comfy_python,
+                                        "选择 Python…",
+                                        can_choose,
+                                    ) {
+                                        let field = settings::PathField::Python;
+                                        self.path_picker = Some((field, settings::choose_path(field)));
+                                    }
+                                    ui.add_space(8.0);
+                                    ui.checkbox(
+                                        &mut self.settings.auto_install_comfy_dependencies,
+                                        "安装插件后自动安装 requirements.txt",
                                     );
-                                });
-                                ui.label("默认保存目录");
-                                section_heading(ui, "模型搜索平台");
-                                ui.checkbox(&mut self.settings.search_huggingface, "Hugging Face");
-                                ui.checkbox(&mut self.settings.search_modelscope, "魔塔");
-                                ui.checkbox(&mut self.settings.search_civitai, "Civitai");
-                                egui::ComboBox::from_label("优先显示")
-                                    .selected_text(
-                                        ["Hugging Face", "魔塔", "Civitai"]
-                                            [self.settings.search_priority],
-                                    )
-                                    .show_ui(ui, |ui| {
-                                        for (i, label) in
-                                            ["Hugging Face", "魔塔", "Civitai"].iter().enumerate()
-                                        {
-                                            ui.selectable_value(
-                                                &mut self.settings.search_priority,
-                                                i,
-                                                *label,
-                                            );
-                                        }
+                                },
+                            );
+                            ui.add_space(12.0);
+                            settings_card(
+                                ui,
+                                "下载并发",
+                                "增加并发可提高吞吐，也会占用更多网络与磁盘资源。",
+                                |ui| {
+                                    ui.add(
+                                        egui::Slider::new(&mut self.settings.concurrency, 1..=8)
+                                            .text("同时下载文件数"),
+                                    );
+                                    ui.add(
+                                        egui::Slider::new(&mut self.settings.chunk_threads, 1..=8)
+                                            .text("单文件分块线程数"),
+                                    );
+                                },
+                            );
+                            ui.add_space(12.0);
+                            settings_card(
+                                ui,
+                                "界面与下载列表",
+                                "调整外观，并选择下载表格要显示的内容与列宽。",
+                                |ui| {
+                                    ui.checkbox(&mut self.settings.dark, "深色主题");
+                                    ui.separator();
+                                    ui.label(egui::RichText::new("显示的下载信息").strong());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.checkbox(&mut self.settings.task_columns.size, "大小");
+                                        ui.checkbox(&mut self.settings.task_columns.speed, "下载速度");
+                                        ui.checkbox(&mut self.settings.task_columns.remaining, "剩余时间");
                                     });
-                                ui.text_edit_singleline(&mut self.settings.directory);
-                                if self.path_picker.is_none() && ui.button("选择保存目录").clicked()
-                                {
-                                    let field = settings::PathField::Downloads;
-                                    self.path_picker = Some((field, settings::choose_path(field)));
-                                }
-                            });
-                            ui.add_space(12.0);
-                            ui.group(|ui| {
-                                ui.set_width(ui.available_width());
-                                section_heading(ui, "ComfyUI 环境");
-                                ui.label("ComfyUI 根目录");
-                                ui.text_edit_singleline(&mut self.settings.comfy_root);
-                                if self.path_picker.is_none()
-                                    && ui.button("选择 ComfyUI 目录").clicked()
-                                {
-                                    let field = settings::PathField::ComfyRoot;
-                                    self.path_picker = Some((field, settings::choose_path(field)));
-                                }
-                                ui.label("ComfyUI Python 路径");
-                                ui.text_edit_singleline(&mut self.settings.comfy_python);
-                                if self.path_picker.is_none() && ui.button("选择 Python").clicked()
-                                {
-                                    let field = settings::PathField::Python;
-                                    self.path_picker = Some((field, settings::choose_path(field)));
-                                }
-                                ui.checkbox(
-                                    &mut self.settings.auto_install_comfy_dependencies,
-                                    "安装插件后自动安装 requirements.txt",
-                                );
-                            });
-                            ui.add_space(12.0);
-                            ui.group(|ui| {
-                                ui.set_width(ui.available_width());
-                                section_heading(ui, "下载并发");
-                                ui.add(
-                                    egui::Slider::new(&mut self.settings.concurrency, 1..=8)
-                                        .text("同时下载文件数"),
-                                );
-                                ui.add(
-                                    egui::Slider::new(&mut self.settings.chunk_threads, 1..=8)
-                                        .text("单文件分块线程数"),
-                                );
-                            });
-                            ui.add_space(12.0);
-                            ui.group(|ui| {
-                                ui.set_width(ui.available_width());
-                                section_heading(ui, "界面");
-                                ui.checkbox(&mut self.settings.dark, "深色主题");
-                                ui.label("下载列表显示");
-                                ui.checkbox(&mut self.settings.task_columns.size, "大小");
-                                ui.checkbox(&mut self.settings.task_columns.speed, "下载速度");
-                                ui.checkbox(&mut self.settings.task_columns.remaining, "剩余时间");
-                                let order = self.settings.task_columns.order;
-                                for (position, column) in order.into_iter().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        ui.label(["大小", "下载速度", "剩余时间"][column]);
-                                        ui.add(
-                                            egui::Slider::new(
-                                                &mut self.settings.task_columns.widths[column],
-                                                60..=600,
-                                            )
-                                            .text("宽度"),
-                                        );
-                                        if ui
-                                            .add_enabled(position > 0, egui::Button::new("上移"))
-                                            .clicked()
-                                        {
-                                            self.settings
-                                                .task_columns
-                                                .order
-                                                .swap(position, position - 1);
-                                        }
-                                    });
-                                }
-                            });
-                            ui.add_space(12.0);
-                            ui.group(|ui| {
-                                ui.set_width(ui.available_width());
-                                section_heading(ui, "日志");
-                                ui.label(
-                                    egui::RichText::new(settings::log_file().display().to_string())
-                                        .weak(),
-                                );
-                                ui.horizontal(|ui| {
-                                    if ui.button("打开日志目录").clicked() {
-                                        if let Err(error) = settings::open_log_directory() {
-                                            self.settings_message =
-                                                Some(format!("打开日志目录失败：{error}"));
-                                        }
-                                    }
-                                    if ui.button("查看 / 刷新最近日志").clicked() {
-                                        self.log_view = Some(settings::recent_log());
-                                    }
-                                });
-                                if let Some(log) = &self.log_view {
-                                    match log {
-                                        Ok(text) if text.is_empty() => {
-                                            ui.label("暂无日志");
-                                        }
-                                        Ok(text) => {
-                                            egui::ScrollArea::vertical()
-                                                .id_salt("recent_log")
-                                                .max_height(200.0)
-                                                .stick_to_bottom(true)
-                                                .show(ui, |ui| {
-                                                    ui.label(egui::RichText::new(text).monospace());
+                                    ui.add_space(6.0);
+                                    ui.label(egui::RichText::new("列顺序与宽度").strong());
+                                    let order = self.settings.task_columns.order;
+                                    for (position, column) in order.into_iter().enumerate() {
+                                        let mut move_up = false;
+                                        egui::Frame::new()
+                                            .fill(ui.visuals().faint_bg_color)
+                                            .corner_radius(6.0)
+                                            .inner_margin(egui::Margin::symmetric(10, 4))
+                                            .show(ui, |ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "{}. {}",
+                                                            position + 1,
+                                                            ["大小", "下载速度", "剩余时间"][column]
+                                                        ))
+                                                        .strong(),
+                                                    );
+                                                    ui.add(
+                                                        egui::Slider::new(
+                                                            &mut self.settings.task_columns.widths[column],
+                                                            60..=600,
+                                                        )
+                                                        .text("列宽"),
+                                                    );
+                                                    move_up = ui
+                                                        .add_enabled(
+                                                            position > 0,
+                                                            egui::Button::new("上移"),
+                                                        )
+                                                        .clicked();
                                                 });
-                                        }
-                                        Err(error) => {
-                                            ui.label(format!("读取日志失败：{error}"));
+                                            });
+                                        if move_up {
+                                            self.settings.task_columns.order.swap(position, position - 1);
                                         }
                                     }
-                                    if ui.button("关闭日志预览").clicked() {
-                                        self.log_view = None;
+                                },
+                            );
+                            ui.add_space(12.0);
+                            settings_card(
+                                ui,
+                                "日志",
+                                "查看最近的应用操作记录，或打开日志文件夹。",
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(settings::log_file().display().to_string())
+                                                .weak(),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("打开日志目录").clicked() {
+                                            if let Err(error) = settings::open_log_directory() {
+                                                self.settings_message =
+                                                    Some(format!("打开日志目录失败：{error}"));
+                                            }
+                                        }
+                                        if ui.button("查看最近日志").clicked() {
+                                            self.log_view = Some(settings::recent_log());
+                                        }
+                                    });
+                                    if let Some(log) = &self.log_view {
+                                        ui.add_space(8.0);
+                                        match log {
+                                            Ok(text) if text.is_empty() => {
+                                                ui.label("暂无日志");
+                                            }
+                                            Ok(text) => {
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("recent_log")
+                                                    .max_height(200.0)
+                                                    .stick_to_bottom(true)
+                                                    .show(ui, |ui| {
+                                                        ui.label(egui::RichText::new(text).monospace());
+                                                    });
+                                            }
+                                            Err(error) => {
+                                                ui.colored_label(egui::Color32::DARK_RED, format!("读取日志失败：{error}"));
+                                            }
+                                        }
+                                        if ui.button("关闭日志预览").clicked() {
+                                            self.log_view = None;
+                                        }
                                     }
-                                }
-                            });
+                                },
+                            );
                         });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("恢复默认设置").clicked() {
                             self.settings = settings::Settings::default();
                             self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
@@ -1079,7 +1185,8 @@ impl eframe::App for App {
                                 egui::Button::new(
                                     egui::RichText::new("应用并保存").color(egui::Color32::WHITE),
                                 )
-                                .fill(egui::Color32::from_rgb(31, 105, 128)),
+                                .fill(theme::accent())
+                                .min_size(egui::vec2(132.0, 38.0)),
                             )
                             .clicked()
                         {
@@ -1166,6 +1273,25 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 section_heading(ui, "文件保存");
                 section_heading(ui, "已安装的自定义节点");
+            });
+        });
+        assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn settings_card_renders_group_heading_description_and_content() {
+        let ctx = egui::Context::default();
+        let mut enabled = true;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                settings_card(
+                    ui,
+                    "文件保存",
+                    "设置模型文件的默认保存位置。",
+                    |ui| {
+                        ui.checkbox(&mut enabled, "启用设置项");
+                    },
+                );
             });
         });
         assert!(!output.shapes.is_empty());
