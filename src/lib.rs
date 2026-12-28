@@ -166,6 +166,7 @@ pub struct App {
     plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
     plugin_manager: plugins::Manager,
     plugin_tab: PluginTab,
+    installed_sort: InstalledSort,
     pending_uninstall: Option<std::path::PathBuf>,
     path_picker: Option<(
         settings::PathField,
@@ -178,6 +179,50 @@ enum PluginTab {
     #[default]
     Search,
     Installed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PluginSortColumn {
+    Name,
+    Modified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InstalledSort {
+    column: PluginSortColumn,
+    descending: bool,
+}
+
+impl InstalledSort {
+    fn click(&mut self, column: PluginSortColumn) {
+        if self.column == column {
+            self.descending = !self.descending;
+        } else {
+            self.column = column;
+            self.descending = true;
+        }
+    }
+
+    fn label(self, column: PluginSortColumn, title: &str) -> String {
+        if self.column != column {
+            return title.to_owned();
+        }
+        format!("{title} {}", if self.descending { "▼" } else { "▲" })
+    }
+}
+
+fn sort_installed_plugins(plugins: &mut [&plugins::Plugin], sort: InstalledSort) {
+    plugins.sort_by(|left, right| {
+        let ordering = match sort.column {
+            PluginSortColumn::Name => left.name.to_lowercase().cmp(&right.name.to_lowercase()),
+            PluginSortColumn::Modified => left.modified.cmp(&right.modified),
+        };
+        if sort.descending {
+            ordering.reverse()
+        } else {
+            ordering
+        }
+    });
 }
 
 impl Default for App {
@@ -202,6 +247,10 @@ impl Default for App {
             plugin_list: None,
             plugin_manager: plugins::Manager::default(),
             plugin_tab: PluginTab::default(),
+            installed_sort: InstalledSort {
+                column: PluginSortColumn::Name,
+                descending: false,
+            },
             pending_uninstall: None,
             path_picker: None,
         }
@@ -617,6 +666,8 @@ impl eframe::App for App {
                                     let name_width = (width * 0.38).max(220.0);
                                     let modified_width = 190.0;
                                     let actions_width = (width - name_width - modified_width).max(360.0);
+                                    let mut ordered_plugins: Vec<_> = list.iter().collect();
+                                    sort_installed_plugins(&mut ordered_plugins, self.installed_sort);
                                     let header_fill = egui::Color32::from_rgb(231, 238, 241);
                                     let border = egui::Color32::from_rgb(210, 220, 224);
 
@@ -624,10 +675,10 @@ impl eframe::App for App {
                                         .spacing(egui::vec2(0.0, 0.0))
                                         .striped(true)
                                         .show(ui, |ui| {
-                                            for (title, cell_width) in [
-                                                ("名称", name_width),
-                                                ("修改时间", modified_width),
-                                                ("操作", actions_width),
+                                            for (column, title, cell_width) in [
+                                                (Some(PluginSortColumn::Name), "名称", name_width),
+                                                (Some(PluginSortColumn::Modified), "修改时间", modified_width),
+                                                (None, "操作", actions_width),
                                             ] {
                                                 egui::Frame::new()
                                                     .fill(header_fill)
@@ -635,12 +686,27 @@ impl eframe::App for App {
                                                     .inner_margin(egui::Margin::symmetric(14, 12))
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(cell_width - 28.0);
-                                                        ui.label(egui::RichText::new(title).strong());
+                                                        ui.set_min_height(24.0);
+                                                        if let Some(column) = column {
+                                                            let label = self.installed_sort.label(column, title);
+                                                            if ui.add_sized(
+                                                                egui::vec2(cell_width - 28.0, 24.0),
+                                                                egui::Button::new(egui::RichText::new(label).strong())
+                                                                    .fill(header_fill)
+                                                                    .stroke(egui::Stroke::NONE),
+                                                            ).clicked() {
+                                                                self.installed_sort.click(column);
+                                                            }
+                                                        } else {
+                                                            ui.vertical_centered_justified(|ui| {
+                                                                ui.label(egui::RichText::new(title).strong());
+                                                            });
+                                                        }
                                                     });
                                             }
                                             ui.end_row();
 
-                                            for plugin in list {
+                                            for plugin in ordered_plugins {
                                                 egui::Frame::new()
                                                     .stroke(egui::Stroke::new(0.5_f32, border))
                                                     .inner_margin(egui::Margin::symmetric(14, 10))
@@ -978,5 +1044,54 @@ mod tests {
             format_modified_time(std::time::UNIX_EPOCH),
             "1970-01-01 00:00:00"
         );
+    }
+
+    #[test]
+    fn installed_sort_clicks_descending_then_ascending() {
+        let mut sort = InstalledSort {
+            column: PluginSortColumn::Name,
+            descending: false,
+        };
+        sort.click(PluginSortColumn::Name);
+        assert!(sort.descending);
+        sort.click(PluginSortColumn::Name);
+        assert!(!sort.descending);
+
+        sort.click(PluginSortColumn::Modified);
+        assert_eq!(sort.column, PluginSortColumn::Modified);
+        assert!(sort.descending);
+        sort.click(PluginSortColumn::Modified);
+        assert!(!sort.descending);
+    }
+
+    #[test]
+    fn installed_plugins_sort_by_name_and_modified_time() {
+        let plugin = |name: &str, modified_seconds| plugins::Plugin {
+            name: name.into(),
+            path: std::path::PathBuf::from(name),
+            modified: Some(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified_seconds),
+            ),
+            git: false,
+            requirements: Vec::new(),
+        };
+        let plugins = [plugin("beta", 20), plugin("Alpha", 10)];
+        let mut ordered: Vec<_> = plugins.iter().collect();
+        sort_installed_plugins(
+            &mut ordered,
+            InstalledSort {
+                column: PluginSortColumn::Name,
+                descending: false,
+            },
+        );
+        assert_eq!(ordered[0].name, "Alpha");
+        sort_installed_plugins(
+            &mut ordered,
+            InstalledSort {
+                column: PluginSortColumn::Modified,
+                descending: true,
+            },
+        );
+        assert_eq!(ordered[0].name, "beta");
     }
 }
