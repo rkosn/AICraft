@@ -50,13 +50,25 @@ pub(crate) fn resizable_table_header(
     response
 }
 
+fn theme_toggle_label(dark: bool) -> &'static str {
+    if dark {
+        "切换到浅色主题"
+    } else {
+        "切换到深色主题"
+    }
+}
+
+fn toggle_theme(dark: &mut bool) {
+    *dark = !*dark;
+}
+
 fn credential_input(
     ui: &mut egui::Ui,
     value: &mut String,
     revealed: &mut bool,
     _id: impl std::hash::Hash,
 ) -> bool {
-    use egui::Stroke;
+    use egui::{Sense, Stroke};
     let width = ui.available_width();
     let frame = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
@@ -67,13 +79,10 @@ fn credential_input(
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(9, 1))
         .show(ui, |ui| {
-            // Frame width includes its 18 px horizontal margins. Keeping the
-            // inner content at width - 18 makes the field line up with the card.
-            ui.set_width((width - 18.0).max(120.0));
+            ui.set_width((width - 20.0).max(120.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let eye_width = 34.0;
-                let field_width = (ui.available_width() - eye_width - 2.0).max(80.0);
+                let field_width = (ui.available_width() - 36.0).max(80.0);
                 let changed = ui
                     .add_sized(
                         [field_width, 34.0],
@@ -84,14 +93,21 @@ fn credential_input(
                             .hint_text("粘贴访问凭据"),
                     )
                     .changed();
-                let response =
-                    ui.add_sized([eye_width, 34.0], egui::Button::new("").corner_radius(6.0));
+                let (eye, response) =
+                    ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::click());
+                if response.hovered() || response.has_focus() {
+                    ui.painter().rect_filled(
+                        eye.shrink(3.0),
+                        5.0,
+                        ui.visuals().widgets.hovered.bg_fill,
+                    );
+                }
                 let color = if response.hovered() {
                     crate::theme::accent()
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                let center = response.rect.center();
+                let center = eye.center();
                 let left = center + egui::vec2(-7.0, 0.0);
                 let top = center + egui::vec2(0.0, -5.0);
                 let right = center + egui::vec2(7.0, 0.0);
@@ -1382,7 +1398,24 @@ impl eframe::App for App {
                                 "界面外观",
                                 "切换应用的浅色或深色主题。",
                                 |ui| {
-                                    ui.checkbox(&mut self.settings.dark, "深色主题");
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(egui::RichText::new("颜色主题").strong());
+                                            ui.label(egui::RichText::new(if self.settings.dark {
+                                                "当前使用深色主题"
+                                            } else {
+                                                "当前使用浅色主题"
+                                            }).weak());
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.button(theme_toggle_label(self.settings.dark)).clicked() {
+                                                    toggle_theme(&mut self.settings.dark);
+                                                }
+                                            },
+                                        );
+                                    });
                                 },
                             );
                             ui.add_space(12.0);
@@ -1588,6 +1621,17 @@ mod tests {
             });
         });
         assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn theme_toggle_button_label_and_state_switch_both_directions() {
+        let mut dark = false;
+        assert_eq!(theme_toggle_label(dark), "切换到深色主题");
+        toggle_theme(&mut dark);
+        assert!(dark);
+        assert_eq!(theme_toggle_label(dark), "切换到浅色主题");
+        toggle_theme(&mut dark);
+        assert!(!dark);
     }
 
     #[test]
