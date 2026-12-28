@@ -31,7 +31,7 @@ fn files_for_context_download(
     current: usize,
 ) -> Vec<ModelFile> {
     let indices: Box<dyn Iterator<Item = usize> + '_> = if selected.contains(&current) {
-        Box::new(selected.iter().copied())
+        Box::new((0..files.len()).filter(|index| selected.contains(index)))
     } else {
         Box::new(std::iter::once(current))
     };
@@ -40,6 +40,16 @@ fn files_for_context_download(
         .filter(|file| crate::search::is_weight(&file.path))
         .cloned()
         .collect()
+}
+
+fn encode_path(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            percent_encoding::utf8_percent_encode(segment, percent_encoding::NON_ALPHANUMERIC)
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[derive(Default)]
@@ -421,7 +431,20 @@ impl SearchUi {
                                 ui.close_menu();
                             }
                             if ui.button("打开链接").clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(file.url.clone()));
+                                let url = match file.source {
+                                    Source::HuggingFace => format!(
+                                        "https://huggingface.co/{}/tree/main/{}",
+                                        file.repository,
+                                        encode_path(&file.path)
+                                    ),
+                                    Source::ModelScope => format!(
+                                        "https://modelscope.cn/models/{}/files?path={}",
+                                        file.repository,
+                                        encode_path(&file.path)
+                                    ),
+                                    _ => file.url.clone(),
+                                };
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                                 ui.close_menu();
                             }
                             if ui.button("复制文件链接").clicked() {
@@ -622,6 +645,14 @@ mod tests {
                 .map(|file| file.path.as_str())
                 .collect::<Vec<_>>(),
             vec!["model.safetensors", "second.gguf"]
+        );
+    }
+
+    #[test]
+    fn repository_file_links_keep_directories_and_encode_spaces() {
+        assert_eq!(
+            encode_path("loras/Yohibi Noir Light.safetensors"),
+            "loras/Yohibi%20Noir%20Light%2Esafetensors"
         );
     }
 
