@@ -247,7 +247,7 @@ fn settings_path_input(
         ui.horizontal(|ui| {
             ui.add_sized(
                 [142.0, 38.0],
-                egui::Label::new(egui::RichText::new(label).strong()),
+                egui::Label::new(egui::RichText::new(label).strong()).halign(egui::Align::Min),
             );
             let button_width = 118.0;
             let input_width = (ui.available_width() - button_width - 8.0).max(120.0);
@@ -1246,7 +1246,14 @@ impl eframe::App for App {
                                     }
                                     ui.horizontal(|ui| {
                                         if ui.available_width() >= 420.0 {
-                                            ui.add_sized([142.0, 38.0], egui::Label::new(egui::RichText::new("Hugging Face 下载源").strong()));
+                                            ui.add_sized(
+                                                [142.0, 38.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new("Hugging Face 下载源")
+                                                        .strong(),
+                                                )
+                                                .halign(egui::Align::Min),
+                                            );
                                         }
                                         egui::ComboBox::from_id_salt("settings_hf_source")
                                             .selected_text(if self.settings.hf_mirror { "Hugging Face 镜像" } else { "Hugging Face 官网" })
