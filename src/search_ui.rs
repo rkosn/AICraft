@@ -440,7 +440,7 @@ impl SearchUi {
                             if ui.button("打开链接").clicked() {
                                 let url = match file.source {
                                     Source::HuggingFace => format!(
-                                        "https://huggingface.co/{}/tree/main/{}",
+                                        "https://huggingface.co/{}/blob/main/{}",
                                         file.repository,
                                         encode_path(&file.path)
                                     ),
