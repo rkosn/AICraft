@@ -77,6 +77,7 @@ fn credential_input(
                         egui::TextEdit::singleline(value)
                             .password(!*revealed)
                             .frame(false)
+                            .vertical_align(egui::Align::Center)
                             .hint_text("粘贴访问凭据"),
                     )
                     .changed();
