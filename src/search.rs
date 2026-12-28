@@ -15,6 +15,25 @@ pub enum Source {
     Direct,
 }
 
+#[derive(Clone, Default)]
+pub struct Credentials {
+    pub huggingface: String,
+    pub modelscope: String,
+    pub civitai: String,
+}
+
+impl Credentials {
+    pub(crate) fn token(&self, source: Source) -> Option<&str> {
+        let token = match source {
+            Source::HuggingFace => &self.huggingface,
+            Source::ModelScope => &self.modelscope,
+            Source::Civitai => &self.civitai,
+            Source::Direct => return None,
+        };
+        (!token.trim().is_empty()).then_some(token.trim())
+    }
+}
+
 impl Source {
     pub const ALL: [Self; 3] = [Self::HuggingFace, Self::ModelScope, Self::Civitai];
 
@@ -26,6 +45,28 @@ impl Source {
             Self::Direct => "直链",
         }
     }
+}
+
+fn source_for_host(host: Option<&str>) -> Source {
+    match host {
+        Some("huggingface.co" | "hf.co") => Source::HuggingFace,
+        Some("modelscope.cn" | "www.modelscope.cn") => Source::ModelScope,
+        Some("civitai.com" | "www.civitai.com" | "civitai.red" | "www.civitai.red") => {
+            Source::Civitai
+        }
+        _ => Source::Direct,
+    }
+}
+
+fn client_with_credentials(
+    timeout: Duration,
+    _source: Source,
+    _credentials: &Credentials,
+) -> Result<Client, String> {
+    Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug)]
@@ -134,6 +175,10 @@ fn model_link(input: &str) -> Result<(Source, Repository, Option<String>), Strin
 }
 
 pub fn start_link(input: String) -> SearchHandle {
+    start_link_authenticated(input, Credentials::default())
+}
+
+pub fn start_link_authenticated(input: String, credentials: Credentials) -> SearchHandle {
     let (tx, results) = mpsc::channel();
     let (cancel, cancelled) = oneshot::channel();
     std::thread::spawn(move || {
@@ -162,12 +207,14 @@ pub fn start_link(input: String) -> SearchHandle {
                     .map_err(|e| e.to_string())
                     .and_then(|rt| {
                         rt.block_on(async {
-                            let client = Client::builder()
-                                .timeout(Duration::from_secs(30))
-                                .build()
-                                .map_err(|e| e.to_string())?;
+                            let source = source_for_host(url.host_str());
+                            let client = client_with_credentials(
+                                Duration::from_secs(30),
+                                source,
+                                &credentials,
+                            )?;
                             tokio::select! {
-                                result = direct_file(&client, url) => result,
+                                result = direct_file(&client, url, credentials.token(source)) => result,
                                 _ = cancelled => Err("已取消".into()),
                             }
                         })
@@ -187,7 +234,7 @@ pub fn start_link(input: String) -> SearchHandle {
         if bare_repository(&input) {
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
                 .map_err(|e| e.to_string()).and_then(|rt| rt.block_on(async {
-                    let client = Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+                    let client = client_with_credentials(Duration::from_secs(30), Source::ModelScope, &credentials)?;
                     let mut repo = Repository {
                         name: input.split('/').last().unwrap_or(&input).into(),
                         id: input.clone(),
@@ -196,10 +243,10 @@ pub fn start_link(input: String) -> SearchHandle {
                     };
                     tokio::select! {
                         result = async {
-                            match list_files_pages(&client, Source::ModelScope, &repo, 1000).await {
+                            match list_files_pages_authenticated(&client, Source::ModelScope, &repo, 1000, credentials.token(Source::ModelScope)).await {
                                 Err(error) if error.contains("404 Not Found") => {
                                     repo.revision = "main".into();
-                                    list_files_pages(&client, Source::HuggingFace, &repo, 1000).await.map(|files| (Source::HuggingFace, files))
+                                    list_files_pages_authenticated(&client, Source::HuggingFace, &repo, 1000, credentials.token(Source::HuggingFace)).await.map(|files| (Source::HuggingFace, files))
                                 }
                                 result => result.map(|files| (Source::ModelScope, files)),
                             }
@@ -221,8 +268,10 @@ pub fn start_link(input: String) -> SearchHandle {
         if let Some((endpoint, version)) = civitai_link(&input) {
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
                 .map_err(|e| e.to_string()).and_then(|rt| rt.block_on(async {
-                    let client = Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
-                    let response = client.get(endpoint).send().await.map_err(|e| e.to_string())?;
+                    let client = client_with_credentials(Duration::from_secs(30), Source::Civitai, &credentials)?;
+                    let mut request = client.get(endpoint);
+                    if let Some(token) = credentials.token(Source::Civitai) { request = request.query(&[("token", token)]); }
+                    let response = request.send().await.map_err(|e| e.without_url().to_string())?;
                     let body = json(response).await?;
                     let body = if version { serde_json::json!({"items": [{"id": body["modelId"], "name": body["model"]["name"], "modelVersions": [body]}]}) }
                         else { serde_json::json!({"items": [body]}) };
@@ -246,12 +295,9 @@ pub fn start_link(input: String) -> SearchHandle {
             .build();
         let result = match (runtime, parsed) {
             (Ok(rt), Ok((source, repo, file))) => rt.block_on(async {
-                let client = Client::builder()
-                    .timeout(Duration::from_secs(30))
-                    .build()
-                    .map_err(|e| e.to_string())?;
+                let client = client_with_credentials(Duration::from_secs(30), source, &credentials)?;
                 tokio::select! {
-                    result = list_files_pages(&client, source, &repo, 1000) => result.map(|mut files| {
+                    result = list_files_pages_authenticated(&client, source, &repo, 1000, credentials.token(source)) => result.map(|mut files| {
                         if let Some(path) = file { files.retain(|f| f.path == path); }
                         files
                     }),
@@ -297,16 +343,21 @@ fn disposition_filename(header: &str) -> Option<String> {
     plain
 }
 
-async fn direct_file(client: &Client, url: Url) -> Result<ModelFile, String> {
-    let head = client
-        .head(url.clone())
+async fn direct_file(client: &Client, url: Url, token: Option<&str>) -> Result<ModelFile, String> {
+    let mut head_request = client.head(url.clone());
+    if let Some(token) = token {
+        head_request = head_request.bearer_auth(token);
+    }
+    let head = head_request
         .send()
         .await
         .map_err(|e| e.without_url().to_string())?;
     let response = if matches!(head.status().as_u16(), 405 | 501) {
-        client
-            .get(url.clone())
-            .header("Range", "bytes=0-0")
+        let mut request = client.get(url.clone()).header("Range", "bytes=0-0");
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        request
             .send()
             .await
             .map_err(|e| e.without_url().to_string())?
@@ -410,6 +461,10 @@ impl Drop for SearchHandle {
 }
 
 pub fn start_search(query: String) -> SearchHandle {
+    start_search_authenticated(query, Credentials::default())
+}
+
+pub fn start_search_authenticated(query: String, credentials: Credentials) -> SearchHandle {
     let (tx, results) = mpsc::channel();
     let (cancel, cancelled) = oneshot::channel();
     std::thread::spawn(move || {
@@ -419,7 +474,7 @@ pub fn start_search(query: String) -> SearchHandle {
         match runtime {
             Ok(runtime) => runtime.block_on(async {
                 tokio::select! {
-                    _ = run_search(query, tx) => {}
+                    _ = run_search(query, tx, credentials) => {}
                     _ = cancelled => {}
                 }
             }),
@@ -441,6 +496,14 @@ pub fn start_search(query: String) -> SearchHandle {
 }
 
 pub fn start_repository(input: String, sources: Vec<Source>) -> SearchHandle {
+    start_repository_authenticated(input, sources, Credentials::default())
+}
+
+pub fn start_repository_authenticated(
+    input: String,
+    sources: Vec<Source>,
+    credentials: Credentials,
+) -> SearchHandle {
     let (tx, results) = mpsc::channel();
     let (cancel, cancelled) = oneshot::channel();
     std::thread::spawn(move || {
@@ -495,8 +558,16 @@ pub fn start_repository(input: String, sources: Vec<Source>) -> SearchHandle {
                     .into(),
                     downloads: 0,
                 };
+                let credentials = credentials.clone();
                 tasks.spawn(async move {
-                    let result = list_files_pages(&client, source, &repo, 1000).await;
+                    let result = list_files_pages_authenticated(
+                        &client,
+                        source,
+                        &repo,
+                        1000,
+                        credentials.token(source),
+                    )
+                    .await;
                     (source, result)
                 });
             }
@@ -527,7 +598,7 @@ pub fn start_repository(input: String, sources: Vec<Source>) -> SearchHandle {
     }
 }
 
-async fn run_search(query: String, tx: Sender<SearchResult>) {
+async fn run_search(query: String, tx: Sender<SearchResult>, credentials: Credentials) {
     let client = match Client::builder()
         .timeout(Duration::from_secs(25))
         .user_agent("AICraft/0.1")
@@ -549,7 +620,10 @@ async fn run_search(query: String, tx: Sender<SearchResult>) {
     for source in Source::ALL {
         let client = client.clone();
         let query = query.clone();
-        tasks.spawn(async move { search_source(&client, source, &query).await });
+        let credentials = credentials.clone();
+        tasks.spawn(async move {
+            search_source_authenticated(&client, source, &query, &credentials).await
+        });
     }
     while let Some(result) = tasks.join_next().await {
         if let Ok(result) = result {
@@ -563,17 +637,26 @@ async fn run_search(query: String, tx: Sender<SearchResult>) {
 async fn json(response: reqwest::Response) -> Result<Value, String> {
     response
         .error_for_status()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.without_url().to_string())?
         .json()
         .await
         .map_err(|e| e.to_string())
 }
 
 async fn search_source(client: &Client, source: Source, query: &str) -> SearchResult {
+    search_source_authenticated(client, source, query, &Credentials::default()).await
+}
+
+async fn search_source_authenticated(
+    client: &Client,
+    source: Source,
+    query: &str,
+    credentials: &Credentials,
+) -> SearchResult {
     let result = match source {
-        Source::HuggingFace => search_hf(client, query).await,
-        Source::ModelScope => search_ms(client, query).await,
-        Source::Civitai => search_civitai(client, query).await,
+        Source::HuggingFace => search_hf(client, query, credentials.token(source)).await,
+        Source::ModelScope => search_ms(client, query, credentials.token(source)).await,
+        Source::Civitai => search_civitai(client, query, credentials.token(source)).await,
         Source::Direct => unreachable!(),
     };
     match result {
@@ -682,51 +765,68 @@ fn ms_repositories(value: &Value) -> Vec<Repository> {
     .collect()
 }
 
-async fn search_hf(client: &Client, query: &str) -> Result<(Vec<ModelFile>, usize), String> {
-    let response = client
-        .get("https://huggingface.co/api/models")
-        .query(&[
-            ("search", query),
-            ("limit", "20"),
-            ("sort", "downloads"),
-            ("direction", "-1"),
-        ])
+async fn search_hf(
+    client: &Client,
+    query: &str,
+    token: Option<&str>,
+) -> Result<(Vec<ModelFile>, usize), String> {
+    let mut request = client.get("https://huggingface.co/api/models").query(&[
+        ("search", query),
+        ("limit", "20"),
+        ("sort", "downloads"),
+        ("direction", "-1"),
+    ]);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     let repos = hf_repositories(&json(response).await?);
-    list_repositories(client, Source::HuggingFace, repos).await
+    list_repositories(client, Source::HuggingFace, repos, token).await
 }
 
-async fn search_ms(client: &Client, query: &str) -> Result<(Vec<ModelFile>, usize), String> {
-    let response = client
+async fn search_ms(
+    client: &Client,
+    query: &str,
+    token: Option<&str>,
+) -> Result<(Vec<ModelFile>, usize), String> {
+    let mut request = client
         .get("https://modelscope.cn/openapi/v1/models")
         .query(&[
             ("search", query),
             ("page_size", "20"),
             ("page_number", "1"),
             ("sort", "downloads"),
-        ])
+        ]);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     let repos = ms_repositories(&json(response).await?);
-    list_repositories(client, Source::ModelScope, repos).await
+    list_repositories(client, Source::ModelScope, repos, token).await
 }
 
 async fn list_repositories(
     client: &Client,
     source: Source,
     repos: Vec<Repository>,
+    token: Option<&str>,
 ) -> Result<(Vec<ModelFile>, usize), String> {
     let limit = Arc::new(Semaphore::new(5));
     let mut tasks = JoinSet::new();
+    let token = token.map(str::to_owned);
     for repo in repos.into_iter().take(20) {
         let client = client.clone();
         let limit = limit.clone();
+        let token = token.clone();
         tasks.spawn(async move {
             let _permit = limit.acquire_owned().await.map_err(|e| e.to_string())?;
-            list_files(&client, source, &repo).await
+            list_files_pages_authenticated(&client, source, &repo, 5, token.as_deref()).await
         });
     }
     let mut files = Vec::new();
@@ -754,8 +854,18 @@ async fn list_files_pages(
     repo: &Repository,
     max_pages: usize,
 ) -> Result<Vec<ModelFile>, String> {
+    list_files_pages_authenticated(client, source, repo, max_pages, None).await
+}
+
+async fn list_files_pages_authenticated(
+    client: &Client,
+    source: Source,
+    repo: &Repository,
+    max_pages: usize,
+    token: Option<&str>,
+) -> Result<Vec<ModelFile>, String> {
     if source == Source::ModelScope && max_pages > 5 {
-        return list_modelscope_tree(client, repo).await;
+        return list_modelscope_tree(client, repo, token).await;
     }
     let mut url = match source {
         Source::HuggingFace => Url::parse("https://huggingface.co/api/models/"),
@@ -794,11 +904,11 @@ async fn list_files_pages(
         if !visited.insert(url.to_string()) {
             return Err("仓库分页出现重复地址".into());
         }
-        let response = client
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut request = client.get(url.clone());
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.map_err(|e| e.to_string())?;
         let next = response
             .headers()
             .get(reqwest::header::LINK)
@@ -840,6 +950,7 @@ async fn list_files_pages(
 async fn list_modelscope_tree(
     client: &Client,
     repo: &Repository,
+    token: Option<&str>,
 ) -> Result<Vec<ModelFile>, String> {
     use std::collections::{HashSet, VecDeque};
     let mut base =
@@ -871,7 +982,11 @@ async fn list_modelscope_tree(
             if !directory.is_empty() {
                 url.query_pairs_mut().append_pair("Root", &directory);
             }
-            let response = client.get(url).send().await.map_err(|e| e.to_string())?;
+            let mut request = client.get(url);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            let response = request.send().await.map_err(|e| e.to_string())?;
             let body = json(response).await?;
             let entries = array_at(&body, &["/Data/Files", "/Data/FileList", "/data/files", ""]);
             if recursive && entries.len() >= 3000 {
@@ -978,18 +1093,24 @@ fn repository_entry(source: Source, repo: &Repository, entry: &Value) -> Option<
     })
 }
 
-async fn search_civitai(client: &Client, query: &str) -> Result<(Vec<ModelFile>, usize), String> {
-    let response = client
-        .get("https://civitai.com/api/v1/models")
-        .query(&[
-            ("query", query),
-            ("limit", "20"),
-            ("sort", "Most Downloaded"),
-            ("nsfw", "false"),
-        ])
+async fn search_civitai(
+    client: &Client,
+    query: &str,
+    token: Option<&str>,
+) -> Result<(Vec<ModelFile>, usize), String> {
+    let mut request = client.get("https://civitai.com/api/v1/models").query(&[
+        ("query", query),
+        ("limit", "20"),
+        ("sort", "Most Downloaded"),
+        ("nsfw", "false"),
+    ]);
+    if let Some(token) = token {
+        request = request.query(&[("token", token)]);
+    }
+    let response = request
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     Ok((civitai_files(&json(response).await?), 0))
 }
 
@@ -1119,6 +1240,7 @@ mod tests {
         let file = direct_file(
             &Client::new(),
             Url::parse(&format!("http://{address}/model.gguf")).unwrap(),
+            None,
         )
         .await
         .unwrap();

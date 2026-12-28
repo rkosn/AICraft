@@ -80,6 +80,7 @@ pub struct Downloads {
     pub concurrency: usize,
     pub chunk_threads: usize,
     pub hf_mirror: bool,
+    pub credentials: crate::search::Credentials,
     pub columns: crate::settings::TaskColumns,
     history: PathBuf,
     controls: HashMap<usize, Arc<AtomicU8>>,
@@ -393,6 +394,7 @@ impl Default for Downloads {
             concurrency: 3,
             chunk_threads: 4,
             hf_mirror: false,
+            credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history,
             controls: HashMap::new(),
@@ -1177,13 +1179,22 @@ impl Downloads {
             self.controls.insert(index, control.clone());
             self.tasks[index].state = State::Downloading;
             let task = self.tasks[index].clone();
+            let credentials = self.credentials.clone();
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let result = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|e| e.to_string())
-                    .and_then(|rt| rt.block_on(transfer_with_retries(index, &task, &control, &tx)));
+                    .and_then(|rt| {
+                        rt.block_on(transfer_with_credentials(
+                            index,
+                            &task,
+                            &control,
+                            &tx,
+                            &credentials,
+                        ))
+                    });
                 let (state, error) = match result {
                     Ok(state) => (state, None),
                     Err(error) => (State::Failed, Some(error)),
@@ -1527,6 +1538,27 @@ fn download_url(original: &str) -> String {
         .append_pair("FilePath", &path);
     result.into()
 }
+
+fn task_source(original: &str) -> crate::search::Source {
+    match reqwest::Url::parse(original)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .as_deref()
+    {
+        Some("huggingface.co" | "hf-mirror.com" | "hf.co") => crate::search::Source::HuggingFace,
+        Some("modelscope.cn" | "www.modelscope.cn") => crate::search::Source::ModelScope,
+        Some("civitai.com" | "www.civitai.com" | "civitai.red" | "www.civitai.red") => {
+            crate::search::Source::Civitai
+        }
+        _ => crate::search::Source::Direct,
+    }
+}
+
+fn add_civitai_token(original: &str, token: &str) -> Result<String, String> {
+    let mut url = reqwest::Url::parse(original).map_err(|_| "Civitai 下载地址无效")?;
+    url.query_pairs_mut().append_pair("token", token);
+    Ok(url.into())
+}
 fn cleanup(target: &Path) {
     let _ = fs::remove_file(partial(target));
     let _ = fs::remove_file(tag_file(target));
@@ -1637,6 +1669,23 @@ async fn transfer_with_retries(
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
 ) -> Result<State, String> {
+    transfer_with_credentials(
+        index,
+        task,
+        control,
+        tx,
+        &crate::search::Credentials::default(),
+    )
+    .await
+}
+
+async fn transfer_with_credentials(
+    index: usize,
+    task: &Task,
+    control: &AtomicU8,
+    tx: &mpsc::Sender<Event>,
+    credentials: &crate::search::Credentials,
+) -> Result<State, String> {
     for attempt in 0..=3 {
         match control.load(Ordering::Relaxed) {
             1 => return Ok(State::Paused),
@@ -1649,7 +1698,7 @@ async fn transfer_with_retries(
         if attempt > 0 {
             let _ = tx.send(Event::Started(index));
         }
-        match transfer(index, task, control, tx).await {
+        match transfer_authenticated(index, task, control, tx, credentials).await {
             Ok(state) => return Ok(state),
             Err(error) if error.retryable && attempt < 3 => {
                 let retry = attempt + 1;
@@ -1680,6 +1729,23 @@ async fn transfer(
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
 ) -> Result<State, TransferError> {
+    transfer_authenticated(
+        index,
+        task,
+        control,
+        tx,
+        &crate::search::Credentials::default(),
+    )
+    .await
+}
+
+async fn transfer_authenticated(
+    index: usize,
+    task: &Task,
+    control: &AtomicU8,
+    tx: &mpsc::Sender<Event>,
+    credentials: &crate::search::Credentials,
+) -> Result<State, TransferError> {
     let run = || async {
         let directory = task.target.parent().ok_or("保存目录无效")?;
         fs::create_dir_all(directory).map_err(|e| e.to_string())?;
@@ -1696,12 +1762,18 @@ async fn transfer(
         if let Some(total) = task.total {
             check_space(directory, required_space(total, offset))?;
         }
+        let source = task_source(&task.url);
         let client = reqwest::Client::builder()
             .build()
             .map_err(|e| e.to_string())?;
-        let url = download_url(&task.url);
+        let mut url = download_url(&task.url);
+        if source == crate::search::Source::Civitai {
+            if let Some(token) = credentials.token(source) {
+                url = add_civitai_token(&url, token)?;
+            }
+        }
         if offset == 0 {
-            match segmented(&client, &url, task, control, index, tx).await {
+            match segmented(&client, &url, task, control, index, tx, source, credentials).await {
                 SegmentResult::Complete => {
                     return finish_download(task, control).map_err(Into::into)
                 }
@@ -1710,6 +1782,11 @@ async fn transfer(
             }
         }
         let mut request = client.get(url);
+        if source != crate::search::Source::Civitai {
+            if let Some(token) = credentials.token(source) {
+                request = request.bearer_auth(token);
+            }
+        }
         if offset > 0 {
             request = request
                 .header("Range", format!("bytes={offset}-"))
@@ -1878,6 +1955,8 @@ async fn segmented(
     control: &AtomicU8,
     index: usize,
     tx: &mpsc::Sender<Event>,
+    source: crate::search::Source,
+    credentials: &crate::search::Credentials,
 ) -> SegmentResult {
     use std::sync::atomic::AtomicU64;
     use std::time::Duration;
@@ -1888,13 +1967,16 @@ async fn segmented(
     let Some(total) = task.total.filter(|n| *n >= 16 * 1024 * 1024) else {
         return SegmentResult::Fallback;
     };
-    let probe = match client
+    let mut probe_request = client
         .get(url)
         .header("Range", "bytes=0-0")
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-    {
+        .timeout(Duration::from_secs(20));
+    if source != crate::search::Source::Civitai {
+        if let Some(token) = credentials.token(source) {
+            probe_request = probe_request.bearer_auth(token);
+        }
+    }
+    let probe = match probe_request.send().await {
         Ok(response) => response,
         Err(_) => return SegmentResult::Fallback,
     };
@@ -1973,19 +2055,25 @@ async fn segmented(
         let client = client.clone();
         let url = url.to_owned();
         let tag = tag.clone();
+        let token = if source != crate::search::Source::Civitai {
+            credentials.token(source).map(str::to_owned)
+        } else {
+            None
+        };
         let received = received.clone();
         workers.spawn(async move {
             if existing == length {
                 return Ok(());
             }
             let start = start + existing;
-            let mut response = client
+            let mut request = client
                 .get(url)
                 .header("Range", format!("bytes={start}-{end}"))
-                .header("If-Range", &tag)
-                .send()
-                .await
-                .map_err(|_| ())?;
+                .header("If-Range", &tag);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            let mut response = request.send().await.map_err(|_| ())?;
             let expected = format!("bytes {start}-{end}/{total}");
             if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
                 || response
@@ -2586,6 +2674,7 @@ mod tests {
             concurrency: 1,
             chunk_threads: 4,
             hf_mirror: false,
+            credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::new(),
@@ -2650,6 +2739,7 @@ mod tests {
             concurrency: 1,
             chunk_threads: 4,
             hf_mirror: false,
+            credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::new(),
@@ -2718,6 +2808,7 @@ mod tests {
             concurrency: 1,
             chunk_threads: 4,
             hf_mirror: false,
+            credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::from([(1, control.clone())]),
@@ -2889,6 +2980,8 @@ mod tests {
             &AtomicU8::new(0),
             0,
             &tx,
+            crate::search::Source::Direct,
+            &crate::search::Credentials::default(),
         )
         .await;
         assert!(matches!(result, SegmentResult::Complete));

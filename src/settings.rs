@@ -124,6 +124,10 @@ pub struct Settings {
     pub comfy_root: String,
     pub comfy_python: String,
     pub auto_install_comfy_dependencies: bool,
+    #[serde(default)]
+    pub git_proxy_enabled: bool,
+    #[serde(default)]
+    pub git_proxy: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -200,6 +204,8 @@ impl Default for Settings {
             comfy_root: String::new(),
             comfy_python: String::new(),
             auto_install_comfy_dependencies: false,
+            git_proxy_enabled: false,
+            git_proxy: String::new(),
         }
     }
 }
@@ -210,6 +216,7 @@ impl Settings {
         settings.directory = settings.directory.trim().into();
         settings.comfy_root = settings.comfy_root.trim().into();
         settings.comfy_python = settings.comfy_python.trim().into();
+        settings.git_proxy = settings.git_proxy.trim().into();
         if !std::path::Path::new(&settings.directory).is_absolute() {
             return Err("请输入绝对下载目录路径".into());
         }
@@ -226,10 +233,20 @@ impl Settings {
         if settings.auto_install_comfy_dependencies && settings.comfy_python.is_empty() {
             return Err("自动安装依赖需要配置 ComfyUI Python 路径".into());
         }
+        if settings.git_proxy_enabled {
+            let proxy = reqwest::Url::parse(&settings.git_proxy)
+                .map_err(|_| "Git 代理地址格式无效".to_owned())?;
+            if !matches!(proxy.scheme(), "http" | "https" | "socks4" | "socks5")
+                || proxy.host_str().is_none()
+            {
+                return Err("Git 代理地址需使用 HTTP、HTTPS、SOCKS4 或 SOCKS5".into());
+            }
+        }
         settings.concurrency = settings.concurrency.clamp(1, 8);
         settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
         settings.search_priority = settings.search_priority.min(2);
         settings.task_columns.normalize();
+        settings.git_proxy = settings.git_proxy.trim().into();
         Ok(settings)
     }
 
@@ -360,6 +377,8 @@ mod tests {
             comfy_root: "D:/ComfyUI".into(),
             comfy_python: "D:/Python/python.exe".into(),
             auto_install_comfy_dependencies: true,
+            git_proxy_enabled: true,
+            git_proxy: "http://127.0.0.1:7897".into(),
         };
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
@@ -367,5 +386,22 @@ mod tests {
         assert_eq!(restored.concurrency, 6);
         assert!(restored.dark && restored.auto_install_comfy_dependencies);
         assert_eq!(restored.comfy_python, settings.comfy_python);
+        assert!(restored.git_proxy_enabled);
+        assert_eq!(restored.git_proxy, "http://127.0.0.1:7897");
+    }
+
+    #[test]
+    fn invalid_enabled_git_proxy_is_rejected() {
+        let mut settings = Settings::default();
+        settings.git_proxy_enabled = true;
+        settings.git_proxy = "file:///tmp/proxy".into();
+        assert!(matches!(settings.validated(), Err(error) if error.contains("Git 代理地址")));
+    }
+
+    #[test]
+    fn old_settings_get_default_git_proxy_values() {
+        let settings: Settings = serde_json::from_str(r#"{"directory":"D:/Models"}"#).unwrap();
+        assert!(!settings.git_proxy_enabled);
+        assert!(settings.git_proxy.is_empty());
     }
 }

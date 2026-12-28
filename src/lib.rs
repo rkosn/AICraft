@@ -9,34 +9,34 @@ mod theme;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
-fn section_heading(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(title).size(18.0).strong());
-    ui.add_space(8.0);
-}
-
 fn settings_card<R>(
     ui: &mut egui::Ui,
     title: &str,
     description: &str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let inner_width = (ui.available_width() - 34.0).max(0.0);
+    let description_width = 220.0_f32;
     let surface = ui.visuals().window_fill;
     let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    egui::Frame::new()
-        .fill(surface)
-        .stroke(egui::Stroke::new(1.0_f32, border))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_min_width(inner_width);
-            section_heading(ui, title);
-            ui.label(egui::RichText::new(description).weak());
-            ui.add_space(10.0);
-            add_contents(ui)
-        })
-        .inner
+    let mut result = None;
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(description_width, 1.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.label(egui::RichText::new(title).size(18.0).strong());
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(description).color(ui.visuals().weak_text_color()));
+            },
+        );
+        egui::Frame::new()
+            .fill(surface)
+            .stroke(egui::Stroke::new(1.0_f32, border.gamma_multiply(0.45)))
+            .corner_radius(14.0)
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| result = Some(add_contents(ui)));
+    });
+    result.expect("settings content is rendered")
 }
 
 fn settings_path_input(
@@ -355,6 +355,7 @@ pub struct App {
     downloads: download::Downloads,
     initialized: bool,
     settings: settings::Settings,
+    session_credentials: search::Credentials,
     settings_message: Option<String>,
     log_view: Option<Result<String, String>>,
     plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
@@ -428,6 +429,7 @@ impl Default for App {
         downloads.concurrency = settings.concurrency;
         downloads.chunk_threads = settings.chunk_threads;
         downloads.hf_mirror = settings.hf_mirror;
+        downloads.credentials = search::Credentials::default();
         downloads.columns = settings.task_columns.clone();
         downloads.restore_sort();
         Self {
@@ -436,6 +438,7 @@ impl Default for App {
             downloads,
             initialized: false,
             settings,
+            session_credentials: search::Credentials::default(),
             settings_message: None,
             log_view: None,
             plugin_list: None,
@@ -457,6 +460,12 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.downloads.credentials = self.session_credentials.clone();
+        self.plugin_manager.git_proxy = self
+            .settings
+            .git_proxy_enabled
+            .then(|| self.settings.git_proxy.trim().to_owned())
+            .filter(|proxy| !proxy.is_empty());
         if let Some((field, receiver)) = &self.path_picker {
             match receiver.try_recv() {
                 Ok(result) => {
@@ -584,8 +593,9 @@ impl eframe::App for App {
                     );
                     if let Some(files) =
                         self.search
-                            .show(ui, &self.downloads.directory, &mut self.settings)
+                            .show(ui, &self.downloads.directory, &mut self.settings, &self.session_credentials)
                     {
+                        self.downloads.credentials = self.session_credentials.clone();
                         self.downloads.enqueue(files);
                         self.page = Page::Downloads;
                     }
@@ -961,19 +971,26 @@ impl eframe::App for App {
                         }
                     }
                 } else if self.page == Page::Settings {
+                    self.plugin_manager.git_proxy = self.settings.git_proxy_enabled
+                        .then(|| self.settings.git_proxy.trim().to_owned())
+                        .filter(|proxy| !proxy.is_empty());
                     egui::ScrollArea::vertical()
                         .id_salt("settings_content")
                         .max_height(ui.available_height() - 48.0)
                         .show(ui, |ui| {
                             settings_card(
                                 ui,
-                                "文件保存",
-                                "设置模型文件的默认保存位置与 Hugging Face 下载源。",
+                                "文件保存与来源",
+                                "设置模型文件默认保存位置，并选择 Hugging Face 官方站点或镜像。",
                                 |ui| {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label(egui::RichText::new("Hugging Face 下载源").strong());
-                                        ui.radio_value(&mut self.settings.hf_mirror, false, "官网");
-                                        ui.radio_value(&mut self.settings.hf_mirror, true, "hf-mirror.com");
+                                        egui::ComboBox::from_id_salt("settings_hf_source")
+                                            .selected_text(if self.settings.hf_mirror { "Hugging Face 镜像" } else { "Hugging Face 官网" })
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut self.settings.hf_mirror, false, "Hugging Face 官网");
+                                                ui.selectable_value(&mut self.settings.hf_mirror, true, "Hugging Face 镜像");
+                                            });
                                     });
                                     ui.add_space(8.0);
                                     let can_choose = self.path_picker.is_none();
@@ -1052,22 +1069,52 @@ impl eframe::App for App {
                                         &mut self.settings.auto_install_comfy_dependencies,
                                         "安装插件后自动安装 requirements.txt",
                                     );
+                                    ui.separator();
+                                    ui.checkbox(&mut self.settings.git_proxy_enabled, "Git 操作使用代理");
+                                    ui.add_enabled_ui(self.settings.git_proxy_enabled, |ui| {
+                                        ui.label("代理地址");
+                                        ui.add(egui::TextEdit::singleline(&mut self.settings.git_proxy)
+                                            .hint_text("http://127.0.0.1:7897")
+                                            .desired_width(f32::INFINITY));
+                                    });
                                 },
                             );
                             ui.add_space(12.0);
                             settings_card(
                                 ui,
                                 "下载并发",
-                                "增加并发可提高吞吐，也会占用更多网络与磁盘资源。",
+                                "平衡下载速度与电脑响应。大文件可分块并行传输。",
                                 |ui| {
-                                    ui.add(
-                                        egui::Slider::new(&mut self.settings.concurrency, 1..=8)
-                                            .text("同时下载文件数"),
-                                    );
-                                    ui.add(
-                                        egui::Slider::new(&mut self.settings.chunk_threads, 1..=8)
-                                            .text("单文件分块线程数"),
-                                    );
+                                    ui.columns(2, |columns| {
+                                        columns[0].label(egui::RichText::new("同时下载文件数").strong());
+                                        columns[0].add(egui::DragValue::new(&mut self.settings.concurrency).range(1..=8).speed(0.1));
+                                        columns[0].label("控制并行下载的文件数量。");
+                                        columns[1].label(egui::RichText::new("单文件分块线程数").strong());
+                                        columns[1].add(egui::DragValue::new(&mut self.settings.chunk_threads).range(1..=8).speed(0.1));
+                                        columns[1].label("仅对支持 Range 的大文件生效。");
+                                    });
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new("文件达到 1 MB 后启用分块；HTTP 请求数按处理器和并发文件数自动限制，超大文件最多使用 2 个分块。每个网络回复最多缓冲 256 KB。").weak());
+                                },
+                            );
+                            ui.add_space(12.0);
+                            settings_card(
+                                ui,
+                                "访问凭据",
+                                "访问私有仓库或受限模型时填写。内容仅在本次运行中保留，不写入设置文件。",
+                                |ui| {
+                                    ui.columns(2, |columns| {
+                                        columns[0].label(egui::RichText::new("Hugging Face Token").strong());
+                                        columns[0].add(egui::TextEdit::singleline(&mut self.session_credentials.huggingface).password(true).hint_text("粘贴访问令牌").desired_width(f32::INFINITY));
+                                        columns[0].label("访问私有仓库时填写。");
+                                        columns[1].label(egui::RichText::new("ModelScope Access Token").strong());
+                                        columns[1].add(egui::TextEdit::singleline(&mut self.session_credentials.modelscope).password(true).hint_text("粘贴 Access Token").desired_width(f32::INFINITY));
+                                        columns[1].label("访问受限仓库时填写。");
+                                    });
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new("Civitai API Key").strong());
+                                    ui.add(egui::TextEdit::singleline(&mut self.session_credentials.civitai).password(true).hint_text("粘贴 API Key").desired_width(f32::INFINITY));
+                                    ui.label("访问受限模型时填写。");
                                 },
                             );
                             ui.add_space(12.0);
@@ -1264,18 +1311,6 @@ mod tests {
         );
         assert!(row.contains_rect(icon));
         assert_eq!(icon.center().y, row.center().y);
-    }
-
-    #[test]
-    fn section_heading_renders_heading() {
-        let ctx = egui::Context::default();
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                section_heading(ui, "文件保存");
-                section_heading(ui, "已安装的自定义节点");
-            });
-        });
-        assert!(!output.shapes.is_empty());
     }
 
     #[test]

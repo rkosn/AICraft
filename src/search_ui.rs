@@ -1,6 +1,6 @@
 use crate::search::{
-    bare_repository, rank_files, start_link, start_repository, start_search, ModelFile,
-    SearchHandle, Source,
+    bare_repository, rank_files, start_link_authenticated, start_repository_authenticated,
+    start_search_authenticated, ModelFile, SearchHandle, Source,
 };
 use eframe::egui::{self, Color32, Layout, RichText, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -75,7 +75,11 @@ pub struct SearchUi {
 }
 
 impl SearchUi {
-    fn submit(&mut self, settings: &crate::settings::Settings) {
+    fn submit(
+        &mut self,
+        settings: &crate::settings::Settings,
+        credentials: &crate::search::Credentials,
+    ) {
         let query = self.query.trim().to_owned();
         if query.is_empty() {
             return;
@@ -94,11 +98,11 @@ impl SearchUi {
         self.show_auxiliary = false;
         self.directory_cache.clear();
         self.handle = Some(if is_repository {
-            start_repository(query.clone(), repository_sources)
+            start_repository_authenticated(query.clone(), repository_sources, credentials.clone())
         } else if is_url {
-            start_link(query.clone())
+            start_link_authenticated(query.clone(), credentials.clone())
         } else {
-            start_search(query.clone())
+            start_search_authenticated(query.clone(), credentials.clone())
         });
         self.submitted = query;
         self.files.clear();
@@ -141,6 +145,7 @@ impl SearchUi {
         ui: &mut egui::Ui,
         directory: &str,
         settings: &mut crate::settings::Settings,
+        credentials: &crate::search::Credentials,
     ) -> Option<Vec<ModelFile>> {
         self.poll(ui.ctx());
         let submit = ui
@@ -188,7 +193,7 @@ impl SearchUi {
             })
             .inner;
         if submit {
-            self.submit(settings);
+            self.submit(settings, credentials);
         }
         ui.add_space(4.0);
         ui.allocate_ui_with_layout(

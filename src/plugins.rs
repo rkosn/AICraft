@@ -42,6 +42,7 @@ pub struct Manager {
     pub busy: bool,
     pub progress: Option<String>,
     pub output: std::collections::VecDeque<String>,
+    pub git_proxy: Option<String>,
     cancel: Option<Arc<AtomicBool>>,
     tx: mpsc::Sender<ResultEvent>,
     rx: mpsc::Receiver<ResultEvent>,
@@ -57,6 +58,7 @@ impl Default for Manager {
             busy: false,
             progress: None,
             output: std::collections::VecDeque::new(),
+            git_proxy: None,
             cancel: None,
             tx,
             rx,
@@ -325,13 +327,14 @@ impl Manager {
         self.cancel = Some(cancel.clone());
         self.message = Some("正在执行 Git 操作…".into());
         let tx = self.tx.clone();
+        let proxy = self.git_proxy.clone();
         std::thread::spawn(move || {
             let destination = if args.first().is_some_and(|a| a == "clone") {
                 args.last().map(PathBuf::from)
             } else {
                 None
             };
-            let git_result = run_git_process(&args, &cancel, &tx);
+            let git_result = run_git_process_with_proxy(&args, &cancel, &tx, proxy.as_deref());
             if cancel.load(Ordering::Relaxed) && git_result.is_err() {
                 if let Some(directory) = destination {
                     let _ = std::fs::remove_dir_all(directory);
@@ -367,12 +370,27 @@ fn run_git_process(
     cancel: &AtomicBool,
     tx: &mpsc::Sender<ResultEvent>,
 ) -> Result<(), String> {
+    run_git_process_with_proxy(args, cancel, tx, None)
+}
+
+fn run_git_process_with_proxy(
+    args: &[String],
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<ResultEvent>,
+    proxy: Option<&str>,
+) -> Result<(), String> {
     use std::io::Read;
     let mut command = std::process::Command::new("git");
     command
         .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
+    if let Some(proxy) = proxy.map(str::trim).filter(|proxy| !proxy.is_empty()) {
+        command
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "http.proxy")
+            .env("GIT_CONFIG_VALUE_0", proxy);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
