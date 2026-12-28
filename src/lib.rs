@@ -81,7 +81,11 @@ fn plugin_repository_row(
     } else {
         ui.visuals().widgets.noninteractive.bg_fill
     };
-    let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let border = if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(91, 112, 124)
+    } else {
+        egui::Color32::from_rgb(171, 190, 200)
+    };
     let host = if repo.url.contains("gitlab.com") {
         "GitLab"
     } else {
@@ -90,7 +94,7 @@ fn plugin_repository_row(
 
     egui::Frame::new()
         .fill(fill)
-        .stroke(egui::Stroke::new(1.0_f32, border))
+        .stroke(egui::Stroke::new(1.5_f32, border))
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(14, 9))
         .show(ui, |ui| {
@@ -142,8 +146,9 @@ fn plugin_repository_row(
                 );
                 ui.allocate_ui_with_layout(
                     egui::vec2(110.0, 62.0),
-                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    egui::Layout::top_down(egui::Align::Center),
                     |ui| {
+                        ui.add_space(14.0);
                         if ui
                             .add_enabled(
                                 install_enabled,
@@ -162,6 +167,35 @@ fn plugin_repository_row(
             });
         });
     install
+}
+
+fn plugin_search_border(hovered: bool, focused: bool) -> egui::Stroke {
+    egui::Stroke::new(
+        if hovered || focused {
+            2.25_f32
+        } else {
+            1.5_f32
+        },
+        crate::theme::accent(),
+    )
+}
+
+fn plugin_search_field(ui: &mut egui::Ui, query: &mut String) -> egui::Response {
+    let width = (ui.available_width() - 112.0).max(220.0);
+    let response = ui.add_sized(
+        [width, 42.0],
+        egui::TextEdit::singleline(query)
+            .hint_text("关键词或 GitHub / GitLab 仓库地址")
+            .vertical_align(egui::Align::Center)
+            .background_color(ui.visuals().widgets.inactive.bg_fill),
+    );
+    ui.painter().rect_stroke(
+        response.rect,
+        egui::CornerRadius::same(7),
+        plugin_search_border(response.hovered(), response.has_focus()),
+        egui::StrokeKind::Inside,
+    );
+    response
 }
 
 fn plugin_search_results_heading(ui: &mut egui::Ui, count: usize) -> egui::Rect {
@@ -635,20 +669,15 @@ impl eframe::App for App {
                     }
                     if self.plugin_tab == PluginTab::Search {
                         ui.horizontal(|ui| {
-                            let search_width = (ui.available_width() - 104.0).max(220.0);
-                            ui.add_sized(
-                                [search_width, 40.0],
-                                egui::TextEdit::singleline(&mut self.plugin_manager.query)
-                                    .hint_text("关键词或 GitHub / GitLab 仓库地址")
-                                    .vertical_align(egui::Align::Center),
-                            );
+                            plugin_search_field(ui, &mut self.plugin_manager.query);
                             if ui
                                 .add_enabled(
                                     !self.plugin_manager.busy,
                                     egui::Button::new(
                                         egui::RichText::new("搜索仓库").color(egui::Color32::WHITE),
                                     )
-                                    .fill(crate::theme::accent()),
+                                    .fill(crate::theme::accent())
+                                    .min_size(egui::vec2(104.0, 42.0)),
                                 )
                                 .clicked()
                             {
@@ -1160,6 +1189,19 @@ mod tests {
             });
         });
         assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn plugin_search_border_is_visible_and_strengthens_on_hover_or_focus() {
+        let resting = plugin_search_border(false, false);
+        let hovered = plugin_search_border(true, false);
+        let focused = plugin_search_border(false, true);
+        assert_eq!(resting.color, crate::theme::accent());
+        assert_eq!(hovered.color, crate::theme::accent());
+        assert_eq!(focused.color, crate::theme::accent());
+        assert!(resting.width >= 1.5);
+        assert!(hovered.width > resting.width);
+        assert!(focused.width > resting.width);
     }
 
     #[test]
