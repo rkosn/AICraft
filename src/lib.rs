@@ -169,35 +169,28 @@ fn plugin_repository_row(
     install
 }
 
-fn plugin_search_border(hovered: bool, focused: bool) -> egui::Stroke {
-    egui::Stroke::new(
-        if hovered || focused {
-            2.25_f32
-        } else {
-            1.5_f32
-        },
-        crate::theme::accent(),
-    )
+fn plugin_search_border() -> egui::Stroke {
+    egui::Stroke::new(1.75_f32, crate::theme::accent())
 }
 
-fn plugin_search_field(ui: &mut egui::Ui, query: &mut String) -> egui::Response {
-    let width = (ui.available_width() - 112.0).max(220.0);
-    let response = ui.add_sized(
-        [width, 42.0],
-        egui::TextEdit::singleline(query)
-            .hint_text("关键词或 GitHub / GitLab 仓库地址")
-            .vertical_align(egui::Align::Center)
-            .frame(false)
-            .margin(egui::vec2(10.0, 6.0))
-            .background_color(ui.visuals().widgets.inactive.bg_fill),
-    );
-    ui.painter().rect_stroke(
-        response.rect,
-        egui::CornerRadius::same(7),
-        plugin_search_border(response.hovered(), response.has_focus()),
-        egui::StrokeKind::Inside,
-    );
-    response
+fn plugin_search_field(ui: &mut egui::Ui, query: &mut String) -> (egui::Response, egui::Rect) {
+    let width = (ui.available_width() - 114.0).max(220.0);
+    let field = egui::Frame::new()
+        .fill(ui.visuals().widgets.inactive.bg_fill)
+        .stroke(plugin_search_border())
+        .corner_radius(7.0)
+        .inner_margin(egui::Margin::symmetric(10, 0))
+        .show(ui, |ui| {
+            ui.add_sized(
+                [width - 22.0, 42.0],
+                egui::TextEdit::singleline(query)
+                    .hint_text("关键词或 GitHub / GitLab 仓库地址")
+                    .vertical_align(egui::Align::Center)
+                    .frame(false)
+                    .margin(egui::Vec2::ZERO),
+            )
+        });
+    (field.inner, field.response.rect)
 }
 
 fn plugin_search_results_heading(ui: &mut egui::Ui, count: usize) -> egui::Rect {
@@ -1194,16 +1187,20 @@ mod tests {
     }
 
     #[test]
-    fn plugin_search_border_is_visible_and_strengthens_on_hover_or_focus() {
-        let resting = plugin_search_border(false, false);
-        let hovered = plugin_search_border(true, false);
-        let focused = plugin_search_border(false, true);
-        assert_eq!(resting.color, crate::theme::accent());
-        assert_eq!(hovered.color, crate::theme::accent());
-        assert_eq!(focused.color, crate::theme::accent());
-        assert!(resting.width >= 1.5);
-        assert!(hovered.width > resting.width);
-        assert!(focused.width > resting.width);
+    fn plugin_search_field_keeps_text_inside_visible_outer_border() {
+        let ctx = egui::Context::default();
+        let mut query = "repository".to_owned();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (field, frame) = plugin_search_field(ui, &mut query);
+                assert!(field.rect.left() - frame.left() >= 10.0);
+                assert!(frame.contains_rect(field.rect));
+            });
+        });
+        assert!(!output.shapes.is_empty());
+        let border = plugin_search_border();
+        assert_eq!(border.color, crate::theme::accent());
+        assert!(border.width >= 1.5);
     }
 
     #[test]
