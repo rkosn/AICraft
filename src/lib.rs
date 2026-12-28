@@ -56,7 +56,7 @@ fn credential_input(
     revealed: &mut bool,
     _id: impl std::hash::Hash,
 ) -> bool {
-    use egui::{Sense, Stroke};
+    use egui::Stroke;
     let width = ui.available_width();
     let frame = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
@@ -67,10 +67,13 @@ fn credential_input(
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(9, 1))
         .show(ui, |ui| {
-            ui.set_width((width - 20.0).max(120.0));
+            // Frame width includes its 18 px horizontal margins. Keeping the
+            // inner content at width - 18 makes the field line up with the card.
+            ui.set_width((width - 18.0).max(120.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let field_width = (ui.available_width() - 36.0).max(80.0);
+                let eye_width = 34.0;
+                let field_width = (ui.available_width() - eye_width - 2.0).max(80.0);
                 let changed = ui
                     .add_sized(
                         [field_width, 34.0],
@@ -81,21 +84,14 @@ fn credential_input(
                             .hint_text("粘贴访问凭据"),
                     )
                     .changed();
-                let (eye, response) =
-                    ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::click());
-                if response.hovered() || response.has_focus() {
-                    ui.painter().rect_filled(
-                        eye.shrink(3.0),
-                        5.0,
-                        ui.visuals().widgets.hovered.bg_fill,
-                    );
-                }
+                let response =
+                    ui.add_sized([eye_width, 34.0], egui::Button::new("").corner_radius(6.0));
                 let color = if response.hovered() {
                     crate::theme::accent()
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                let center = eye.center();
+                let center = response.rect.center();
                 let left = center + egui::vec2(-7.0, 0.0);
                 let top = center + egui::vec2(0.0, -5.0);
                 let right = center + egui::vec2(7.0, 0.0);
