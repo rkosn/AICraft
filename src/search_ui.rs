@@ -147,7 +147,6 @@ impl SearchUi {
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
-        directory: &str,
         settings: &mut crate::settings::Settings,
         credentials: &crate::search::Credentials,
     ) -> Option<Vec<ModelFile>> {
@@ -284,9 +283,6 @@ impl SearchUi {
                 .collect();
             self.selected.clear();
             return Some(files);
-        }
-        if !self.files.is_empty() {
-            ui.label(format!("保存至：{directory}"));
         }
         for warning in &self.warnings {
             ui.horizontal(|ui| {

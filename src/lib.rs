@@ -691,7 +691,7 @@ impl eframe::App for App {
                     );
                     if let Some(files) =
                         self.search
-                            .show(ui, &self.downloads.directory, &mut self.settings, &self.session_credentials)
+                            .show(ui, &mut self.settings, &self.session_credentials)
                     {
                         self.downloads.credentials = self.session_credentials.clone();
                         self.downloads.enqueue(files);
