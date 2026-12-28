@@ -389,6 +389,15 @@ impl eframe::App for App {
                         }
                     });
                     ui.add_space(12.0);
+                    ui.label(
+                        egui::RichText::new(if self.plugin_tab == PluginTab::Search {
+                            "按名称查找仓库，或直接输入 GitHub / GitLab 地址。"
+                        } else {
+                            "管理已发现的自定义节点、依赖和更新。"
+                        })
+                        .weak(),
+                    );
+                    ui.add_space(10.0);
                     if let Some(message) = &self.plugin_manager.message {
                         ui.group(|ui| {
                             ui.set_width(ui.available_width());
@@ -456,6 +465,16 @@ impl eframe::App for App {
                         });
                         let mut install = None;
                         if !self.plugin_manager.results.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("仓库结果").strong());
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} 个插件",
+                                        self.plugin_manager.results.len()
+                                    ))
+                                    .weak(),
+                                );
+                            });
                             egui::ScrollArea::vertical()
                                 .id_salt("plugin_search_results")
                                 .max_height(220.0)
@@ -463,6 +482,7 @@ impl eframe::App for App {
                                     for repo in &self.plugin_manager.results {
                                         egui::Frame::group(ui.style()).show(ui, |ui| {
                                             ui.set_width(ui.available_width());
+                                            ui.add_space(3.0);
                                             ui.horizontal(|ui| {
                                                 ui.vertical(|ui| {
                                                     ui.label(
@@ -504,9 +524,25 @@ impl eframe::App for App {
                                                 );
                                             });
                                         });
-                                        ui.add_space(10.0);
+                                        ui.add_space(12.0);
                                     }
                                 });
+                        } else if !self.plugin_manager.busy
+                            && !self.plugin_manager.query.trim().is_empty()
+                            && self.plugin_manager.message.is_none()
+                        {
+                            ui.group(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(12.0);
+                                    ui.label(egui::RichText::new("没有找到插件仓库").strong());
+                                    ui.label(
+                                        egui::RichText::new("试试更短的关键词，或粘贴仓库地址。")
+                                            .weak(),
+                                    );
+                                    ui.add_space(12.0);
+                                });
+                            });
                         }
                         if let Some(url) = install {
                             self.plugin_manager.install(
@@ -519,13 +555,22 @@ impl eframe::App for App {
                         }
                     }
                     if self.plugin_tab == PluginTab::Installed {
-                        ui.add_space(16.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-                        section_heading(ui, "已安装的自定义节点");
-                        if ui.button("刷新列表").clicked() {
-                            self.plugin_list = None;
-                        }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("已安装的自定义节点")
+                                    .strong()
+                                    .size(18.0),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("刷新列表").clicked() {
+                                        self.plugin_list = None;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(10.0);
                         if self.plugin_list.is_none() {
                             self.plugin_list = Some(plugins::installed(std::path::Path::new(
                                 &self.settings.comfy_root,
@@ -544,38 +589,60 @@ impl eframe::App for App {
                             Ok(list) => {
                                 egui::ScrollArea::vertical().show(ui, |ui| {
                                     for plugin in list {
-                                        ui.group(|ui| {
+                                        egui::Frame::group(ui.style()).show(ui, |ui| {
                                             ui.set_width(ui.available_width());
-                                            ui.label(egui::RichText::new(&plugin.name).strong());
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    plugin.path.display().to_string(),
-                                                )
-                                                .weak(),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{} · {} 个依赖文件",
-                                                    if plugin.git {
-                                                        "Git 仓库"
-                                                    } else {
-                                                        "本地目录"
+                                            ui.add_space(3.0);
+                                            ui.horizontal(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(&plugin.name)
+                                                            .strong()
+                                                            .size(16.0),
+                                                    );
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            plugin.path.display().to_string(),
+                                                        )
+                                                        .weak(),
+                                                    );
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "{}  ·  {} 个依赖文件",
+                                                            if plugin.git {
+                                                                "Git 仓库"
+                                                            } else {
+                                                                "本地目录"
+                                                            },
+                                                            plugin.requirements.len()
+                                                        ))
+                                                        .small()
+                                                        .weak(),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if !plugin.git {
+                                                            ui.label(
+                                                                egui::RichText::new("本地")
+                                                                    .small()
+                                                                    .weak(),
+                                                            );
+                                                        } else if ui
+                                                            .add_enabled(
+                                                                !self.plugin_manager.busy,
+                                                                egui::Button::new("更新"),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.plugin_manager.update(plugin);
+                                                        }
                                                     },
-                                                    plugin.requirements.len()
-                                                ))
-                                                .small()
-                                                .weak(),
-                                            );
-                                            if plugin.git
-                                                && ui
-                                                    .add_enabled(
-                                                        !self.plugin_manager.busy,
-                                                        egui::Button::new("更新"),
-                                                    )
-                                                    .clicked()
-                                            {
-                                                self.plugin_manager.update(plugin);
-                                            }
+                                                );
+                                            });
+                                            ui.add_space(10.0);
                                             ui.horizontal(|ui| {
                                                 if ui
                                                     .add_enabled(
@@ -601,7 +668,9 @@ impl eframe::App for App {
                                                 if ui
                                                     .add_enabled(
                                                         !self.plugin_manager.busy,
-                                                        egui::Button::new("卸载"),
+                                                        egui::Button::new("卸载").fill(
+                                                            ui.visuals().widgets.inactive.bg_fill,
+                                                        ),
                                                     )
                                                     .clicked()
                                                 {
@@ -642,7 +711,7 @@ impl eframe::App for App {
                                                 }
                                             }
                                         });
-                                        ui.add_space(8.0);
+                                        ui.add_space(12.0);
                                     }
                                 });
                             }
