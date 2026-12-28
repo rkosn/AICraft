@@ -9,6 +9,46 @@ mod theme;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
+pub(crate) fn resizable_table_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    width: &mut f32,
+    id: impl std::hash::Hash,
+    height: f32,
+) -> egui::Response {
+    use egui::{Align2, Color32, Sense, Stroke};
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(*width, height), Sense::click());
+    ui.painter().rect_filled(
+        rect,
+        0.0,
+        crate::theme::table_header(ui.visuals().dark_mode),
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        title,
+        egui::FontId::proportional(14.0),
+        Color32::WHITE,
+    );
+    ui.painter().line_segment(
+        [rect.right_top(), rect.right_bottom()],
+        Stroke::new(1.0_f32, Color32::from_white_alpha(90)),
+    );
+    let grip = egui::Rect::from_min_max(
+        egui::pos2(rect.right() - 6.0, rect.top()),
+        rect.right_bottom(),
+    );
+    let resize = ui.interact(grip, ui.id().with(("resize_header", id)), Sense::drag());
+    if resize.hovered() || resize.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+    }
+    if resize.dragged() {
+        let delta = ui.input(|input| input.pointer.delta().x);
+        *width = (*width + delta).clamp(64.0, 1000.0);
+    }
+    response
+}
+
 fn settings_card<R>(
     ui: &mut egui::Ui,
     title: &str,
@@ -412,6 +452,7 @@ pub struct App {
     plugin_manager: plugins::Manager,
     plugin_tab: PluginTab,
     installed_sort: InstalledSort,
+    installed_widths: [f32; 3],
     pending_uninstall: Option<std::path::PathBuf>,
     path_picker: Option<(
         settings::PathField,
@@ -498,6 +539,7 @@ impl Default for App {
                 column: PluginSortColumn::Name,
                 descending: false,
             },
+            installed_widths: [340.0, 190.0, 480.0],
             pending_uninstall: None,
             path_picker: None,
         }
@@ -877,11 +919,12 @@ impl eframe::App for App {
                                 plugin_empty_state(ui);
                             }
                             Ok(list) => {
-                                egui::ScrollArea::vertical().show(ui, |ui| {
-                                    let width = ui.available_width();
-                                    let name_width = (width * 0.38).max(220.0);
-                                    let modified_width = 190.0;
-                                    let actions_width = (width - name_width - modified_width).max(360.0);
+                                let mut column_widths = self.installed_widths;
+                                egui::ScrollArea::both()
+                                    .id_salt("installed_plugins_table_scroll")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                    ui.set_min_width(column_widths.iter().sum::<f32>());
                                     let mut ordered_plugins: Vec<_> = list.iter().collect();
                                     sort_installed_plugins(&mut ordered_plugins, self.installed_sort);
                                     let header_fill = egui::Color32::from_rgb(231, 238, 241);
@@ -891,11 +934,12 @@ impl eframe::App for App {
                                         .spacing(egui::vec2(0.0, 0.0))
                                         .striped(true)
                                         .show(ui, |ui| {
-                                            for (column, title, cell_width) in [
-                                                (Some(PluginSortColumn::Name), "名称", name_width),
-                                                (Some(PluginSortColumn::Modified), "修改时间", modified_width),
-                                                (None, "操作", actions_width),
-                                            ] {
+                                            for (index, (column, title)) in [
+                                                (Some(PluginSortColumn::Name), "名称"),
+                                                (Some(PluginSortColumn::Modified), "修改时间"),
+                                                (None, "操作"),
+                                            ].into_iter().enumerate() {
+                                                let cell_width = column_widths[index];
                                                 egui::Frame::new()
                                                     .fill(header_fill)
                                                     .stroke(egui::Stroke::new(1.0_f32, border))
@@ -903,30 +947,15 @@ impl eframe::App for App {
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(cell_width - 28.0);
                                                         ui.set_min_height(28.0);
-                                                        let (header_rect, response) = ui.allocate_exact_size(
-                                                            egui::vec2(cell_width - 28.0, 28.0),
-                                                            egui::Sense::click(),
-                                                        );
+                                                        ui.set_width(cell_width - 28.0);
                                                         if let Some(column) = column {
                                                             let label = self.installed_sort.label(column, title);
-                                                            ui.painter().text(
-                                                                header_rect.center(),
-                                                                egui::Align2::CENTER_CENTER,
-                                                                label,
-                                                                egui::TextStyle::Button.resolve(ui.style()),
-                                                                ui.visuals().strong_text_color(),
-                                                            );
+                                                            let response = crate::resizable_table_header(ui, &label, &mut column_widths[index], ("installed", index), 28.0);
                                                             if response.clicked() {
                                                                 self.installed_sort.click(column);
                                                             }
                                                         } else {
-                                                            ui.painter().text(
-                                                                header_rect.center(),
-                                                                egui::Align2::CENTER_CENTER,
-                                                                title,
-                                                                egui::TextStyle::Button.resolve(ui.style()),
-                                                                ui.visuals().strong_text_color(),
-                                                            );
+                                                            crate::resizable_table_header(ui, title, &mut column_widths[index], ("installed", index), 28.0);
                                                         }
                                                     });
                                             }
@@ -937,7 +966,7 @@ impl eframe::App for App {
                                                     .stroke(egui::Stroke::new(0.5_f32, border))
                                                     .inner_margin(egui::Margin::symmetric(14, 6))
                                                     .show(ui, |ui| {
-                                                        ui.set_min_width(name_width - 28.0);
+                                                        ui.set_min_width(column_widths[0] - 28.0);
                                                         ui.set_min_height(36.0);
                                                         ui.with_layout(
                                                             egui::Layout::left_to_right(
@@ -960,10 +989,10 @@ impl eframe::App for App {
                                                     .stroke(egui::Stroke::new(0.5_f32, border))
                                                     .inner_margin(egui::Margin::symmetric(14, 6))
                                                     .show(ui, |ui| {
-                                                        ui.set_min_width(modified_width - 28.0);
+                                                        ui.set_min_width(column_widths[1] - 28.0);
                                                         ui.set_min_height(36.0);
                                                         let (cell_rect, _) = ui.allocate_exact_size(
-                                                            egui::vec2(modified_width - 28.0, 36.0),
+                                                            egui::vec2(column_widths[1] - 28.0, 36.0),
                                                             egui::Sense::hover(),
                                                         );
                                                         ui.painter().text(
@@ -978,7 +1007,7 @@ impl eframe::App for App {
                                                     .stroke(egui::Stroke::new(0.5_f32, border))
                                                     .inner_margin(egui::Margin::symmetric(14, 6))
                                                     .show(ui, |ui| {
-                                                        ui.set_min_width(actions_width - 28.0);
+                                                        ui.set_min_width(column_widths[2] - 28.0);
                                                         ui.set_min_height(36.0);
                                                         ui.spacing_mut().interact_size.y = 30.0;
                                                         ui.spacing_mut().button_padding.y = 4.0;
@@ -1017,6 +1046,7 @@ impl eframe::App for App {
                                             }
                                         });
                                 });
+                                self.installed_widths = column_widths;
                             }
                         }
                     }
@@ -1177,55 +1207,10 @@ impl eframe::App for App {
                             ui.add_space(12.0);
                             settings_card(
                                 ui,
-                                "界面与下载列表",
-                                "调整外观，并选择下载表格要显示的内容与列宽。",
+                                "界面外观",
+                                "切换应用的浅色或深色主题。",
                                 |ui| {
                                     ui.checkbox(&mut self.settings.dark, "深色主题");
-                                    ui.separator();
-                                    ui.label(egui::RichText::new("显示的下载信息").strong());
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.checkbox(&mut self.settings.task_columns.size, "大小");
-                                        ui.checkbox(&mut self.settings.task_columns.speed, "下载速度");
-                                        ui.checkbox(&mut self.settings.task_columns.remaining, "剩余时间");
-                                    });
-                                    ui.add_space(6.0);
-                                    ui.label(egui::RichText::new("列顺序与宽度").strong());
-                                    let order = self.settings.task_columns.order;
-                                    for (position, column) in order.into_iter().enumerate() {
-                                        let mut move_up = false;
-                                        egui::Frame::new()
-                                            .fill(ui.visuals().faint_bg_color)
-                                            .corner_radius(6.0)
-                                            .inner_margin(egui::Margin::symmetric(10, 4))
-                                            .show(ui, |ui| {
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "{}. {}",
-                                                            position + 1,
-                                                            ["大小", "下载速度", "剩余时间"][column]
-                                                        ))
-                                                        .strong(),
-                                                    );
-                                                    ui.add(
-                                                        egui::Slider::new(
-                                                            &mut self.settings.task_columns.widths[column],
-                                                            60..=600,
-                                                        )
-                                                        .text("列宽"),
-                                                    );
-                                                    move_up = ui
-                                                        .add_enabled(
-                                                            position > 0,
-                                                            egui::Button::new("上移"),
-                                                        )
-                                                        .clicked();
-                                                });
-                                            });
-                                        if move_up {
-                                            self.settings.task_columns.order.swap(position, position - 1);
-                                        }
-                                    }
                                 },
                             );
                             ui.add_space(12.0);
@@ -1387,6 +1372,19 @@ mod tests {
             });
         });
         assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn resizable_table_header_renders_and_keeps_its_column_width() {
+        let ctx = egui::Context::default();
+        let mut width = 180.0;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                resizable_table_header(ui, "文件名", &mut width, "file-name", 36.0);
+            });
+        });
+        assert!(!output.shapes.is_empty());
+        assert_eq!(width, 180.0);
     }
 
     #[test]

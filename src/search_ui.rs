@@ -72,6 +72,8 @@ pub struct SearchUi {
     directory_cache: BTreeMap<String, (Vec<usize>, BTreeSet<String>)>,
     warnings: Vec<String>,
     selected: HashSet<usize>,
+    column_widths: Option<[f32; 5]>,
+    column_view_width: f32,
 }
 
 impl SearchUi {
@@ -335,21 +337,29 @@ impl SearchUi {
             );
         }
         let checkbox_width = 32.0;
-        let table_width = (ui.available_width() - checkbox_width - 48.0).max(500.0);
-        let widths = [
+        let table_width = (ui.available_width() - checkbox_width - 12.0).max(360.0);
+        let mut widths = self.column_widths.unwrap_or([
             table_width * 0.36,
             table_width * 0.26,
             table_width * 0.14,
             table_width * 0.12,
             table_width * 0.12,
-        ];
-        egui::ScrollArea::vertical()
+        ]);
+        if self.column_view_width > 0.0 && (table_width - self.column_view_width).abs() > 4.0 {
+            let scale = table_width / self.column_view_width;
+            widths
+                .iter_mut()
+                .for_each(|width| *width = (*width * scale).clamp(64.0, 1000.0));
+        }
+        self.column_view_width = table_width;
+        egui::ScrollArea::both()
             .id_salt("model_results")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                let header = egui::Rect::from_min_size(
-                    ui.cursor().min,
-                    Vec2::new(ui.available_width(), 40.0),
-                );
+                let full_width = checkbox_width + widths.iter().sum::<f32>();
+                ui.set_min_width(full_width);
+                let header =
+                    egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_width, 40.0));
                 ui.painter().rect_filled(
                     header,
                     4,
@@ -360,11 +370,17 @@ impl SearchUi {
                         Vec2::new(checkbox_width, 32.0),
                         egui::Label::new(RichText::new("选择").color(Color32::WHITE)),
                     );
-                    for (title, width) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
+                    for (index, title) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
                         .into_iter()
-                        .zip(widths)
+                        .enumerate()
                     {
-                        cell(ui, width, title, true);
+                        crate::resizable_table_header(
+                            ui,
+                            title,
+                            &mut widths[index],
+                            ("model_search", index),
+                            32.0,
+                        );
                     }
                 });
                 ui.add_space(4.0);
@@ -476,6 +492,7 @@ impl SearchUi {
                     });
                 }
             });
+        self.column_widths = Some(widths);
         if let Some(files) = context_enqueue {
             self.selected.clear();
             return Some(files);
