@@ -95,7 +95,7 @@ fn plugin_repository_row(
         .inner_margin(egui::Margin::symmetric(14, 9))
         .show(ui, |ui| {
             let content_width = (ui.available_width() - 126.0).max(0.0);
-            ui.horizontal_centered(|ui| {
+            ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
                     egui::vec2(content_width, 62.0),
                     egui::Layout::top_down(egui::Align::Min),
@@ -140,22 +140,47 @@ fn plugin_repository_row(
                         );
                     },
                 );
-                if ui
-                    .add_enabled(
-                        install_enabled,
-                        egui::Button::new(
-                            egui::RichText::new("安装插件").color(egui::Color32::WHITE),
-                        )
-                        .fill(crate::theme::accent())
-                        .min_size(egui::vec2(96.0, 34.0)),
-                    )
-                    .clicked()
-                {
-                    install = true;
-                }
+                ui.allocate_ui_with_layout(
+                    egui::vec2(110.0, 62.0),
+                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| {
+                        if ui
+                            .add_enabled(
+                                install_enabled,
+                                egui::Button::new(
+                                    egui::RichText::new("安装插件").color(egui::Color32::WHITE),
+                                )
+                                .fill(crate::theme::accent())
+                                .min_size(egui::vec2(96.0, 34.0)),
+                            )
+                            .clicked()
+                        {
+                            install = true;
+                        }
+                    },
+                );
             });
         });
     install
+}
+
+fn plugin_search_results_heading(ui: &mut egui::Ui, count: usize) -> egui::Rect {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(2, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("搜索结果").strong().size(16.0));
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(format!("{count} 个仓库"));
+                    });
+            });
+        })
+        .response
+        .rect
 }
 
 // Visual polish adapted from unslop by Damir Sokolovsky, CC BY 4.0.
@@ -561,7 +586,11 @@ impl eframe::App for App {
                         .weak(),
                     );
                     ui.add_space(10.0);
-                    if let Some(message) = &self.plugin_manager.message {
+                    if let Some(message) = self.plugin_manager.message.as_ref().filter(|message| {
+                        !(self.plugin_tab == PluginTab::Search
+                            && !self.plugin_manager.results.is_empty()
+                            && message.starts_with("找到 "))
+                    }) {
                         ui.group(|ui| {
                             ui.set_width(ui.available_width());
                             ui.label(egui::RichText::new(message).strong());
@@ -628,27 +657,10 @@ impl eframe::App for App {
                         });
                         let mut install = None;
                         if !self.plugin_manager.results.is_empty() {
-                            egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(2, 4))
-                                .show(ui, |ui| {
-                                    ui.horizontal_centered(|ui| {
-                                        ui.label(
-                                            egui::RichText::new("搜索结果")
-                                                .strong()
-                                                .size(16.0),
-                                        );
-                                        egui::Frame::new()
-                                            .fill(ui.visuals().faint_bg_color)
-                                            .corner_radius(8.0)
-                                            .inner_margin(egui::Margin::symmetric(8, 3))
-                                            .show(ui, |ui| {
-                                                ui.label(format!(
-                                                    "{} 个仓库",
-                                                    self.plugin_manager.results.len()
-                                                ));
-                                            });
-                                    });
-                                });
+                            plugin_search_results_heading(
+                                ui,
+                                self.plugin_manager.results.len(),
+                            );
                             egui::ScrollArea::vertical()
                                 .id_salt("plugin_search_results")
                                 .max_height(320.0)
@@ -1140,7 +1152,11 @@ mod tests {
         };
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
+                let heading = plugin_search_results_heading(ui, 1);
+                assert!(heading.height() < 48.0);
+                let row_top = ui.cursor().top();
                 assert!(!plugin_repository_row(ui, &repo, true, false));
+                assert!(ui.cursor().top() - row_top < 100.0);
             });
         });
         assert!(!output.shapes.is_empty());
