@@ -50,6 +50,85 @@ pub(crate) fn resizable_table_header(
     response
 }
 
+fn credential_input(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    revealed: &mut bool,
+    _id: impl std::hash::Hash,
+) -> bool {
+    use egui::{Sense, Stroke};
+    let width = ui.available_width();
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(egui::Stroke::new(
+            1.2_f32,
+            ui.visuals().widgets.noninteractive.bg_stroke.color,
+        ))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(9, 1))
+        .show(ui, |ui| {
+            ui.set_width((width - 20.0).max(120.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let field_width = (ui.available_width() - 36.0).max(80.0);
+                let changed = ui
+                    .add_sized(
+                        [field_width, 34.0],
+                        egui::TextEdit::singleline(value)
+                            .password(!*revealed)
+                            .frame(false)
+                            .hint_text("粘贴访问凭据"),
+                    )
+                    .changed();
+                let (eye, response) =
+                    ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::click());
+                if response.hovered() || response.has_focus() {
+                    ui.painter().rect_filled(
+                        eye.shrink(3.0),
+                        5.0,
+                        ui.visuals().widgets.hovered.bg_fill,
+                    );
+                }
+                let color = if response.hovered() {
+                    crate::theme::accent()
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                let center = eye.center();
+                let left = center + egui::vec2(-7.0, 0.0);
+                let top = center + egui::vec2(0.0, -5.0);
+                let right = center + egui::vec2(7.0, 0.0);
+                let bottom = center + egui::vec2(0.0, 5.0);
+                ui.painter().add(egui::Shape::line(
+                    vec![left, top, right, bottom, left],
+                    Stroke::new(1.5_f32, color),
+                ));
+                if *revealed {
+                    ui.painter().circle_filled(center, 2.1, color);
+                } else {
+                    ui.painter().line_segment(
+                        [
+                            center + egui::vec2(-9.0, 8.0),
+                            center + egui::vec2(9.0, -8.0),
+                        ],
+                        Stroke::new(1.7_f32, color),
+                    );
+                }
+                if response.clicked() {
+                    *revealed = !*revealed;
+                }
+                response.on_hover_text(if *revealed {
+                    "隐藏凭据"
+                } else {
+                    "显示凭据"
+                });
+                changed
+            })
+            .inner
+        });
+    frame.inner
+}
+
 fn settings_card<R>(
     ui: &mut egui::Ui,
     title: &str,
@@ -1251,21 +1330,15 @@ impl eframe::App for App {
                                 |ui| {
                                     ui.columns(2, |columns| {
                                         columns[0].label(egui::RichText::new("Hugging Face Token").strong());
-                                        columns[0].horizontal(|ui| {
-                                            let changed = ui.add(egui::TextEdit::singleline(&mut self.session_credentials.huggingface).password(!self.show_credential[0]).hint_text("粘贴访问令牌").desired_width(ui.available_width() - 66.0)).changed();
-                                            if changed { self.credential_status[0] = if self.session_credentials.huggingface.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
-                                            if ui.button(if self.show_credential[0] { "隐藏" } else { "显示" }).clicked() { self.show_credential[0] = !self.show_credential[0]; }
-                                        });
+                                        let changed = credential_input(&mut columns[0], &mut self.session_credentials.huggingface, &mut self.show_credential[0], "hf_token");
+                                        if changed { self.credential_status[0] = if self.session_credentials.huggingface.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
                                         columns[0].horizontal(|ui| {
                                             ui.colored_label(self.credential_status[0].color(), self.credential_status[0].label());
                                             ui.label(egui::RichText::new("私有仓库访问").weak());
                                         });
                                         columns[1].label(egui::RichText::new("ModelScope Access Token").strong());
-                                        columns[1].horizontal(|ui| {
-                                            let changed = ui.add(egui::TextEdit::singleline(&mut self.session_credentials.modelscope).password(!self.show_credential[1]).hint_text("粘贴 Access Token").desired_width(ui.available_width() - 66.0)).changed();
-                                            if changed { self.credential_status[1] = if self.session_credentials.modelscope.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
-                                            if ui.button(if self.show_credential[1] { "隐藏" } else { "显示" }).clicked() { self.show_credential[1] = !self.show_credential[1]; }
-                                        });
+                                        let changed = credential_input(&mut columns[1], &mut self.session_credentials.modelscope, &mut self.show_credential[1], "modelscope_token");
+                                        if changed { self.credential_status[1] = if self.session_credentials.modelscope.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
                                         columns[1].horizontal(|ui| {
                                             ui.colored_label(self.credential_status[1].color(), self.credential_status[1].label());
                                             ui.label(egui::RichText::new("受限仓库访问").weak());
@@ -1273,11 +1346,8 @@ impl eframe::App for App {
                                     });
                                     ui.add_space(8.0);
                                     ui.label(egui::RichText::new("Civitai API Key").strong());
-                                    ui.horizontal(|ui| {
-                                        let changed = ui.add(egui::TextEdit::singleline(&mut self.session_credentials.civitai).password(!self.show_credential[2]).hint_text("粘贴 API Key").desired_width(ui.available_width() - 66.0)).changed();
-                                        if changed { self.credential_status[2] = if self.session_credentials.civitai.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
-                                        if ui.button(if self.show_credential[2] { "隐藏" } else { "显示" }).clicked() { self.show_credential[2] = !self.show_credential[2]; }
-                                    });
+                                    let changed = credential_input(ui, &mut self.session_credentials.civitai, &mut self.show_credential[2], "civitai_token");
+                                    if changed { self.credential_status[2] = if self.session_credentials.civitai.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
                                     ui.colored_label(self.credential_status[2].color(), self.credential_status[2].label());
                                     ui.add_space(10.0);
                                     ui.horizontal_wrapped(|ui| {
@@ -1496,6 +1566,31 @@ mod tests {
         });
         assert!(!output.shapes.is_empty());
         assert_eq!(width, 180.0);
+    }
+
+    #[test]
+    fn credential_input_renders_eye_toggle_in_both_states() {
+        let ctx = egui::Context::default();
+        let mut secret = "sample credential".to_owned();
+        let mut revealed = false;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(!credential_input(
+                    ui,
+                    &mut secret,
+                    &mut revealed,
+                    "credential"
+                ));
+                revealed = true;
+                assert!(!credential_input(
+                    ui,
+                    &mut secret,
+                    &mut revealed,
+                    "credential"
+                ));
+            });
+        });
+        assert!(!output.shapes.is_empty());
     }
 
     #[test]
