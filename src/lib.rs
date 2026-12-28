@@ -361,32 +361,63 @@ impl eframe::App for App {
                         }
                     }
                 } else if self.page == Page::Plugins {
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.plugin_tab, PluginTab::Search, "搜索插件");
-                        ui.selectable_value(
-                            &mut self.plugin_tab,
-                            PluginTab::Installed,
-                            "已安装插件",
-                        );
-                    });
-                    ui.separator();
-                    if let Some(message) = &self.plugin_manager.message {
-                        ui.label(message);
-                    }
-                    if self.plugin_manager.busy {
-                        if let Some(progress) = &self.plugin_manager.progress {
-                            ui.label(progress);
-                            if let Some(percent) = plugins::progress_percent(progress) {
-                                ui.add(
-                                    egui::ProgressBar::new(percent as f32 / 100.0)
-                                        .show_percentage(),
-                                );
+                        for (tab, label) in [
+                            (PluginTab::Search, "搜索插件"),
+                            (PluginTab::Installed, "已安装插件"),
+                        ] {
+                            let selected = self.plugin_tab == tab;
+                            let response = ui.add_sized(
+                                [132.0, 38.0],
+                                egui::Button::new(egui::RichText::new(label).strong().color(
+                                    if selected {
+                                        egui::Color32::WHITE
+                                    } else {
+                                        ui.visuals().text_color()
+                                    },
+                                ))
+                                .fill(if selected {
+                                    crate::theme::accent()
+                                } else {
+                                    ui.visuals().widgets.inactive.bg_fill
+                                }),
+                            );
+                            if response.clicked() {
+                                self.plugin_tab = tab;
                             }
                         }
-                        if self.plugin_manager.can_cancel() && ui.button("取消当前操作").clicked()
-                        {
-                            self.plugin_manager.cancel_git();
-                        }
+                    });
+                    ui.add_space(12.0);
+                    if let Some(message) = &self.plugin_manager.message {
+                        ui.group(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(egui::RichText::new(message).strong());
+                        });
+                    }
+                    if self.plugin_manager.busy {
+                        ui.group(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.vertical(|ui| {
+                                    if let Some(progress) = &self.plugin_manager.progress {
+                                        ui.label(egui::RichText::new(progress).strong());
+                                        if let Some(percent) = plugins::progress_percent(progress) {
+                                            ui.add(
+                                                egui::ProgressBar::new(percent as f32 / 100.0)
+                                                    .show_percentage(),
+                                            );
+                                        }
+                                    }
+                                });
+                                if self.plugin_manager.can_cancel()
+                                    && ui.button("取消操作").clicked()
+                                {
+                                    self.plugin_manager.cancel_git();
+                                }
+                            });
+                        });
                     }
                     if !self.plugin_manager.output.is_empty() {
                         ui.collapsing("安装输出", |ui| {
@@ -403,10 +434,12 @@ impl eframe::App for App {
                     }
                     if self.plugin_tab == PluginTab::Search {
                         ui.horizontal(|ui| {
-                            ui.add(
+                            let search_width = (ui.available_width() - 104.0).max(220.0);
+                            ui.add_sized(
+                                [search_width, 40.0],
                                 egui::TextEdit::singleline(&mut self.plugin_manager.query)
                                     .hint_text("关键词或 GitHub / GitLab 仓库地址")
-                                    .desired_width(400.0),
+                                    .vertical_align(egui::Align::Center),
                             );
                             if ui
                                 .add_enabled(
@@ -414,7 +447,7 @@ impl eframe::App for App {
                                     egui::Button::new(
                                         egui::RichText::new("搜索仓库").color(egui::Color32::WHITE),
                                     )
-                                    .fill(egui::Color32::from_rgb(31, 105, 128)),
+                                    .fill(crate::theme::accent()),
                                 )
                                 .clicked()
                             {
@@ -428,23 +461,50 @@ impl eframe::App for App {
                                 .max_height(220.0)
                                 .show(ui, |ui| {
                                     for repo in &self.plugin_manager.results {
-                                        ui.group(|ui| {
+                                        egui::Frame::group(ui.style()).show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(&repo.name).strong());
-                                                if ui
-                                                    .add_enabled(
-                                                        !self.plugin_manager.busy,
-                                                        egui::Button::new("安装"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    install = Some(repo.url.clone());
-                                                }
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(&repo.name)
+                                                            .strong()
+                                                            .size(16.0),
+                                                    );
+                                                    if !repo.description.is_empty() {
+                                                        ui.label(
+                                                            egui::RichText::new(&repo.description)
+                                                                .weak(),
+                                                        );
+                                                    }
+                                                    ui.label(
+                                                        egui::RichText::new(&repo.url)
+                                                            .small()
+                                                            .weak(),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ui
+                                                            .add_enabled(
+                                                                !self.plugin_manager.busy,
+                                                                egui::Button::new("安装插件")
+                                                                    .fill(crate::theme::accent())
+                                                                    .min_size(egui::vec2(
+                                                                        88.0, 34.0,
+                                                                    )),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            install = Some(repo.url.clone());
+                                                        }
+                                                    },
+                                                );
                                             });
-                                            ui.label(egui::RichText::new(&repo.description).weak());
                                         });
-                                        ui.add_space(8.0);
+                                        ui.add_space(10.0);
                                     }
                                 });
                         }
