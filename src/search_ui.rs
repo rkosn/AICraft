@@ -45,8 +45,15 @@ fn files_for_context_download(
 fn encode_path(path: &str) -> String {
     path.split('/')
         .map(|segment| {
-            percent_encoding::utf8_percent_encode(segment, percent_encoding::NON_ALPHANUMERIC)
-                .to_string()
+            let mut encoded = String::new();
+            for byte in segment.bytes() {
+                if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                    encoded.push(byte as char);
+                } else {
+                    encoded.push_str(&format!("%{byte:02X}"));
+                }
+            }
+            encoded
         })
         .collect::<Vec<_>>()
         .join("/")
@@ -438,7 +445,7 @@ impl SearchUi {
                                         encode_path(&file.path)
                                     ),
                                     Source::ModelScope => format!(
-                                        "https://modelscope.cn/models/{}/files?path={}",
+                                        "https://modelscope.cn/models/{}/file/view/master/{}",
                                         file.repository,
                                         encode_path(&file.path)
                                     ),
@@ -652,7 +659,11 @@ mod tests {
     fn repository_file_links_keep_directories_and_encode_spaces() {
         assert_eq!(
             encode_path("loras/Yohibi Noir Light.safetensors"),
-            "loras/Yohibi%20Noir%20Light%2Esafetensors"
+            "loras/Yohibi%20Noir%20Light.safetensors"
+        );
+        assert_eq!(
+            encode_path("model-00001-of-00033.safetensors"),
+            "model-00001-of-00033.safetensors"
         );
     }
 
