@@ -723,9 +723,17 @@ impl eframe::App for App {
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(name_width - 28.0);
                                                         ui.set_min_height(36.0);
-                                                        ui.vertical_centered_justified(|ui| {
-                                                            ui.label(egui::RichText::new(&plugin.name).strong());
-                                                        });
+                                                        let (cell_rect, _) = ui.allocate_exact_size(
+                                                            egui::vec2(name_width - 28.0, 36.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        ui.painter().text(
+                                                            cell_rect.center(),
+                                                            egui::Align2::CENTER_CENTER,
+                                                            &plugin.name,
+                                                            egui::TextStyle::Body.resolve(ui.style()),
+                                                            ui.visuals().strong_text_color(),
+                                                        );
                                                     });
                                                 egui::Frame::new()
                                                     .stroke(egui::Stroke::new(0.5_f32, border))
@@ -733,9 +741,17 @@ impl eframe::App for App {
                                                     .show(ui, |ui| {
                                                         ui.set_min_width(modified_width - 28.0);
                                                         ui.set_min_height(36.0);
-                                                        ui.vertical_centered_justified(|ui| {
-                                                            ui.label(plugin.modified.map(format_modified_time).unwrap_or_else(|| "—".into()));
-                                                        });
+                                                        let (cell_rect, _) = ui.allocate_exact_size(
+                                                            egui::vec2(modified_width - 28.0, 36.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        ui.painter().text(
+                                                            cell_rect.center(),
+                                                            egui::Align2::CENTER_CENTER,
+                                                            plugin.modified.map(format_modified_time).unwrap_or_else(|| "—".into()),
+                                                            egui::TextStyle::Body.resolve(ui.style()),
+                                                            ui.visuals().text_color(),
+                                                        );
                                                     });
                                                 egui::Frame::new()
                                                     .stroke(egui::Stroke::new(0.5_f32, border))
