@@ -15,27 +15,56 @@ fn settings_card<R>(
     description: &str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let description_width = 220.0_f32;
+    let row_width = ui.available_width();
+    let stacked = row_width < 760.0;
+    let description_width = (row_width * 0.22).clamp(156.0, 208.0);
+    let card_outer_width = if stacked {
+        row_width
+    } else {
+        row_width - description_width - 16.0
+    };
+    let card_inner_width = (card_outer_width - 38.0).max(if stacked { 120.0 } else { 240.0 });
     let surface = ui.visuals().window_fill;
     let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let mut result = None;
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(description_width, 1.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.label(egui::RichText::new(title).size(18.0).strong());
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(description).color(ui.visuals().weak_text_color()));
-            },
-        );
+    if stacked {
+        ui.label(egui::RichText::new(title).size(18.0).strong());
+        ui.label(egui::RichText::new(description).color(ui.visuals().weak_text_color()));
+        ui.add_space(8.0);
         egui::Frame::new()
             .fill(surface)
             .stroke(egui::Stroke::new(1.0_f32, border.gamma_multiply(0.45)))
             .corner_radius(14.0)
             .inner_margin(egui::Margin::same(18))
-            .show(ui, |ui| result = Some(add_contents(ui)));
-    });
+            .show(ui, |ui| {
+                ui.set_width(card_inner_width);
+                result = Some(add_contents(ui));
+            });
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(description_width, 1.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.label(egui::RichText::new(title).size(18.0).strong());
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(description).color(ui.visuals().weak_text_color()),
+                    );
+                },
+            );
+            ui.add_space(16.0);
+            egui::Frame::new()
+                .fill(surface)
+                .stroke(egui::Stroke::new(1.0_f32, border.gamma_multiply(0.45)))
+                .corner_radius(14.0)
+                .inner_margin(egui::Margin::same(18))
+                .show(ui, |ui| {
+                    ui.set_width(card_inner_width);
+                    result = Some(add_contents(ui));
+                });
+        });
+    }
     result.expect("settings content is rendered")
 }
 
@@ -46,20 +75,41 @@ fn settings_path_input(
     button: &str,
     button_enabled: bool,
 ) -> bool {
-    ui.label(egui::RichText::new(label).strong());
-    let input_width = (ui.available_width() - 132.0).clamp(180.0, 640.0);
-    ui.horizontal_wrapped(|ui| {
+    let narrow = ui.available_width() < 540.0;
+    let mut clicked = false;
+    if narrow {
+        ui.label(egui::RichText::new(label).strong());
         ui.add_sized(
-            [input_width, 38.0],
+            [ui.available_width(), 38.0],
             egui::TextEdit::singleline(value).vertical_align(egui::Align::Center),
         );
-        ui.add_enabled(
-            button_enabled,
-            egui::Button::new(button).min_size(egui::vec2(116.0, 38.0)),
-        )
-        .clicked()
-    })
-    .inner
+        clicked = ui
+            .add_enabled(
+                button_enabled,
+                egui::Button::new(button).min_size(egui::vec2(118.0, 38.0)),
+            )
+            .clicked();
+    } else {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [142.0, 38.0],
+                egui::Label::new(egui::RichText::new(label).strong()),
+            );
+            let button_width = 118.0;
+            let input_width = (ui.available_width() - button_width - 8.0).max(120.0);
+            ui.add_sized(
+                [input_width, 38.0],
+                egui::TextEdit::singleline(value).vertical_align(egui::Align::Center),
+            );
+            clicked = ui
+                .add_enabled(
+                    button_enabled,
+                    egui::Button::new(button).min_size(egui::vec2(button_width, 38.0)),
+                )
+                .clicked();
+        });
+    }
+    clicked
 }
 
 fn page_heading(ui: &mut egui::Ui, page: Page) {
@@ -983,16 +1033,6 @@ impl eframe::App for App {
                                 "文件保存与来源",
                                 "设置模型文件默认保存位置，并选择 Hugging Face 官方站点或镜像。",
                                 |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(egui::RichText::new("Hugging Face 下载源").strong());
-                                        egui::ComboBox::from_id_salt("settings_hf_source")
-                                            .selected_text(if self.settings.hf_mirror { "Hugging Face 镜像" } else { "Hugging Face 官网" })
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(&mut self.settings.hf_mirror, false, "Hugging Face 官网");
-                                                ui.selectable_value(&mut self.settings.hf_mirror, true, "Hugging Face 镜像");
-                                            });
-                                    });
-                                    ui.add_space(8.0);
                                     let can_choose = self.path_picker.is_none();
                                     if settings_path_input(
                                         ui,
@@ -1004,6 +1044,21 @@ impl eframe::App for App {
                                         let field = settings::PathField::Downloads;
                                         self.path_picker = Some((field, settings::choose_path(field)));
                                     }
+                                    ui.add_space(12.0);
+                                    if ui.available_width() < 420.0 {
+                                        ui.label(egui::RichText::new("Hugging Face 下载源").strong());
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui.available_width() >= 420.0 {
+                                            ui.add_sized([142.0, 38.0], egui::Label::new(egui::RichText::new("Hugging Face 下载源").strong()));
+                                        }
+                                        egui::ComboBox::from_id_salt("settings_hf_source")
+                                            .selected_text(if self.settings.hf_mirror { "Hugging Face 镜像" } else { "Hugging Face 官网" })
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut self.settings.hf_mirror, false, "Hugging Face 官网");
+                                                ui.selectable_value(&mut self.settings.hf_mirror, true, "Hugging Face 镜像");
+                                            });
+                                    });
                                 },
                             );
                             ui.add_space(12.0);
@@ -1087,10 +1142,12 @@ impl eframe::App for App {
                                 |ui| {
                                     ui.columns(2, |columns| {
                                         columns[0].label(egui::RichText::new("同时下载文件数").strong());
-                                        columns[0].add(egui::DragValue::new(&mut self.settings.concurrency).range(1..=8).speed(0.1));
+                                        let left_width = columns[0].available_width();
+                                        columns[0].add_sized([left_width, 42.0], egui::DragValue::new(&mut self.settings.concurrency).range(1..=8).speed(0.1));
                                         columns[0].label("控制并行下载的文件数量。");
                                         columns[1].label(egui::RichText::new("单文件分块线程数").strong());
-                                        columns[1].add(egui::DragValue::new(&mut self.settings.chunk_threads).range(1..=8).speed(0.1));
+                                        let right_width = columns[1].available_width();
+                                        columns[1].add_sized([right_width, 42.0], egui::DragValue::new(&mut self.settings.chunk_threads).range(1..=8).speed(0.1));
                                         columns[1].label("仅对支持 Range 的大文件生效。");
                                     });
                                     ui.add_space(8.0);
