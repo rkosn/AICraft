@@ -665,14 +665,12 @@ impl Default for App {
                 credentials::CredentialStatus::Checking
             },
         ];
-        let credential_validation = if credential_status
-            .iter()
-            .any(|status| *status == credentials::CredentialStatus::Checking)
-        {
-            Some(credentials::start_validation(session_credentials.clone()))
-        } else {
-            None
-        };
+        let credential_validation =
+            if credential_status.contains(&credentials::CredentialStatus::Checking) {
+                Some(credentials::start_validation(session_credentials.clone()))
+            } else {
+                None
+            };
         Self {
             page: Page::default(),
             search: search_ui::SearchUi::default(),
@@ -1030,7 +1028,7 @@ impl eframe::App for App {
                                 .plugin_manager
                                 .message
                                 .as_deref()
-                                .map_or(true, is_plugin_search_summary)
+                                .is_none_or(is_plugin_search_summary)
                         {
                             ui.group(|ui| {
                                 ui.set_width(ui.available_width());

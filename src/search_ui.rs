@@ -497,10 +497,8 @@ impl SearchUi {
                                     .sense(egui::Sense::click()),
                             )
                             .on_hover_text(&file.path);
-                        if weight && label.clicked() {
-                            if !self.selected.remove(&index) {
-                                self.selected.insert(index);
-                            }
+                        if weight && label.clicked() && !self.selected.remove(&index) {
+                            self.selected.insert(index);
                         }
                         label.context_menu(|ui| {
                             if ui

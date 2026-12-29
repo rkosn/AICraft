@@ -1663,6 +1663,7 @@ impl TransferError {
     }
 }
 
+#[cfg(test)]
 async fn transfer_with_retries(
     index: usize,
     task: &Task,
@@ -1723,6 +1724,7 @@ async fn transfer_with_credentials(
     unreachable!()
 }
 
+#[cfg(test)]
 async fn transfer(
     index: usize,
     task: &Task,
@@ -2386,7 +2388,7 @@ mod tests {
             error: None,
             speed: 0.0,
         };
-        let segments = vec![
+        let segments = [
             SegmentProgress {
                 received: 20,
                 total: Some(50),
@@ -2607,7 +2609,8 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0; 4096];
-            stream.read(&mut buffer).unwrap();
+            let received = stream.read(&mut buffer).unwrap();
+            assert!(received > 0, "expected an HTTP request from the client");
             stream
                 .write_all(
                     b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -2617,7 +2620,10 @@ mod tests {
         let task = Task {
             name: "model.bin".into(),
             url: format!("http://{address}/model"),
-            target: std::env::temp_dir().join("aicraft-unused-retry-test.bin"),
+            target: std::env::temp_dir().join(format!(
+                "aicraft-unused-retry-test-{}.bin",
+                std::process::id()
+            )),
             state: State::Queued,
             received: 0,
             total: None,

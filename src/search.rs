@@ -236,7 +236,7 @@ pub fn start_link_authenticated(input: String, credentials: Credentials) -> Sear
                 .map_err(|e| e.to_string()).and_then(|rt| rt.block_on(async {
                     let client = client_with_credentials(Duration::from_secs(30), Source::ModelScope, &credentials)?;
                     let mut repo = Repository {
-                        name: input.split('/').last().unwrap_or(&input).into(),
+                        name: input.split('/').next_back().unwrap_or(&input).into(),
                         id: input.clone(),
                         revision: "master".into(),
                         downloads: 0,
@@ -380,14 +380,11 @@ async fn direct_file(client: &Client, url: Url, token: Option<&str>) -> Result<M
         .and_then(|v| v.to_str().ok())
         .and_then(disposition_filename)
         .or_else(|| {
-            url.path_segments()?
-                .filter(|s| !s.is_empty())
-                .last()
-                .map(|s| {
-                    percent_encoding::percent_decode_str(s)
-                        .decode_utf8_lossy()
-                        .into_owned()
-                })
+            url.path_segments()?.rfind(|s| !s.is_empty()).map(|s| {
+                percent_encoding::percent_decode_str(s)
+                    .decode_utf8_lossy()
+                    .into_owned()
+            })
         })
         .ok_or("无法识别文件名")?;
     let name = name.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
@@ -643,6 +640,7 @@ async fn json(response: reqwest::Response) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 async fn search_source(client: &Client, source: Source, query: &str) -> SearchResult {
     search_source_authenticated(client, source, query, &Credentials::default()).await
 }
@@ -840,23 +838,6 @@ async fn list_repositories(
     Ok((files, failures))
 }
 
-async fn list_files(
-    client: &Client,
-    source: Source,
-    repo: &Repository,
-) -> Result<Vec<ModelFile>, String> {
-    list_files_pages(client, source, repo, 5).await
-}
-
-async fn list_files_pages(
-    client: &Client,
-    source: Source,
-    repo: &Repository,
-    max_pages: usize,
-) -> Result<Vec<ModelFile>, String> {
-    list_files_pages_authenticated(client, source, repo, max_pages, None).await
-}
-
 async fn list_files_pages_authenticated(
     client: &Client,
     source: Source,
@@ -1012,7 +993,7 @@ async fn list_modelscope_tree(
             break;
         }
     }
-    files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    files.sort_by_key(|a| a.path.to_lowercase());
     Ok(files)
 }
 

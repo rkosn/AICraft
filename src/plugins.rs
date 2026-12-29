@@ -32,7 +32,7 @@ pub fn progress_percent(message: &str) -> Option<u8> {
             let number: String = digits.chars().rev().collect();
             number.parse::<u8>().ok().filter(|n| *n <= 100)
         })
-        .last()
+        .next_back()
 }
 
 pub struct Manager {
@@ -365,6 +365,7 @@ impl Manager {
     }
 }
 
+#[cfg(test)]
 fn run_git_process(
     args: &[String],
     cancel: &AtomicBool,
