@@ -382,7 +382,6 @@ impl SearchUi {
                     let preferred = Source::ALL[settings.search_priority.min(2)];
                     indices.sort_by_key(|&i| usize::from(self.files[i].source != preferred));
                 }
-                let mut visible_row = 0;
                 if self.browse_mode {
                     let folders = self
                         .directory_cache
@@ -390,16 +389,6 @@ impl SearchUi {
                         .map(|(_, folders)| folders.iter().cloned().collect::<Vec<_>>())
                         .unwrap_or_default();
                     for folder in folders {
-                        let row_start = ui.cursor().min;
-                        let background =
-                            egui::Rect::from_min_size(row_start, Vec2::new(full_width, 36.0));
-                        let fill = if visible_row % 2 == 0 {
-                            crate::theme::table_stripe(ui.visuals().dark_mode)
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-                        visible_row += 1;
-                        ui.painter().rect_filled(background, 0.0, fill);
                         ui.horizontal(|ui| {
                             let (folder_rect, response) = ui.allocate_exact_size(
                                 Vec2::new(widths[0], 36.0),
@@ -465,12 +454,9 @@ impl SearchUi {
                         crate::theme::table_selected(ui.visuals().dark_mode)
                     } else if row_response.hovered() {
                         crate::theme::table_hover(ui.visuals().dark_mode)
-                    } else if visible_row % 2 == 0 {
-                        crate::theme::table_stripe(ui.visuals().dark_mode)
                     } else {
                         Color32::TRANSPARENT
                     };
-                    visible_row += 1;
                     ui.painter().rect_filled(background, 0, fill);
                     if weight && row_response.clicked() && !self.selected.remove(&index) {
                         self.selected.insert(index);
@@ -849,6 +835,10 @@ mod tests {
             "results table must not render a selection column header"
         );
         assert!(!has_filled_rect(&output, crate::theme::table_selected(false)));
+        assert!(
+            !has_filled_rect(&output, crate::theme::table_stripe(false)),
+            "result rows should share one background instead of zebra stripes"
+        );
         let point = find_text_center(&output, "qwen.safetensors").expect("filename rendered");
 
         let click = |point: egui::Pos2| {

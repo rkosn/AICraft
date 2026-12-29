@@ -675,7 +675,6 @@ impl Downloads {
                                     .then_some(self.columns.widths[column] as f32)
                             })
                             .sum::<f32>();
-                    let mut visible_row = 0usize;
                     eframe::egui::Grid::new("download_rows")
                         .spacing(eframe::egui::vec2(0.0, 2.0))
                         .show(ui, |ui| {
@@ -721,12 +720,9 @@ impl Downloads {
                                     crate::theme::table_selected(ui.visuals().dark_mode)
                                 } else if row_response.hovered() {
                                     crate::theme::table_hover(ui.visuals().dark_mode)
-                                } else if visible_row % 2 == 0 {
-                                    crate::theme::table_stripe(ui.visuals().dark_mode)
                                 } else {
                                     eframe::egui::Color32::TRANSPARENT
                                 };
-                                visible_row += 1;
                                 ui.painter().rect_filled(row_rect, 0.0, fill);
                                 if row_response.clicked() && !self.view.selected.remove(&index) {
                                     self.view.selected.insert(index);
@@ -2965,6 +2961,7 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         ctx.set_style(crate::theme::style(&ctx, false));
         let mut downloads = Downloads::default();
+        downloads.tasks.clear();
         downloads.tasks.push(Task {
             name: "task-model.safetensors".into(),
             url: String::new(),
@@ -3004,6 +3001,10 @@ mod tests {
             &output,
             crate::theme::table_selected(false)
         ));
+        assert!(
+            !has_download_filled_rect(&output, crate::theme::table_stripe(false)),
+            "task rows should share one background instead of zebra stripes"
+        );
         let point = find_download_text_center(&output, "task-model.safetensors")
             .expect("task name rendered");
         let click = |point: eframe::egui::Pos2| {
@@ -3061,6 +3062,7 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         ctx.set_style(crate::theme::style(&ctx, false));
         let mut downloads = Downloads::default();
+        downloads.tasks.clear();
         downloads.columns.table_view = false;
         downloads.tasks.push(Task {
             name: "list-model.safetensors".into(),
