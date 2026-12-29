@@ -168,7 +168,7 @@ fn settings_card<R>(
         ui.add_space(8.0);
         egui::Frame::new()
             .fill(surface)
-            .stroke(egui::Stroke::new(1.0_f32, border.gamma_multiply(0.45)))
+            .stroke(egui::Stroke::new(1.25_f32, border))
             .corner_radius(14.0)
             .inner_margin(egui::Margin::same(18))
             .show(ui, |ui| {
@@ -205,7 +205,7 @@ fn settings_card<R>(
                 ui.add_space(16.0);
                 egui::Frame::new()
                     .fill(surface)
-                    .stroke(egui::Stroke::new(1.0_f32, border.gamma_multiply(0.45)))
+                    .stroke(egui::Stroke::new(1.25_f32, border))
                     .corner_radius(14.0)
                     .inner_margin(egui::Margin::same(18))
                     .show(ui, |ui| {
