@@ -116,6 +116,8 @@ pub struct Settings {
     pub search_civitai: bool,
     pub search_priority: usize,
     pub task_columns: TaskColumns,
+    #[serde(default = "default_installed_widths")]
+    pub installed_widths: [u16; 3],
     pub directory: String,
     pub concurrency: usize,
     pub chunk_threads: usize,
@@ -151,6 +153,16 @@ pub struct TaskColumns {
 
 fn default_main_widths() -> [u16; 3] {
     [280, 110, 260]
+}
+
+fn default_installed_widths() -> [u16; 3] {
+    [340, 190, 480]
+}
+
+fn normalize_installed_widths(widths: &mut [u16; 3]) {
+    for width in widths {
+        *width = (*width).clamp(64, 1000);
+    }
 }
 
 fn deserialize_main_widths<'de, D>(deserializer: D) -> Result<[u16; 3], D::Error>
@@ -212,6 +224,7 @@ impl Default for Settings {
             search_civitai: true,
             search_priority: 0,
             task_columns: TaskColumns::default(),
+            installed_widths: default_installed_widths(),
             directory: home.join("Downloads").display().to_string(),
             concurrency: 3,
             chunk_threads: 4,
@@ -262,6 +275,7 @@ impl Settings {
         settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
         settings.search_priority = settings.search_priority.min(2);
         settings.task_columns.normalize();
+        normalize_installed_widths(&mut settings.installed_widths);
         settings.git_proxy = settings.git_proxy.trim().into();
         Ok(settings)
     }
@@ -283,6 +297,7 @@ impl Settings {
         settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
         settings.search_priority = settings.search_priority.min(2);
         settings.task_columns.normalize();
+        normalize_installed_widths(&mut settings.installed_widths);
         if !PathBuf::from(&settings.directory).is_absolute() {
             settings.directory = Self::default().directory;
         }
@@ -401,6 +416,7 @@ mod tests {
             search_civitai: true,
             search_priority: 2,
             task_columns: TaskColumns::default(),
+            installed_widths: [420, 210, 500],
             directory: "D:/Models".into(),
             concurrency: 6,
             chunk_threads: 2,
@@ -420,6 +436,22 @@ mod tests {
         assert_eq!(restored.comfy_python, settings.comfy_python);
         assert!(restored.git_proxy_enabled);
         assert_eq!(restored.git_proxy, "http://127.0.0.1:7897");
+        assert_eq!(restored.installed_widths, [420, 210, 500]);
+    }
+
+    #[test]
+    fn installed_widths_restore_and_stay_in_range() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.installed_widths, [340, 190, 480]);
+        settings.installed_widths = [12, 260, 1500];
+        let mut restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(restored.installed_widths, [12, 260, 1500]);
+        normalize_installed_widths(&mut restored.installed_widths);
+        assert_eq!(restored.installed_widths, [64, 260, 1000]);
+
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.installed_widths, [340, 190, 480]);
     }
 
     #[test]

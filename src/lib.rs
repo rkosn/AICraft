@@ -700,6 +700,10 @@ fn installed_cell_content_width(column_width: f32) -> f32 {
     (column_width - installed_cell_chrome()).max(40.0)
 }
 
+fn installed_widths_setting(widths: [f32; 3]) -> [u16; 3] {
+    widths.map(|width| width.round().clamp(64.0, 1000.0) as u16)
+}
+
 enum InstalledTableAction {
     None,
     Update(plugins::Plugin),
@@ -932,6 +936,7 @@ impl Default for App {
             } else {
                 None
             };
+        let installed_widths = settings.installed_widths.map(f32::from);
         Self {
             page: Page::default(),
             search: search_ui::SearchUi::default(),
@@ -952,7 +957,7 @@ impl Default for App {
                 column: PluginSortColumn::Name,
                 descending: false,
             },
-            installed_widths: [340.0, 190.0, 480.0],
+            installed_widths,
             pending_uninstall: None,
             path_picker: None,
         }
@@ -1373,6 +1378,15 @@ impl eframe::App for App {
                                         );
                                     }
                                 }
+                                let widths = installed_widths_setting(self.installed_widths);
+                                if widths != self.settings.installed_widths {
+                                    self.settings.installed_widths = widths;
+                                    if let Err(error) = self.settings.save() {
+                                        settings::log(&format!(
+                                            "保存插件表格列宽失败：{error}"
+                                        ));
+                                    }
+                                }
                             }
                         }
                     }
@@ -1654,6 +1668,8 @@ impl eframe::App for App {
                                     Ok(()) => {
                                         settings::log("设置已保存");
                                         self.settings = settings;
+                                        self.installed_widths =
+                                            self.settings.installed_widths.map(f32::from);
                                         self.plugin_list = None;
                                         self.downloads.directory =
                                             self.settings.directory.trim().into();
@@ -2298,5 +2314,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn installed_widths_round_to_saved_setting_values() {
+        assert_eq!(
+            installed_widths_setting([340.4, 190.6, 479.5]),
+            [340, 191, 480]
+        );
+        assert_eq!(
+            installed_widths_setting([10.0, 500.0, 1400.0]),
+            [64, 500, 1000]
+        );
     }
 }
