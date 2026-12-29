@@ -58,15 +58,8 @@ fn default_chunk_threads() -> usize {
     4
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SegmentProgress {
-    received: u64,
-    total: Option<u64>,
-}
-
 enum Event {
     Progress(usize, u64, Option<u64>, f64),
-    Segments(usize, Vec<SegmentProgress>),
     Retrying(usize, u8),
     Started(usize),
     Finished(usize, State, Option<String>),
@@ -84,7 +77,6 @@ pub struct Downloads {
     pub columns: crate::settings::TaskColumns,
     history: PathBuf,
     controls: HashMap<usize, Arc<AtomicU8>>,
-    segments: HashMap<usize, Vec<SegmentProgress>>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     pub message: Option<String>,
@@ -226,42 +218,6 @@ fn centered_cell_label(
     )
 }
 
-#[cfg(test)]
-fn segment_fraction(segment: &SegmentProgress) -> f64 {
-    segment
-        .total
-        .filter(|total| *total > 0)
-        .map(|total| (segment.received as f64 / total as f64).clamp(0.0, 1.0))
-        .unwrap_or(0.0)
-}
-
-#[cfg(test)]
-fn segment_is_complete(segment: &SegmentProgress) -> bool {
-    segment
-        .total
-        .is_some_and(|total| total > 0 && segment.received >= total)
-}
-
-#[cfg(test)]
-fn segment_detail(index: usize, segment: &SegmentProgress) -> String {
-    let progress = segment
-        .total
-        .filter(|total| *total > 0)
-        .map(|_| format!("{:.1}%", segment_fraction(segment) * 100.0))
-        .unwrap_or_else(|| "未知总大小".into());
-    let total = segment
-        .total
-        .map(format_size)
-        .unwrap_or_else(|| "未知".into());
-    format!(
-        "线程 {}：{}（{} / {}）",
-        index + 1,
-        progress,
-        format_size(segment.received),
-        total
-    )
-}
-
 fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
     let mut value = bytes as f64;
@@ -398,7 +354,6 @@ impl Default for Downloads {
             columns: crate::settings::TaskColumns::default(),
             history,
             controls: HashMap::new(),
-            segments: HashMap::new(),
             tx,
             rx,
             message: None,
@@ -1210,9 +1165,6 @@ impl Downloads {
         let mut progressed = false;
         for event in self.rx.try_iter() {
             match event {
-                Event::Segments(i, segments) => {
-                    self.segments.insert(i, segments);
-                }
                 Event::Progress(i, received, total, speed) => {
                     progressed = true;
                     self.tasks[i].received = received;
@@ -1226,7 +1178,6 @@ impl Downloads {
                 }
                 Event::Started(i) => self.tasks[i].state = State::Downloading,
                 Event::Finished(i, state, error) => {
-                    self.segments.remove(&i);
                     crate::settings::log(&format!(
                         "下载任务 {}：{}",
                         self.tasks[i].name,
@@ -1838,13 +1789,6 @@ async fn transfer_authenticated(
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.rsplit('/').next()?.parse::<u64>().ok())
             .or_else(|| response.content_length().map(|n| n + start));
-        let _ = tx.send(Event::Segments(
-            index,
-            vec![SegmentProgress {
-                received: start,
-                total,
-            }],
-        ));
         let etag = response
             .headers()
             .get("etag")
@@ -2039,7 +1983,6 @@ async fn segmented(
         return SegmentResult::Fallback;
     }
     let received = Arc::new(AtomicU64::new(0));
-    let segment_counts: Vec<_> = (0..threads).map(|_| Arc::new(AtomicU64::new(0))).collect();
     let mut workers = tokio::task::JoinSet::new();
     for segment in 0..threads {
         let start = total * segment as u64 / threads as u64;
@@ -2052,8 +1995,6 @@ async fn segmented(
             existing = 0;
         }
         received.fetch_add(existing, Ordering::Relaxed);
-        segment_counts[segment].store(existing, Ordering::Relaxed);
-        let segment_count = segment_counts[segment].clone();
         let client = client.clone();
         let url = url.to_owned();
         let tag = tag.clone();
@@ -2104,7 +2045,6 @@ async fn segmented(
                     return Err(());
                 }
                 file.write_all(&chunk).map_err(|_| ())?;
-                segment_count.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             }
             if count != end - start + 1 {
@@ -2113,19 +2053,6 @@ async fn segmented(
             Ok(())
         });
     }
-    let _ = tx.send(Event::Segments(
-        index,
-        segment_counts
-            .iter()
-            .enumerate()
-            .map(|(i, count)| SegmentProgress {
-                received: count.load(Ordering::Relaxed),
-                total: Some(
-                    total * (i as u64 + 1) / threads as u64 - total * i as u64 / threads as u64,
-                ),
-            })
-            .collect(),
-    ));
     let mut last = Instant::now();
     let mut sample = received.load(Ordering::Relaxed);
     let mut result = SegmentResult::Complete;
@@ -2144,19 +2071,6 @@ async fn segmented(
                     _ => {}
                 }
                 let count = received.load(Ordering::Relaxed);
-                let segments = segment_counts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, count)| {
-                        let length = total * (i as u64 + 1) / threads as u64
-                            - total * i as u64 / threads as u64;
-                        SegmentProgress {
-                            received: count.load(Ordering::Relaxed),
-                            total: Some(length),
-                        }
-                    })
-                    .collect();
-                let _ = tx.send(Event::Segments(index, segments));
                 let _ = tx.send(Event::Progress(index, count, Some(total),
                     (count - sample) as f64 / last.elapsed().as_secs_f64()));
                 sample = count;
@@ -2166,19 +2080,6 @@ async fn segmented(
     }
     workers.shutdown().await;
     if matches!(result, SegmentResult::Complete) {
-        let _ = tx.send(Event::Segments(
-            index,
-            segment_counts
-                .iter()
-                .enumerate()
-                .map(|(i, count)| SegmentProgress {
-                    received: count.load(Ordering::Relaxed),
-                    total: Some(
-                        total * (i as u64 + 1) / threads as u64 - total * i as u64 / threads as u64,
-                    ),
-                })
-                .collect(),
-        ));
         let merge = (|| -> std::io::Result<()> {
             let mut output = fs::File::create(partial(&task.target))?;
             for i in 0..threads {
@@ -2371,53 +2272,6 @@ mod tests {
         assert_ne!(state_color(State::Complete), state_color(State::Failed));
         assert_ne!(state_color(State::Downloading), state_color(State::Paused));
         assert_eq!(state_color(State::Failed), state_color(State::Interrupted));
-    }
-
-    #[test]
-    fn segmented_progress_renders() {
-        let task = Task {
-            name: "model".into(),
-            url: String::new(),
-            target: PathBuf::new(),
-            state: State::Downloading,
-            received: 50,
-            total: Some(100),
-            sha256: None,
-            overwrite: false,
-            chunk_threads: 2,
-            error: None,
-            speed: 0.0,
-        };
-        let segments = [
-            SegmentProgress {
-                received: 20,
-                total: Some(50),
-            },
-            SegmentProgress {
-                received: 30,
-                total: Some(50),
-            },
-        ];
-        assert_eq!(segment_fraction(&segments[0]), 0.4);
-        assert_eq!(segment_fraction(&segments[1]), 0.6);
-        assert_eq!(
-            segment_detail(0, &segments[0]),
-            "线程 1：40.0%（20 B / 50 B）"
-        );
-        assert_eq!(format_size(1024 * 1024), "1.0 MiB");
-        assert_eq!(format_remaining(75, 0, 1.0).as_deref(), Some("00:01:15"));
-        assert_eq!(format_remaining(3_723, 0, 1.0).as_deref(), Some("01:02:03"));
-        assert_eq!(format_remaining(1, 0, 0.0), None);
-        let ctx = eframe::egui::Context::default();
-        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
-            eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                show_progress(ui, &task);
-                ui.allocate_ui(eframe::egui::vec2(260.0, 54.0), |ui| {
-                    show_table_progress(ui, &task);
-                });
-            });
-        });
-        assert!(!output.shapes.is_empty());
     }
 
     #[test]
@@ -2684,7 +2538,6 @@ mod tests {
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::new(),
-            segments: HashMap::new(),
             tx,
             rx,
             message: None,
@@ -2749,7 +2602,6 @@ mod tests {
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::new(),
-            segments: HashMap::new(),
             tx,
             rx,
             message: None,
@@ -2818,7 +2670,6 @@ mod tests {
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
             controls: HashMap::from([(1, control.clone())]),
-            segments: HashMap::new(),
             tx,
             rx,
             message: None,
@@ -2978,7 +2829,7 @@ mod tests {
         )
         .unwrap();
         fs::write(segment_path(&task.target, 1), b"x").unwrap();
-        let (tx, rx) = mpsc::channel();
+        let (tx, _rx) = mpsc::channel();
         let result = segmented(
             &reqwest::Client::new(),
             &task.url,
@@ -2991,23 +2842,6 @@ mod tests {
         )
         .await;
         assert!(matches!(result, SegmentResult::Complete));
-        let initial_segments = rx
-            .try_iter()
-            .filter_map(|event| match event {
-                Event::Segments(_, segments) => Some(segments),
-                _ => None,
-            })
-            .last()
-            .expect("segmented transfer emits per-thread progress");
-        assert_eq!(initial_segments.len(), 4);
-        assert_eq!(
-            initial_segments
-                .iter()
-                .map(|segment| segment.total.unwrap())
-                .sum::<u64>(),
-            total
-        );
-        assert!(initial_segments.iter().all(segment_is_complete));
         assert_eq!(fs::metadata(partial(&task.target)).unwrap().len(), total);
         assert_eq!(
             finish_download(&task, &AtomicU8::new(0)).unwrap(),
