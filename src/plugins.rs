@@ -732,6 +732,10 @@ pub fn installed(root: &Path) -> Result<Vec<Plugin>, String> {
         if !path.is_dir() {
             continue;
         }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_plugin_directory(&name, &path) {
+            continue;
+        }
         let mut requirements: Vec<_> = std::fs::read_dir(&path)
             .map_err(|e| e.to_string())?
             .filter_map(Result::ok)
@@ -746,7 +750,7 @@ pub fn installed(root: &Path) -> Result<Vec<Plugin>, String> {
             .collect();
         requirements.sort();
         plugins.push(Plugin {
-            name: entry.file_name().to_string_lossy().into_owned(),
+            name,
             modified: entry.metadata().ok().and_then(|m| m.modified().ok()),
             git: path.join(".git").exists(),
             path,
@@ -755,6 +759,24 @@ pub fn installed(root: &Path) -> Result<Vec<Plugin>, String> {
     }
     plugins.sort_by_key(|p| p.name.to_lowercase());
     Ok(plugins)
+}
+
+fn is_plugin_directory(name: &str, path: &Path) -> bool {
+    if name.starts_with('.') || name.eq_ignore_ascii_case("__pycache__") {
+        return false;
+    }
+    std::fs::read_dir(path)
+        .map(|entries| {
+            entries.filter_map(Result::ok).any(|entry| {
+                let path = entry.path();
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+            })
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -865,16 +887,46 @@ mod tests {
         std::fs::create_dir_all(node.join(".git")).unwrap();
         std::fs::write(comfy.join("main.py"), "").unwrap();
         std::fs::write(node.join("requirements.txt"), "").unwrap();
+        std::fs::write(node.join("__init__.py"), "").unwrap();
         let plugins = installed(&root).unwrap();
         assert_eq!(plugins.len(), 1);
         assert!(plugins[0].git);
         assert_eq!(plugins[0].requirements.len(), 1);
         std::fs::remove_file(node.join("requirements.txt")).unwrap();
+        std::fs::remove_file(node.join("__init__.py")).unwrap();
         std::fs::remove_dir(node.join(".git")).unwrap();
         std::fs::remove_dir(node).unwrap();
         std::fs::remove_dir(comfy.join("custom_nodes")).unwrap();
         std::fs::remove_file(comfy.join("main.py")).unwrap();
         std::fs::remove_dir(comfy).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn installed_skips_cache_hidden_and_non_python_directories() {
+        let root =
+            std::env::temp_dir().join(format!("aicraft-plugin-filter-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let comfy = root.join("ComfyUI");
+        let nodes = comfy.join("custom_nodes");
+        std::fs::create_dir_all(nodes.join("example")).unwrap();
+        std::fs::create_dir_all(nodes.join("__pycache__")).unwrap();
+        std::fs::create_dir_all(nodes.join(".hidden")).unwrap();
+        std::fs::create_dir_all(nodes.join("data-only")).unwrap();
+        std::fs::write(comfy.join("main.py"), "").unwrap();
+        std::fs::write(nodes.join("example").join("__init__.py"), "").unwrap();
+        std::fs::write(nodes.join("__pycache__").join("__init__.py"), "").unwrap();
+        std::fs::write(nodes.join(".hidden").join("__init__.py"), "").unwrap();
+        std::fs::write(nodes.join("data-only").join("notes.txt"), "").unwrap();
+
+        let plugins = installed(&root).unwrap();
+        assert_eq!(
+            plugins
+                .iter()
+                .map(|plugin| plugin.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["example"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

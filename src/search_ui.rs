@@ -540,24 +540,25 @@ impl SearchUi {
 }
 
 fn empty_results(ui: &mut egui::Ui, message: &str, initial: bool) {
-    ui.group(|ui| {
-        ui.set_width(ui.available_width());
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+    if initial {
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
             crate::navigation_icon(
                 ui.painter(),
                 rect,
                 crate::Page::Models,
                 Color32::from_rgb(49, 145, 174),
             );
-            ui.add_space(8.0);
-            ui.label(RichText::new(message).size(18.0).strong());
-            if initial {
-                ui.label(RichText::new("支持 Hugging Face、魔塔和 Civitai").weak());
-            }
+            ui.label(RichText::new(message).color(ui.visuals().weak_text_color()));
+            ui.label(RichText::new("支持 Hugging Face、魔塔和 Civitai").weak());
         });
-        ui.add_space(24.0);
+        return;
+    }
+    ui.vertical_centered(|ui| {
+        ui.add_space(10.0);
+        ui.label(RichText::new(message).weak());
+        ui.add_space(10.0);
     });
 }
 
@@ -642,13 +643,27 @@ mod tests {
     #[test]
     fn empty_results_render_in_both_states() {
         let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
         for initial in [true, false] {
-            let output = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    empty_results(ui, "搜索结果", initial);
-                });
-            });
+            let mut height = 0.0;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let top = ui.cursor().min.y;
+                        empty_results(ui, "搜索结果", initial);
+                        height = ui.cursor().min.y - top;
+                    });
+                },
+            );
             assert!(!output.shapes.is_empty());
+            assert!(
+                height <= 56.0,
+                "empty state should stay compact, got {height}px"
+            );
         }
     }
 

@@ -269,6 +269,37 @@ fn settings_path_input(
     clicked
 }
 
+fn search_priority_combo(ui: &mut egui::Ui, priority: &mut usize) {
+    const PLATFORMS: [&str; 3] = ["Hugging Face", "魔塔", "Civitai"];
+    egui::ComboBox::from_id_salt("settings_search_priority")
+        .width(180.0)
+        .selected_text(PLATFORMS[(*priority).min(2)])
+        .show_ui(ui, |ui| {
+            for (index, label) in PLATFORMS.iter().enumerate() {
+                ui.selectable_value(priority, index, *label);
+            }
+        });
+}
+
+fn settings_search_priority(ui: &mut egui::Ui, priority: &mut usize) {
+    let label = egui::RichText::new("优先显示").strong();
+    if ui.available_width() < 540.0 {
+        ui.label(label);
+        search_priority_combo(ui, priority);
+    } else {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(142.0, 38.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(label);
+                },
+            );
+            search_priority_combo(ui, priority);
+        });
+    }
+}
+
 fn page_heading(ui: &mut egui::Ui, page: Page) {
     ui.add_space(4.0);
     ui.label(egui::RichText::new(page.title()).size(28.0).strong());
@@ -1281,22 +1312,10 @@ impl eframe::App for App {
                                         ui.checkbox(&mut self.settings.search_civitai, "Civitai");
                                     });
                                     ui.add_space(6.0);
-                                    egui::ComboBox::from_label("优先显示")
-                                        .selected_text(
-                                            ["Hugging Face", "魔塔", "Civitai"]
-                                                [self.settings.search_priority],
-                                        )
-                                        .show_ui(ui, |ui| {
-                                            for (i, label) in
-                                                ["Hugging Face", "魔塔", "Civitai"].iter().enumerate()
-                                            {
-                                                ui.selectable_value(
-                                                    &mut self.settings.search_priority,
-                                                    i,
-                                                    *label,
-                                                );
-                                            }
-                                        });
+                                    settings_search_priority(
+                                        ui,
+                                        &mut self.settings.search_priority,
+                                    );
                                 },
                             );
                             ui.add_space(12.0);
@@ -1796,5 +1815,54 @@ mod tests {
             },
         );
         assert_eq!(ordered[0].name, "beta");
+    }
+
+    #[test]
+    fn search_priority_label_is_aligned_with_combo() {
+        let ctx = egui::Context::default();
+        let mut priority = 0usize;
+        let positions = |width: f32, priority: &mut usize| {
+            let screen =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 500.0));
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        settings_search_priority(ui, priority);
+                    });
+                },
+            );
+            let mut label = None;
+            let mut combo = None;
+            for clipped in &output.shapes {
+                if let egui::epaint::Shape::Text(shape) = &clipped.shape {
+                    match shape.galley.text() {
+                        "优先显示" => label = Some(shape.pos),
+                        "Hugging Face" => combo = Some(shape.pos),
+                        _ => {}
+                    }
+                }
+            }
+            (
+                label.expect("priority label rendered"),
+                combo.expect("priority combo rendered"),
+            )
+        };
+
+        let (label, combo) = positions(900.0, &mut priority);
+        assert!(label.x < combo.x, "wide layout puts label left of the combo");
+        assert!(
+            (label.y - combo.y).abs() < 12.0,
+            "wide layout aligns label and combo on one row"
+        );
+
+        let (label, combo) = positions(400.0, &mut priority);
+        assert!(
+            label.y < combo.y,
+            "narrow layout stacks label above the combo"
+        );
     }
 }
