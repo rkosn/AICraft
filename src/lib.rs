@@ -575,11 +575,13 @@ pub struct App {
     installed_sort: InstalledSort,
     installed_widths: [f32; 3],
     pending_uninstall: Option<std::path::PathBuf>,
-    path_picker: Option<(
-        settings::PathField,
-        std::sync::mpsc::Receiver<Result<Option<String>, String>>,
-    )>,
+    path_picker: Option<PathPicker>,
 }
+
+type PathPicker = (
+    settings::PathField,
+    std::sync::mpsc::Receiver<Result<Option<String>, String>>,
+);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum PluginTab {

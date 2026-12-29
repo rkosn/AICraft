@@ -306,9 +306,11 @@ mod tests {
             std::env::temp_dir().join(format!("aicraft-settings-test-{}", std::process::id()));
         std::fs::create_dir_all(root.join("ComfyUI")).unwrap();
         std::fs::write(root.join("ComfyUI/main.py"), "").unwrap();
-        let mut settings = Settings::default();
-        settings.directory = format!(" {} ", root.display());
-        settings.comfy_root = format!(" {} ", root.display());
+        let mut settings = Settings {
+            directory: format!(" {} ", root.display()),
+            comfy_root: format!(" {} ", root.display()),
+            ..Default::default()
+        };
         assert!(settings.validated().is_ok());
         settings.auto_install_comfy_dependencies = true;
         assert!(settings.validated().is_err());
@@ -392,9 +394,11 @@ mod tests {
 
     #[test]
     fn invalid_enabled_git_proxy_is_rejected() {
-        let mut settings = Settings::default();
-        settings.git_proxy_enabled = true;
-        settings.git_proxy = "file:///tmp/proxy".into();
+        let settings = Settings {
+            git_proxy_enabled: true,
+            git_proxy: "file:///tmp/proxy".into(),
+            ..Default::default()
+        };
         assert!(matches!(settings.validated(), Err(error) if error.contains("Git 代理地址")));
     }
 

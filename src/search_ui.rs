@@ -637,8 +637,10 @@ mod tests {
 
     #[test]
     fn platform_preferences_filter_results() {
-        let mut settings = crate::settings::Settings::default();
-        settings.search_modelscope = false;
+        let mut settings = crate::settings::Settings {
+            search_modelscope: false,
+            ..Default::default()
+        };
         assert!(source_enabled(Source::HuggingFace, &settings));
         assert!(!source_enabled(Source::ModelScope, &settings));
         assert!(source_enabled(Source::Civitai, &settings));

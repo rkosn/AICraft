@@ -1894,6 +1894,7 @@ fn cleanup_segments(target: &Path) {
     let _ = fs::remove_file(segment_manifest(target));
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn segmented(
     client: &reqwest::Client,
     url: &str,
@@ -2276,8 +2277,10 @@ mod tests {
 
     #[test]
     fn selected_delete_confirmation_renders_as_modal() {
-        let mut downloads = Downloads::default();
-        downloads.confirm_selected_delete = true;
+        let mut downloads = Downloads {
+            confirm_selected_delete: true,
+            ..Default::default()
+        };
         let ctx = eframe::egui::Context::default();
         let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
@@ -2330,8 +2333,10 @@ mod tests {
         second.received = 100;
         second.speed = 2.0;
         let tasks = vec![task, second];
-        let mut view = TaskView::default();
-        view.query = " B ".into();
+        let mut view = TaskView {
+            query: " B ".into(),
+            ..Default::default()
+        };
         assert_eq!(view.indices(&tasks), vec![1]);
         view.filter = 3;
         assert!(view.indices(&tasks).is_empty());
