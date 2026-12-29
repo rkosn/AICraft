@@ -28,6 +28,14 @@ pub fn table_selected(dark: bool) -> Color32 {
     }
 }
 
+pub fn table_hover(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(46, 57, 67)
+    } else {
+        Color32::from_rgb(219, 233, 239)
+    }
+}
+
 pub fn sidebar(dark: bool) -> Color32 {
     if dark {
         Color32::from_rgb(25, 29, 34)
@@ -119,6 +127,8 @@ mod tests {
         for dark in [false, true] {
             assert_ne!(table_header(dark), table_stripe(dark));
             assert_ne!(table_selected(dark), table_stripe(dark));
+            assert_ne!(table_selected(dark), table_hover(dark));
+            assert_ne!(table_hover(dark), table_stripe(dark));
         }
     }
 }

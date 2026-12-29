@@ -73,7 +73,7 @@ pub struct SearchUi {
     directory_cache: BTreeMap<String, (Vec<usize>, BTreeSet<String>)>,
     warnings: Vec<String>,
     selected: HashSet<usize>,
-    column_widths: Option<[f32; 6]>,
+    column_widths: Option<[f32; 5]>,
     column_view_width: f32,
 }
 
@@ -321,12 +321,11 @@ impl SearchUi {
         }
         let table_width = (ui.available_width() - 12.0).max(420.0);
         let mut widths = self.column_widths.unwrap_or([
-            44.0,
-            (table_width - 44.0) * 0.36,
-            (table_width - 44.0) * 0.26,
-            (table_width - 44.0) * 0.14,
-            (table_width - 44.0) * 0.12,
-            (table_width - 44.0) * 0.12,
+            table_width * 0.36,
+            table_width * 0.26,
+            table_width * 0.14,
+            table_width * 0.12,
+            table_width * 0.12,
         ]);
         if self.column_view_width > 0.0 && (table_width - self.column_view_width).abs() > 4.0 {
             let scale = table_width / self.column_view_width;
@@ -343,9 +342,10 @@ impl SearchUi {
                 let viewport_width = ui.available_width();
                 let mut full_width = widths.iter().sum::<f32>();
                 if full_width < viewport_width {
-                    widths[5] += viewport_width - full_width;
+                    widths[4] += viewport_width - full_width;
                     full_width = viewport_width;
                 }
+                ui.style_mut().interaction.selectable_labels = false;
                 ui.set_min_width(full_width);
                 let header =
                     egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_width, 40.0));
@@ -355,13 +355,6 @@ impl SearchUi {
                     crate::theme::table_header(ui.visuals().dark_mode),
                 );
                 ui.horizontal(|ui| {
-                    crate::resizable_table_header(
-                        ui,
-                        "选择",
-                        &mut widths[0],
-                        ("model_search", 0),
-                        32.0,
-                    );
                     for (index, title) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
                         .into_iter()
                         .enumerate()
@@ -369,8 +362,8 @@ impl SearchUi {
                         crate::resizable_table_header(
                             ui,
                             title,
-                            &mut widths[index + 1],
-                            ("model_search", index + 1),
+                            &mut widths[index],
+                            ("model_search", index),
                             32.0,
                         );
                     }
@@ -408,9 +401,8 @@ impl SearchUi {
                         visible_row += 1;
                         ui.painter().rect_filled(background, 0.0, fill);
                         ui.horizontal(|ui| {
-                            ui.allocate_space(Vec2::new(widths[0], 36.0));
                             let (folder_rect, response) = ui.allocate_exact_size(
-                                Vec2::new(widths[1], 36.0),
+                                Vec2::new(widths[0], 36.0),
                                 egui::Sense::click(),
                             );
                             let icon_left = folder_rect.left() + 12.0;
@@ -448,7 +440,7 @@ impl SearchUi {
                                 };
                                 self.selected.clear();
                             }
-                            for width in &widths[2..] {
+                            for width in &widths[1..] {
                                 ui.allocate_space(Vec2::new(*width, 36.0));
                             }
                         });
@@ -463,8 +455,16 @@ impl SearchUi {
                     let row_start = ui.cursor().min;
                     let background =
                         egui::Rect::from_min_size(row_start, Vec2::new(full_width, 36.0));
-                    let fill = if self.selected.contains(&index) {
+                    let row_response = ui.interact(
+                        background,
+                        ui.id().with(("model_result_row", index)),
+                        egui::Sense::click(),
+                    );
+                    let selected = self.selected.contains(&index);
+                    let fill = if selected {
                         crate::theme::table_selected(ui.visuals().dark_mode)
+                    } else if row_response.hovered() {
+                        crate::theme::table_hover(ui.visuals().dark_mode)
                     } else if visible_row % 2 == 0 {
                         crate::theme::table_stripe(ui.visuals().dark_mode)
                     } else {
@@ -472,77 +472,61 @@ impl SearchUi {
                     };
                     visible_row += 1;
                     ui.painter().rect_filled(background, 0, fill);
+                    if weight && row_response.clicked() && !self.selected.remove(&index) {
+                        self.selected.insert(index);
+                    }
                     ui.horizontal(|ui| {
-                        let mut checked = self.selected.contains(&index);
-                        let checkbox = ui
-                            .allocate_ui_with_layout(
-                                Vec2::new(widths[0], 32.0),
-                                Layout::centered_and_justified(egui::Direction::LeftToRight),
-                                |ui| ui.add_enabled(weight, egui::Checkbox::new(&mut checked, "")),
-                            )
-                            .inner;
-                        if checkbox.changed() {
-                            if checked {
-                                self.selected.insert(index);
-                            } else {
-                                self.selected.remove(&index);
-                            }
-                        }
                         let name = display_file_name(&file.path);
-                        let label = ui
-                            .add_sized(
-                                Vec2::new(widths[1], 32.0),
-                                egui::Label::new(RichText::new(name).strong())
-                                    .truncate()
-                                    .sense(egui::Sense::click()),
-                            )
-                            .on_hover_text(&file.path);
-                        if weight && label.clicked() && !self.selected.remove(&index) {
-                            self.selected.insert(index);
-                        }
-                        label.context_menu(|ui| {
-                            if ui
-                                .add_enabled(weight, egui::Button::new("下载所选"))
-                                .clicked()
-                            {
-                                context_enqueue = Some(files_for_context_download(
-                                    &self.files,
-                                    &self.selected,
-                                    index,
-                                ));
-                                ui.close_menu();
-                            }
-                            if ui.button("打开链接").clicked() {
-                                let url = match file.source {
-                                    Source::HuggingFace => format!(
-                                        "https://huggingface.co/{}/blob/main/{}",
-                                        file.repository,
-                                        encode_path(&file.path)
-                                    ),
-                                    Source::ModelScope => format!(
-                                        "https://modelscope.cn/models/{}/file/view/master/{}",
-                                        file.repository,
-                                        encode_path(&file.path)
-                                    ),
-                                    _ => file.url.clone(),
-                                };
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                                ui.close_menu();
-                            }
-                            if ui.button("复制文件链接").clicked() {
-                                ui.ctx().copy_text(file.url.clone());
-                                ui.close_menu();
-                            }
-                        });
+                        ui.add_sized(
+                            Vec2::new(widths[0], 32.0),
+                            egui::Label::new(RichText::new(name).strong())
+                                .truncate()
+                                .selectable(false),
+                        )
+                        .on_hover_text(&file.path);
                         let model = if file.repository == file.model {
                             file.model.clone()
                         } else {
                             format!("{} · {}", file.model, file.repository)
                         };
-                        cell(ui, widths[2], &model, false);
-                        cell(ui, widths[3], file.source.label(), false);
-                        cell(ui, widths[4], &format_size(file.size), false);
-                        cell(ui, widths[5], &format!("{}%", file.relevance), false);
+                        cell(ui, widths[1], &model, false);
+                        cell(ui, widths[2], file.source.label(), false);
+                        cell(ui, widths[3], &format_size(file.size), false);
+                        cell(ui, widths[4], &format!("{}%", file.relevance), false);
+                    });
+                    row_response.context_menu(|ui| {
+                        if ui
+                            .add_enabled(weight, egui::Button::new("下载所选"))
+                            .clicked()
+                        {
+                            context_enqueue = Some(files_for_context_download(
+                                &self.files,
+                                &self.selected,
+                                index,
+                            ));
+                            ui.close_menu();
+                        }
+                        if ui.button("打开链接").clicked() {
+                            let url = match file.source {
+                                Source::HuggingFace => format!(
+                                    "https://huggingface.co/{}/blob/main/{}",
+                                    file.repository,
+                                    encode_path(&file.path)
+                                ),
+                                Source::ModelScope => format!(
+                                    "https://modelscope.cn/models/{}/file/view/master/{}",
+                                    file.repository,
+                                    encode_path(&file.path)
+                                ),
+                                _ => file.url.clone(),
+                            };
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                            ui.close_menu();
+                        }
+                        if ui.button("复制文件链接").clicked() {
+                            ui.ctx().copy_text(file.url.clone());
+                            ui.close_menu();
+                        }
                     });
                 }
             });
@@ -618,7 +602,7 @@ fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
     };
     ui.add_sized(
         Vec2::new(width, 32.0),
-        egui::Label::new(label_text).truncate(),
+        egui::Label::new(label_text).truncate().selectable(false),
     )
     .on_hover_text(text);
 }
@@ -785,4 +769,115 @@ mod tests {
         assert_eq!(format_size(Some(1 << 30)), "1.00 GB");
         assert_eq!(format_size(Some(1 << 20)), "1.00 MB");
     }
+
+    fn sample_search_file(name: &str) -> ModelFile {
+        ModelFile {
+            source: Source::HuggingFace,
+            model: "qwen".into(),
+            repository: "org/qwen".into(),
+            path: name.into(),
+            size: Some(2 << 20),
+            sha256: None,
+            downloads: 0,
+            url: format!("https://example.com/{name}"),
+            relevance: 90,
+        }
+    }
+
+    fn find_text_center(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+        output.shapes.iter().find_map(|clipped| {
+            if let egui::epaint::Shape::Text(shape) = &clipped.shape {
+                (shape.galley.text() == text)
+                    .then(|| shape.pos + shape.galley.size() / 2.0)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn has_filled_rect(output: &egui::FullOutput, color: Color32) -> bool {
+        output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::epaint::Shape::Rect(rect) if rect.fill == color)
+        })
+    }
+
+    #[test]
+    fn file_rows_toggle_selection_on_row_click_without_selection_column() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut settings = crate::settings::Settings::default();
+        let credentials = crate::search::Credentials::default();
+        let mut search = SearchUi {
+            submitted: "qwen".into(),
+            files: vec![sample_search_file("qwen.safetensors")],
+            ..Default::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let mut run = |search: &mut SearchUi, events: Vec<egui::Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        search.show(ui, &mut settings, &credentials);
+                    });
+                },
+            )
+        };
+        let output = run(&mut search, vec![]);
+        assert!(!output.shapes.is_empty());
+        assert!(
+            find_text_center(&output, "选择").is_none(),
+            "results table must not render a selection column header"
+        );
+        assert!(!has_filled_rect(&output, crate::theme::table_selected(false)));
+        let point = find_text_center(&output, "qwen.safetensors").expect("filename rendered");
+
+        let click = |point: egui::Pos2| {
+            vec![
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        run(&mut search, vec![egui::Event::PointerMoved(point)]);
+        for _ in 0..3 {
+            run(&mut search, click(point));
+            if search.selected.contains(&0) {
+                break;
+            }
+        }
+        assert!(search.selected.contains(&0), "clicking the row should select it");
+        let selected_output = run(&mut search, vec![]);
+        assert!(
+            has_filled_rect(&selected_output, crate::theme::table_selected(false)),
+            "selected row should paint whole-row highlight"
+        );
+
+        for _ in 0..3 {
+            run(&mut search, click(point));
+            if search.selected.is_empty() {
+                let cleared_output = run(&mut search, vec![]);
+                assert!(!has_filled_rect(
+                    &cleared_output,
+                    crate::theme::table_selected(false)
+                ));
+                return;
+            }
+        }
+        panic!("clicking the selected row again should clear selection");
+    }
 }
+

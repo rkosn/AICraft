@@ -142,12 +142,28 @@ pub struct TaskColumns {
     pub remaining: bool,
     pub order: [usize; 3],
     pub widths: [u16; 3],
-    #[serde(default = "default_main_widths")]
-    pub main_widths: [u16; 4],
+    #[serde(
+        default = "default_main_widths",
+        deserialize_with = "deserialize_main_widths"
+    )]
+    pub main_widths: [u16; 3],
 }
 
-fn default_main_widths() -> [u16; 4] {
-    [48, 280, 110, 260]
+fn default_main_widths() -> [u16; 3] {
+    [280, 110, 260]
+}
+
+fn deserialize_main_widths<'de, D>(deserializer: D) -> Result<[u16; 3], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<u16>::deserialize(deserializer)?;
+    Ok(match values.as_slice() {
+        [name, state, progress] => [*name, *state, *progress],
+        // Saved before the selection column was removed: drop its width.
+        [_, name, state, progress] => [*name, *state, *progress],
+        _ => default_main_widths(),
+    })
 }
 
 impl Default for TaskColumns {
@@ -343,17 +359,31 @@ mod tests {
     #[test]
     fn task_column_widths_restore_and_stay_in_range() {
         let mut settings = Settings::default();
-        settings.task_columns.main_widths = [12, 410, 130, 510];
+        settings.task_columns.main_widths = [12, 130, 510];
         settings.task_columns.widths = [700, 90, 140];
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
-        assert_eq!(restored.task_columns.main_widths, [12, 410, 130, 510]);
+        assert_eq!(restored.task_columns.main_widths, [12, 130, 510]);
         assert_eq!(restored.task_columns.widths, [700, 90, 140]);
 
         let mut restored = restored;
         restored.task_columns.normalize();
-        assert_eq!(restored.task_columns.main_widths, [48, 410, 130, 510]);
+        assert_eq!(restored.task_columns.main_widths, [48, 130, 510]);
         assert_eq!(restored.task_columns.widths, [600, 90, 140]);
+    }
+
+    #[test]
+    fn legacy_main_widths_with_selection_column_migrate() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"task_columns":{"main_widths":[48,280,110,260]}}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.task_columns.main_widths, [280, 110, 260]);
+        assert_eq!(settings.task_columns.main_widths, default_main_widths());
+
+        let invalid: Settings =
+            serde_json::from_str(r#"{"task_columns":{"main_widths":[100,200]}}"#).unwrap();
+        assert_eq!(invalid.task_columns.main_widths, default_main_widths());
     }
 
     #[test]

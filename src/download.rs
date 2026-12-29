@@ -316,7 +316,7 @@ impl Downloads {
         (self.view.sort, self.view.descending)
     }
 
-    pub fn column_width_preferences(&self) -> ([u16; 4], [u16; 3]) {
+    pub fn column_width_preferences(&self) -> ([u16; 3], [u16; 3]) {
         (self.columns.main_widths, self.columns.widths)
     }
 }
@@ -658,18 +658,34 @@ impl Downloads {
             eframe::egui::ScrollArea::both()
                 .id_salt("download_table")
                 .show(ui, |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
+                    let row_width: f32 = self
+                        .columns
+                        .main_widths
+                        .iter()
+                        .map(|width| *width as f32)
+                        .sum::<f32>()
+                        + self
+                            .columns
+                            .order
+                            .iter()
+                            .filter_map(|&column| {
+                                [self.columns.size, self.columns.speed, self.columns.remaining]
+                                    [column]
+                                    .then_some(self.columns.widths[column] as f32)
+                            })
+                            .sum::<f32>();
+                    let mut visible_row = 0usize;
                     eframe::egui::Grid::new("download_rows")
-                        .striped(true)
                         .spacing(eframe::egui::vec2(0.0, 2.0))
                         .show(ui, |ui| {
-                            for (index, title) in
-                                ["选择", "文件名", "状态", "进度"].into_iter().enumerate()
+                            for (index, title) in ["文件名", "状态", "进度"].into_iter().enumerate()
                             {
                                 show_resizable_header(
                                     ui,
                                     title,
                                     &mut self.columns.main_widths[index],
-                                    ["select", "name", "state", "progress"][index],
+                                    ["name", "state", "progress"][index],
                                 );
                             }
                             for column in self.columns.order {
@@ -690,93 +706,57 @@ impl Downloads {
                             ui.end_row();
                             for index in self.view.indices(&self.tasks) {
                                 let task = &self.tasks[index];
-                                let mut selected = self.view.selected.contains(&index);
-                                let was_selected = selected;
+                                let row_start = ui.cursor().min;
+                                let row_rect = eframe::egui::Rect::from_min_size(
+                                    row_start,
+                                    eframe::egui::vec2(row_width, 54.0),
+                                );
+                                let row_response = ui.interact(
+                                    row_rect,
+                                    ui.id().with(("download_row", index)),
+                                    eframe::egui::Sense::click(),
+                                );
+                                let selected = self.view.selected.contains(&index);
+                                let fill = if selected {
+                                    crate::theme::table_selected(ui.visuals().dark_mode)
+                                } else if row_response.hovered() {
+                                    crate::theme::table_hover(ui.visuals().dark_mode)
+                                } else if visible_row % 2 == 0 {
+                                    crate::theme::table_stripe(ui.visuals().dark_mode)
+                                } else {
+                                    eframe::egui::Color32::TRANSPARENT
+                                };
+                                visible_row += 1;
+                                ui.painter().rect_filled(row_rect, 0.0, fill);
+                                if row_response.clicked() && !self.view.selected.remove(&index) {
+                                    self.view.selected.insert(index);
+                                }
                                 ui.allocate_ui_with_layout(
                                     eframe::egui::vec2(self.columns.main_widths[0] as f32, 54.0),
                                     eframe::egui::Layout::centered_and_justified(
                                         eframe::egui::Direction::LeftToRight,
                                     ),
                                     |ui| {
-                                        if ui.checkbox(&mut selected, "").changed() {
-                                            if selected {
-                                                self.view.selected.insert(index);
-                                            } else {
-                                                self.view.selected.remove(&index);
-                                            }
-                                        }
+                                        ui.add(
+                                            eframe::egui::Label::new(
+                                                eframe::egui::RichText::new(&task.name).strong(),
+                                            )
+                                            .truncate()
+                                            .halign(eframe::egui::Align::Center)
+                                            .selectable(false),
+                                        )
+                                        .on_hover_text(&task.name);
                                     },
                                 );
-                                let name = if was_selected {
-                                    eframe::egui::RichText::new(&task.name)
-                                        .background_color(crate::theme::table_selected(
-                                            ui.visuals().dark_mode,
-                                        ))
-                                        .strong()
-                                } else {
-                                    eframe::egui::RichText::new(&task.name).strong()
-                                };
                                 ui.allocate_ui_with_layout(
                                     eframe::egui::vec2(self.columns.main_widths[1] as f32, 54.0),
-                                    eframe::egui::Layout::centered_and_justified(
-                                        eframe::egui::Direction::LeftToRight,
-                                    ),
-                                    |ui| {
-                                        ui.add(
-                                            eframe::egui::Label::new(name)
-                                                .truncate()
-                                                .halign(eframe::egui::Align::Center),
-                                        )
-                                        .on_hover_text(&task.name)
-                                        .context_menu(
-                                            |ui| {
-                                                if matches!(
-                                                    task.state,
-                                                    State::Queued
-                                                        | State::Downloading
-                                                        | State::Retrying(_)
-                                                ) && ui.button("暂停").clicked()
-                                                {
-                                                    action = Some((index, 0));
-                                                    ui.close_menu();
-                                                }
-                                                if matches!(
-                                                    task.state,
-                                                    State::Paused
-                                                        | State::Interrupted
-                                                        | State::Failed
-                                                ) && ui.button("继续").clicked()
-                                                {
-                                                    action = Some((index, 1));
-                                                    ui.close_menu();
-                                                }
-                                                if ui.button("打开文件所在目录").clicked() {
-                                                    action = Some((index, 4));
-                                                    ui.close_menu();
-                                                }
-                                                if ui
-                                                    .add_enabled(
-                                                        self.controls.is_empty() && !self.deleting,
-                                                        eframe::egui::Button::new("删除记录"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    action = Some((index, 3));
-                                                    ui.close_menu();
-                                                }
-                                            },
-                                        );
-                                    },
-                                );
-                                ui.allocate_ui_with_layout(
-                                    eframe::egui::vec2(self.columns.main_widths[2] as f32, 54.0),
                                     eframe::egui::Layout::centered_and_justified(
                                         eframe::egui::Direction::LeftToRight,
                                     ),
                                     |ui| show_state(ui, task.state),
                                 );
                                 ui.allocate_ui_with_layout(
-                                    eframe::egui::vec2(self.columns.main_widths[3] as f32, 54.0),
+                                    eframe::egui::vec2(self.columns.main_widths[2] as f32, 54.0),
                                     eframe::egui::Layout::left_to_right(
                                         eframe::egui::Align::Center,
                                     ),
@@ -826,6 +806,40 @@ impl Downloads {
                                         );
                                     }
                                 }
+                                row_response.context_menu(|ui| {
+                                    if matches!(
+                                        task.state,
+                                        State::Queued
+                                            | State::Downloading
+                                            | State::Retrying(_)
+                                    ) && ui.button("暂停").clicked()
+                                    {
+                                        action = Some((index, 0));
+                                        ui.close_menu();
+                                    }
+                                    if matches!(
+                                        task.state,
+                                        State::Paused | State::Interrupted | State::Failed
+                                    ) && ui.button("继续").clicked()
+                                    {
+                                        action = Some((index, 1));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("打开文件所在目录").clicked() {
+                                        action = Some((index, 4));
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.controls.is_empty() && !self.deleting,
+                                            eframe::egui::Button::new("删除记录"),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some((index, 3));
+                                        ui.close_menu();
+                                    }
+                                });
                                 ui.end_row();
                             }
                         });
@@ -834,15 +848,31 @@ impl Downloads {
             eframe::egui::ScrollArea::vertical().show(ui, |ui| {
                 for index in self.view.indices(&self.tasks) {
                     let task = &self.tasks[index];
-                    let mut selected = self.view.selected.contains(&index);
-                    if ui.checkbox(&mut selected, &task.name).changed() {
-                        if selected {
-                            self.view.selected.insert(index);
-                        } else {
-                            self.view.selected.remove(&index);
-                        }
+                    let selected = self.view.selected.contains(&index);
+                    let background_index = ui.painter().add(eframe::egui::Shape::Noop);
+                    let name_response = ui.add_sized(
+                        eframe::egui::vec2(ui.available_width(), 28.0),
+                        eframe::egui::Label::new(eframe::egui::RichText::new(&task.name).strong())
+                            .truncate()
+                            .selectable(false)
+                            .sense(eframe::egui::Sense::click()),
+                    );
+                    let fill = if selected {
+                        crate::theme::table_selected(ui.visuals().dark_mode)
+                    } else if name_response.hovered() {
+                        crate::theme::table_hover(ui.visuals().dark_mode)
+                    } else {
+                        eframe::egui::Color32::TRANSPARENT
+                    };
+                    ui.painter().set(
+                        background_index,
+                        eframe::egui::Shape::rect_filled(name_response.rect, 4.0, fill),
+                    );
+                    if name_response.clicked() && !self.view.selected.remove(&index) {
+                        self.view.selected.insert(index);
                     }
-                    ui.label(eframe::egui::RichText::new(&task.name).strong())
+                    name_response
+                        .on_hover_text(&task.name)
                         .context_menu(|ui| {
                             if ui.button("打开文件所在目录").clicked() {
                                 if let Some(parent) = task.target.parent() {
@@ -2908,5 +2938,201 @@ mod tests {
         server.join().unwrap();
         fs::remove_file(target).unwrap();
         fs::remove_dir(directory).unwrap();
+    }
+
+    fn find_download_text_center(
+        output: &eframe::egui::FullOutput,
+        text: &str,
+    ) -> Option<eframe::egui::Pos2> {
+        output.shapes.iter().find_map(|clipped| {
+            if let eframe::egui::epaint::Shape::Text(shape) = &clipped.shape {
+                (shape.galley.text() == text)
+                    .then(|| shape.pos + shape.galley.size() / 2.0)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn has_download_filled_rect(output: &eframe::egui::FullOutput, color: eframe::egui::Color32) -> bool {
+        output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, eframe::egui::epaint::Shape::Rect(rect) if rect.fill == color)
+        })
+    }
+
+    #[test]
+    fn task_rows_toggle_selection_on_row_click_without_selection_column() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.tasks.push(Task {
+            name: "task-model.safetensors".into(),
+            url: String::new(),
+            target: PathBuf::from("task-model.safetensors"),
+            state: State::Paused,
+            received: 10,
+            total: Some(100),
+            sha256: None,
+            overwrite: false,
+            chunk_threads: 1,
+            error: None,
+            speed: 0.0,
+        });
+        let screen = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(1200.0, 800.0),
+        );
+        let run = |downloads: &mut Downloads, events: Vec<eframe::egui::Event>| {
+            ctx.run(
+                eframe::egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
+                },
+            )
+        };
+        let output = run(&mut downloads, vec![]);
+        assert!(!output.shapes.is_empty());
+        assert!(
+            find_download_text_center(&output, "选择").is_none(),
+            "task table must not render a selection column header"
+        );
+        assert!(!has_download_filled_rect(
+            &output,
+            crate::theme::table_selected(false)
+        ));
+        let point = find_download_text_center(&output, "task-model.safetensors")
+            .expect("task name rendered");
+        let click = |point: eframe::egui::Pos2| {
+            vec![
+                eframe::egui::Event::PointerButton {
+                    pos: point,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: eframe::egui::Modifiers::default(),
+                },
+                eframe::egui::Event::PointerButton {
+                    pos: point,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: eframe::egui::Modifiers::default(),
+                },
+            ]
+        };
+        run(
+            &mut downloads,
+            vec![eframe::egui::Event::PointerMoved(point)],
+        );
+        for _ in 0..3 {
+            run(&mut downloads, click(point));
+            if downloads.view.selected.contains(&0) {
+                break;
+            }
+        }
+        assert!(
+            downloads.view.selected.contains(&0),
+            "clicking the row should select the task"
+        );
+        let selected_output = run(&mut downloads, vec![]);
+        assert!(
+            has_download_filled_rect(&selected_output, crate::theme::table_selected(false)),
+            "selected task row should paint whole-row highlight"
+        );
+
+        for _ in 0..3 {
+            run(&mut downloads, click(point));
+            if downloads.view.selected.is_empty() {
+                let cleared_output = run(&mut downloads, vec![]);
+                assert!(!has_download_filled_rect(
+                    &cleared_output,
+                    crate::theme::table_selected(false)
+                ));
+                return;
+            }
+        }
+        panic!("clicking the selected task row again should clear selection");
+    }
+
+    #[test]
+    fn task_list_rows_toggle_selection_by_clicking_name() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.columns.table_view = false;
+        downloads.tasks.push(Task {
+            name: "list-model.safetensors".into(),
+            url: String::new(),
+            target: PathBuf::from("list-model.safetensors"),
+            state: State::Paused,
+            received: 10,
+            total: Some(100),
+            sha256: None,
+            overwrite: false,
+            chunk_threads: 1,
+            error: None,
+            speed: 0.0,
+        });
+        let screen = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(1200.0, 800.0),
+        );
+        let run = |downloads: &mut Downloads, events: Vec<eframe::egui::Event>| {
+            ctx.run(
+                eframe::egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
+                },
+            )
+        };
+        let output = run(&mut downloads, vec![]);
+        let point = find_download_text_center(&output, "list-model.safetensors")
+            .expect("task name rendered in list view");
+        let click = |point: eframe::egui::Pos2| {
+            vec![
+                eframe::egui::Event::PointerButton {
+                    pos: point,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: eframe::egui::Modifiers::default(),
+                },
+                eframe::egui::Event::PointerButton {
+                    pos: point,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: eframe::egui::Modifiers::default(),
+                },
+            ]
+        };
+        run(
+            &mut downloads,
+            vec![eframe::egui::Event::PointerMoved(point)],
+        );
+        for _ in 0..3 {
+            run(&mut downloads, click(point));
+            if downloads.view.selected.contains(&0) {
+                break;
+            }
+        }
+        assert!(downloads.view.selected.contains(&0));
+        let selected_output = run(&mut downloads, vec![]);
+        assert!(has_download_filled_rect(
+            &selected_output,
+            crate::theme::table_selected(false)
+        ));
+
+        for _ in 0..3 {
+            run(&mut downloads, click(point));
+            if downloads.view.selected.is_empty() {
+                return;
+            }
+        }
+        panic!("clicking the selected list row again should clear selection");
     }
 }
