@@ -245,9 +245,12 @@ fn settings_path_input(
             .clicked();
     } else {
         ui.horizontal(|ui| {
-            ui.add_sized(
-                [142.0, 38.0],
-                egui::Label::new(egui::RichText::new(label).strong()).halign(egui::Align::Min),
+            ui.allocate_ui_with_layout(
+                egui::vec2(142.0, 38.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(egui::RichText::new(label).strong());
+                },
             );
             let button_width = 118.0;
             let input_width = (ui.available_width() - button_width - 8.0).max(120.0);
@@ -1246,13 +1249,15 @@ impl eframe::App for App {
                                     }
                                     ui.horizontal(|ui| {
                                         if ui.available_width() >= 420.0 {
-                                            ui.add_sized(
-                                                [142.0, 38.0],
-                                                egui::Label::new(
-                                                    egui::RichText::new("Hugging Face 下载源")
-                                                        .strong(),
-                                                )
-                                                .halign(egui::Align::Min),
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(142.0, 38.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Hugging Face 下载源")
+                                                            .strong(),
+                                                    );
+                                                },
                                             );
                                         }
                                         egui::ComboBox::from_id_salt("settings_hf_source")
