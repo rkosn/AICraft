@@ -62,6 +62,30 @@ fn toggle_theme(dark: &mut bool) {
     *dark = !*dark;
 }
 
+fn theme_setting_row(ui: &mut egui::Ui, dark: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new("颜色主题").strong());
+            ui.label(
+                egui::RichText::new(if *dark {
+                    "当前使用深色主题"
+                } else {
+                    "当前使用浅色主题"
+                })
+                .weak(),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_sized([172.0, 40.0], egui::Button::new(theme_toggle_label(*dark)))
+                .clicked()
+            {
+                toggle_theme(dark);
+            }
+        });
+    });
+}
+
 fn credential_input(
     ui: &mut egui::Ui,
     value: &mut String,
@@ -79,7 +103,7 @@ fn credential_input(
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(9, 1))
         .show(ui, |ui| {
-            ui.set_width((width - 20.0).max(120.0));
+            ui.set_width((width - 2.0 * (9.0 + 1.2)).max(120.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let field_width = (ui.available_width() - 36.0).max(80.0);
@@ -142,23 +166,29 @@ fn credential_input(
     frame.inner
 }
 
+const SETTINGS_CARD_MARGIN: f32 = 18.0;
+const SETTINGS_CARD_STROKE: f32 = 1.25;
+const SETTINGS_DESCRIPTION_GAP: f32 = 16.0;
+
 fn settings_card<R>(
     ui: &mut egui::Ui,
     title: &str,
     description: &str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    // Lock the settings row to the panel width so a wide card cannot shrink the
-    // layout width used to position the next row.
-    let row_width = ui.max_rect().width();
+    // Keep every card inside the current viewport width. The frame draws its
+    // stroke inside its margins, so content width must subtract both margins
+    // and both stroke widths to keep the outer card edge on the same line.
+    let row_width = ui.available_width();
     let stacked = row_width < 760.0;
     let description_width = (row_width * 0.22).clamp(156.0, 208.0);
     let card_outer_width = if stacked {
         row_width
     } else {
-        row_width - description_width - 16.0
+        (row_width - description_width - SETTINGS_DESCRIPTION_GAP).max(260.0)
     };
-    let card_inner_width = (card_outer_width - 38.0).max(if stacked { 120.0 } else { 240.0 });
+    let card_chrome = 2.0 * (SETTINGS_CARD_MARGIN + SETTINGS_CARD_STROKE);
+    let card_inner_width = (card_outer_width - card_chrome).max(if stacked { 120.0 } else { 240.0 });
     let surface = ui.visuals().window_fill;
     let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let mut result = None;
@@ -168,9 +198,9 @@ fn settings_card<R>(
         ui.add_space(8.0);
         egui::Frame::new()
             .fill(surface)
-            .stroke(egui::Stroke::new(1.25_f32, border))
+            .stroke(egui::Stroke::new(SETTINGS_CARD_STROKE, border))
             .corner_radius(14.0)
-            .inner_margin(egui::Margin::same(18))
+            .inner_margin(egui::Margin::same(SETTINGS_CARD_MARGIN as i8))
             .show(ui, |ui| {
                 ui.set_min_width(card_inner_width);
                 ui.set_max_width(card_inner_width);
@@ -180,44 +210,33 @@ fn settings_card<R>(
                 );
             });
     } else {
-        let row_top = ui.cursor().top();
-        let row_rect = egui::Rect::from_min_max(
-            egui::pos2(ui.max_rect().left(), row_top),
-            ui.max_rect().right_bottom(),
-        );
-        let _ = ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(row_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Min)),
-            |ui| {
-                let description = ui.allocate_ui_with_layout(
-                    egui::vec2(description_width, 1.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.label(egui::RichText::new(title).size(18.0).strong());
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(description).color(ui.visuals().weak_text_color()),
-                        );
-                    },
-                );
-                ui.add_space((description_width - description.response.rect.width()).max(0.0));
-                ui.add_space(16.0);
-                egui::Frame::new()
-                    .fill(surface)
-                    .stroke(egui::Stroke::new(1.25_f32, border))
-                    .corner_radius(14.0)
-                    .inner_margin(egui::Margin::same(18))
-                    .show(ui, |ui| {
-                        ui.set_min_width(card_inner_width);
-                        ui.set_max_width(card_inner_width);
-                        result = Some(
-                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
-                                .inner,
-                        );
-                    });
-            },
-        );
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(description_width, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(description_width);
+                    ui.label(egui::RichText::new(title).size(18.0).strong());
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(description).color(ui.visuals().weak_text_color()));
+                },
+            );
+            let spacing = ui.spacing().item_spacing.x;
+            ui.add_space((SETTINGS_DESCRIPTION_GAP - spacing).max(0.0));
+            egui::Frame::new()
+                .fill(surface)
+                .stroke(egui::Stroke::new(SETTINGS_CARD_STROKE, border))
+                .corner_radius(14.0)
+                .inner_margin(egui::Margin::same(SETTINGS_CARD_MARGIN as i8))
+                .show(ui, |ui| {
+                    ui.set_min_width(card_inner_width);
+                    ui.set_max_width(card_inner_width);
+                    result = Some(
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
+                            .inner,
+                    );
+                });
+        });
     }
     result.expect("settings content is rendered")
 }
@@ -249,6 +268,7 @@ fn settings_path_input(
                 egui::vec2(142.0, 38.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
+                    ui.set_min_width(142.0);
                     ui.label(egui::RichText::new(label).strong());
                 },
             );
@@ -292,6 +312,7 @@ fn settings_search_priority(ui: &mut egui::Ui, priority: &mut usize) {
                 egui::vec2(142.0, 38.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
+                    ui.set_min_width(142.0);
                     ui.label(label);
                 },
             );
@@ -663,6 +684,243 @@ fn sort_installed_plugins(plugins: &mut [&plugins::Plugin], sort: InstalledSort)
             ordering
         }
     });
+}
+
+const INSTALLED_HEADER_MARGIN_X: f32 = 14.0;
+const INSTALLED_HEADER_MARGIN_Y: f32 = 8.0;
+const INSTALLED_HEADER_STROKE: f32 = 1.0;
+const INSTALLED_CELL_MARGIN_X: f32 = 14.0;
+const INSTALLED_CELL_MARGIN_Y: f32 = 6.0;
+const INSTALLED_CELL_STROKE: f32 = 0.5;
+const INSTALLED_HEADER_HEIGHT: f32 = 28.0;
+const INSTALLED_CELL_HEIGHT: f32 = 36.0;
+
+fn installed_header_chrome() -> f32 {
+    2.0 * (INSTALLED_HEADER_MARGIN_X + INSTALLED_HEADER_STROKE)
+}
+
+fn installed_cell_chrome() -> f32 {
+    2.0 * (INSTALLED_CELL_MARGIN_X + INSTALLED_CELL_STROKE)
+}
+
+fn installed_header_content_width(column_width: f32) -> f32 {
+    (column_width - installed_header_chrome()).max(40.0)
+}
+
+fn installed_cell_content_width(column_width: f32) -> f32 {
+    (column_width - installed_cell_chrome()).max(40.0)
+}
+
+enum InstalledTableAction {
+    None,
+    Update(plugins::Plugin),
+    InstallDependencies(plugins::Plugin),
+    Uninstall(std::path::PathBuf),
+}
+
+/// Renders the installed plugin table. Cell widths are derived from the column
+/// widths minus each cell's margins and stroke, so the header and body line up
+/// and the row background stays uniform (no zebra stripes).
+fn installed_plugins_table(
+    ui: &mut egui::Ui,
+    list: &[plugins::Plugin],
+    sort: &mut InstalledSort,
+    column_widths: &mut [f32; 3],
+    busy: bool,
+    pending_uninstall: &mut Option<std::path::PathBuf>,
+) -> InstalledTableAction {
+    let mut ordered_plugins: Vec<_> = list.iter().collect();
+    sort_installed_plugins(&mut ordered_plugins, *sort);
+    let dark = ui.visuals().dark_mode;
+    let header_fill = crate::theme::sidebar(dark);
+    let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let mut action = InstalledTableAction::None;
+
+    egui::ScrollArea::both()
+        .id_salt("installed_plugins_table_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_min_width(column_widths.iter().sum::<f32>());
+            egui::Grid::new("installed_plugins_table")
+                .spacing(egui::vec2(0.0, 0.0))
+                .show(ui, |ui| {
+                    for (index, (column, title)) in [
+                        (Some(PluginSortColumn::Name), "名称"),
+                        (Some(PluginSortColumn::Modified), "修改时间"),
+                        (None, "操作"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let content_width =
+                            installed_header_content_width(column_widths[index]);
+                        egui::Frame::new()
+                            .fill(header_fill)
+                            .stroke(egui::Stroke::new(INSTALLED_HEADER_STROKE, border))
+                            .inner_margin(egui::Margin::symmetric(
+                                INSTALLED_HEADER_MARGIN_X as i8,
+                                INSTALLED_HEADER_MARGIN_Y as i8,
+                            ))
+                            .show(ui, |ui| {
+                                ui.set_width(content_width);
+                                ui.set_min_height(INSTALLED_HEADER_HEIGHT);
+                                let mut resized = content_width;
+                                let response = if let Some(column) = column {
+                                    let label = sort.label(column, title);
+                                    crate::resizable_table_header(
+                                        ui,
+                                        &label,
+                                        &mut resized,
+                                        ("installed", index),
+                                        INSTALLED_HEADER_HEIGHT,
+                                    )
+                                } else {
+                                    crate::resizable_table_header(
+                                        ui,
+                                        title,
+                                        &mut resized,
+                                        ("installed", index),
+                                        INSTALLED_HEADER_HEIGHT,
+                                    )
+                                };
+                                if (resized - content_width).abs() > f32::EPSILON {
+                                    column_widths[index] = resized + installed_header_chrome();
+                                }
+                                if let Some(column) = column {
+                                    if response.clicked() {
+                                        sort.click(column);
+                                    }
+                                }
+                            });
+                    }
+                    ui.end_row();
+
+                    for plugin in ordered_plugins {
+                        let name_width = installed_cell_content_width(column_widths[0]);
+                        egui::Frame::new()
+                            .stroke(egui::Stroke::new(INSTALLED_CELL_STROKE, border))
+                            .inner_margin(egui::Margin::symmetric(
+                                INSTALLED_CELL_MARGIN_X as i8,
+                                INSTALLED_CELL_MARGIN_Y as i8,
+                            ))
+                            .show(ui, |ui| {
+                                ui.set_width(name_width);
+                                ui.set_min_height(INSTALLED_CELL_HEIGHT);
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&plugin.name).strong(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                            });
+                        let modified_width = installed_cell_content_width(column_widths[1]);
+                        egui::Frame::new()
+                            .stroke(egui::Stroke::new(INSTALLED_CELL_STROKE, border))
+                            .inner_margin(egui::Margin::symmetric(
+                                INSTALLED_CELL_MARGIN_X as i8,
+                                INSTALLED_CELL_MARGIN_Y as i8,
+                            ))
+                            .show(ui, |ui| {
+                                ui.set_width(modified_width);
+                                ui.set_min_height(INSTALLED_CELL_HEIGHT);
+                                let (cell_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(modified_width, INSTALLED_CELL_HEIGHT),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().text(
+                                    cell_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    plugin
+                                        .modified
+                                        .map(format_modified_time)
+                                        .unwrap_or_else(|| "—".into()),
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    ui.visuals().text_color(),
+                                );
+                            });
+                        let action_width = installed_cell_content_width(column_widths[2]);
+                        egui::Frame::new()
+                            .stroke(egui::Stroke::new(INSTALLED_CELL_STROKE, border))
+                            .inner_margin(egui::Margin::symmetric(
+                                INSTALLED_CELL_MARGIN_X as i8,
+                                INSTALLED_CELL_MARGIN_Y as i8,
+                            ))
+                            .show(ui, |ui| {
+                                ui.set_width(action_width);
+                                ui.set_min_height(INSTALLED_CELL_HEIGHT);
+                                ui.spacing_mut().interact_size.y = 30.0;
+                                ui.spacing_mut().button_padding.y = 4.0;
+                                ui.horizontal_centered(|ui| {
+                                    if ui.button("打开目录").clicked() {
+                                        let _ = std::process::Command::new("explorer.exe")
+                                            .arg(&plugin.path)
+                                            .spawn();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !busy && plugin.git,
+                                            egui::Button::new("更新"),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = InstalledTableAction::Update((*plugin).clone());
+                                    }
+                                    let has_requirements = plugin.requirements.iter().any(|path| {
+                                        path.file_name()
+                                            .is_some_and(|name| name == "requirements.txt")
+                                    });
+                                    if ui
+                                        .add_enabled(
+                                            !busy && has_requirements,
+                                            egui::Button::new("依赖"),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = InstalledTableAction::InstallDependencies(
+                                            (*plugin).clone(),
+                                        );
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            egui::Button::new(egui::RichText::new("卸载").color(
+                                                egui::Color32::from_rgb(180, 67, 67),
+                                            )),
+                                        )
+                                        .clicked()
+                                    {
+                                        *pending_uninstall = Some(plugin.path.clone());
+                                    }
+                                });
+                            });
+                        ui.end_row();
+
+                        if pending_uninstall.as_ref() == Some(&plugin.path) {
+                            ui.label("");
+                            ui.label("将永久删除此插件目录及其中的文件。");
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(!busy, egui::Button::new("确认卸载"))
+                                    .clicked()
+                                {
+                                    action = InstalledTableAction::Uninstall(plugin.path.clone());
+                                    *pending_uninstall = None;
+                                }
+                                if ui.button("取消").clicked() {
+                                    *pending_uninstall = None;
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    }
+                });
+        });
+    action
 }
 
 impl Default for App {
@@ -1119,134 +1377,32 @@ impl eframe::App for App {
                                 plugin_empty_state(ui);
                             }
                             Ok(list) => {
-                                let mut column_widths = self.installed_widths;
-                                egui::ScrollArea::both()
-                                    .id_salt("installed_plugins_table_scroll")
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                    ui.set_min_width(column_widths.iter().sum::<f32>());
-                                    let mut ordered_plugins: Vec<_> = list.iter().collect();
-                                    sort_installed_plugins(&mut ordered_plugins, self.installed_sort);
-                                    let header_fill = egui::Color32::from_rgb(231, 238, 241);
-                                    let border = egui::Color32::from_rgb(210, 220, 224);
-
-                                    egui::Grid::new("installed_plugins_table")
-                                        .spacing(egui::vec2(0.0, 0.0))
-                                        .striped(true)
-                                        .show(ui, |ui| {
-                                            for (index, (column, title)) in [
-                                                (Some(PluginSortColumn::Name), "名称"),
-                                                (Some(PluginSortColumn::Modified), "修改时间"),
-                                                (None, "操作"),
-                                            ].into_iter().enumerate() {
-                                                let cell_width = column_widths[index];
-                                                egui::Frame::new()
-                                                    .fill(header_fill)
-                                                    .stroke(egui::Stroke::new(1.0_f32, border))
-                                                    .inner_margin(egui::Margin::symmetric(14, 8))
-                                                    .show(ui, |ui| {
-                                                        ui.set_min_width(cell_width - 28.0);
-                                                        ui.set_min_height(28.0);
-                                                        ui.set_width(cell_width - 28.0);
-                                                        if let Some(column) = column {
-                                                            let label = self.installed_sort.label(column, title);
-                                                            let response = crate::resizable_table_header(ui, &label, &mut column_widths[index], ("installed", index), 28.0);
-                                                            if response.clicked() {
-                                                                self.installed_sort.click(column);
-                                                            }
-                                                        } else {
-                                                            crate::resizable_table_header(ui, title, &mut column_widths[index], ("installed", index), 28.0);
-                                                        }
-                                                    });
-                                            }
-                                            ui.end_row();
-
-                                            for plugin in ordered_plugins {
-                                                egui::Frame::new()
-                                                    .stroke(egui::Stroke::new(0.5_f32, border))
-                                                    .inner_margin(egui::Margin::symmetric(14, 6))
-                                                    .show(ui, |ui| {
-                                                        ui.set_min_width(column_widths[0] - 28.0);
-                                                        ui.set_min_height(36.0);
-                                                        ui.with_layout(
-                                                            egui::Layout::left_to_right(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        egui::RichText::new(
-                                                                            &plugin.name,
-                                                                        )
-                                                                        .strong(),
-                                                                    )
-                                                                    .truncate(),
-                                                                );
-                                                            },
-                                                        );
-                                                    });
-                                                egui::Frame::new()
-                                                    .stroke(egui::Stroke::new(0.5_f32, border))
-                                                    .inner_margin(egui::Margin::symmetric(14, 6))
-                                                    .show(ui, |ui| {
-                                                        ui.set_min_width(column_widths[1] - 28.0);
-                                                        ui.set_min_height(36.0);
-                                                        let (cell_rect, _) = ui.allocate_exact_size(
-                                                            egui::vec2(column_widths[1] - 28.0, 36.0),
-                                                            egui::Sense::hover(),
-                                                        );
-                                                        ui.painter().text(
-                                                            cell_rect.center(),
-                                                            egui::Align2::CENTER_CENTER,
-                                                            plugin.modified.map(format_modified_time).unwrap_or_else(|| "—".into()),
-                                                            egui::TextStyle::Body.resolve(ui.style()),
-                                                            ui.visuals().text_color(),
-                                                        );
-                                                    });
-                                                egui::Frame::new()
-                                                    .stroke(egui::Stroke::new(0.5_f32, border))
-                                                    .inner_margin(egui::Margin::symmetric(14, 6))
-                                                    .show(ui, |ui| {
-                                                        ui.set_min_width(column_widths[2] - 28.0);
-                                                        ui.set_min_height(36.0);
-                                                        ui.spacing_mut().interact_size.y = 30.0;
-                                                        ui.spacing_mut().button_padding.y = 4.0;
-                                                        ui.horizontal_centered(|ui| {
-                                                            if ui.button("打开目录").clicked() {
-                                                                let _ = std::process::Command::new("explorer.exe").arg(&plugin.path).spawn();
-                                                            }
-                                                            if ui.add_enabled(!self.plugin_manager.busy && plugin.git, egui::Button::new("更新")).clicked() {
-                                                                self.plugin_manager.update(plugin);
-                                                            }
-                                                            let has_requirements = plugin.requirements.iter().any(|path| path.file_name().is_some_and(|name| name == "requirements.txt"));
-                                                            if ui.add_enabled(!self.plugin_manager.busy && has_requirements, egui::Button::new("依赖")).clicked() {
-                                                                self.plugin_manager.install_dependencies(std::path::Path::new(&self.settings.comfy_python), plugin);
-                                                            }
-                                                            if ui.add_enabled(!self.plugin_manager.busy, egui::Button::new(egui::RichText::new("卸载").color(egui::Color32::from_rgb(180, 67, 67)))).clicked() {
-                                                                self.pending_uninstall = Some(plugin.path.clone());
-                                                            }
-                                                        });
-                                                    });
-                                                ui.end_row();
-
-                                                if self.pending_uninstall.as_ref() == Some(&plugin.path) {
-                                                    ui.label("");
-                                                    ui.label("将永久删除此插件目录及其中的文件。");
-                                                    ui.horizontal(|ui| {
-                                                        if ui.add_enabled(!self.plugin_manager.busy, egui::Button::new("确认卸载")).clicked() {
-                                                            self.plugin_manager.uninstall(std::path::Path::new(&self.settings.comfy_root), &plugin.path);
-                                                            self.pending_uninstall = None;
-                                                        }
-                                                        if ui.button("取消").clicked() {
-                                                            self.pending_uninstall = None;
-                                                        }
-                                                    });
-                                                    ui.end_row();
-                                                }
-                                            }
-                                        });
-                                });
-                                self.installed_widths = column_widths;
+                                let action = installed_plugins_table(
+                                    ui,
+                                    list,
+                                    &mut self.installed_sort,
+                                    &mut self.installed_widths,
+                                    self.plugin_manager.busy,
+                                    &mut self.pending_uninstall,
+                                );
+                                match action {
+                                    InstalledTableAction::None => {}
+                                    InstalledTableAction::Update(plugin) => {
+                                        self.plugin_manager.update(&plugin);
+                                    }
+                                    InstalledTableAction::InstallDependencies(plugin) => {
+                                        self.plugin_manager.install_dependencies(
+                                            std::path::Path::new(&self.settings.comfy_python),
+                                            &plugin,
+                                        );
+                                    }
+                                    InstalledTableAction::Uninstall(path) => {
+                                        self.plugin_manager.uninstall(
+                                            std::path::Path::new(&self.settings.comfy_root),
+                                            &path,
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -1256,6 +1412,7 @@ impl eframe::App for App {
                         .filter(|proxy| !proxy.is_empty());
                     egui::ScrollArea::vertical()
                         .id_salt("settings_content")
+                        .auto_shrink([false, true])
                         .max_height(ui.available_height() - 48.0)
                         .show(ui, |ui| {
                             settings_card(
@@ -1284,6 +1441,7 @@ impl eframe::App for App {
                                                 egui::vec2(142.0, 38.0),
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
+                                                    ui.set_min_width(142.0);
                                                     ui.label(
                                                         egui::RichText::new("Hugging Face 下载源")
                                                             .strong(),
@@ -1444,29 +1602,7 @@ impl eframe::App for App {
                                 "界面外观",
                                 "切换应用的浅色或深色主题。",
                                 |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new("颜色主题").strong());
-                                            ui.label(egui::RichText::new(if self.settings.dark {
-                                                "当前使用深色主题"
-                                            } else {
-                                                "当前使用浅色主题"
-                                            }).weak());
-                                        });
-                                        let button_width = 172.0;
-                                        ui.add_space((ui.available_width() - button_width).max(0.0));
-                                        if ui
-                                            .add_sized(
-                                                [button_width, 40.0],
-                                                egui::Button::new(theme_toggle_label(
-                                                    self.settings.dark,
-                                                )),
-                                            )
-                                            .clicked()
-                                        {
-                                            toggle_theme(&mut self.settings.dark);
-                                        }
-                                    });
+                                    theme_setting_row(ui, &mut self.settings.dark);
                                 },
                             );
                             ui.add_space(12.0);
@@ -1503,10 +1639,17 @@ impl eframe::App for App {
                                             Ok(text) => {
                                                 egui::ScrollArea::vertical()
                                                     .id_salt("recent_log")
+                                                    .auto_shrink([false, true])
                                                     .max_height(200.0)
                                                     .stick_to_bottom(true)
                                                     .show(ui, |ui| {
-                                                        ui.label(egui::RichText::new(text).monospace());
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                egui::RichText::new(text)
+                                                                    .monospace(),
+                                                            )
+                                                            .wrap(),
+                                                        );
                                                     });
                                             }
                                             Err(error) => {
@@ -1864,5 +2007,322 @@ mod tests {
             label.y < combo.y,
             "narrow layout stacks label above the combo"
         );
+    }
+
+    fn card_border_rects(output: &egui::FullOutput) -> Vec<egui::Rect> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Rect(rect)
+                    if (rect.stroke.width - SETTINGS_CARD_STROKE).abs() < 0.01 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn settings_cards_keep_one_width_and_do_not_overflow() {
+        for width in [1100.0_f32, 700.0] {
+            let ctx = egui::Context::default();
+            ctx.set_style(crate::theme::style(&ctx, false));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
+            let mut directory = "D:\\ksn\\Downloads".to_owned();
+            let mut priority = 0usize;
+            let mut hf_mirror = false;
+            let mut concurrency = 4u32;
+            let mut chunk_threads = 4u32;
+            let mut secret = String::new();
+            let mut revealed = false;
+            let mut dark = false;
+            let mut rights = Vec::new();
+            for _ in 0..6 {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default()
+                            .frame(
+                                egui::Frame::central_panel(&ctx.style()).inner_margin(24),
+                            )
+                            .show(ctx, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("settings_content")
+                                    .auto_shrink([false, true])
+                                    .max_height(ui.available_height() - 48.0)
+                                    .show(ui, |ui| {
+                                        settings_card(
+                                            ui,
+                                            "文件保存与来源",
+                                            "设置模型文件默认保存位置，并选择 Hugging Face 官方站点或镜像。",
+                                            |ui| {
+                                                settings_path_input(
+                                                    ui,
+                                                    "默认保存目录",
+                                                    &mut directory,
+                                                    "选择目录…",
+                                                    true,
+                                                );
+                                                ui.add_space(12.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(142.0, 38.0),
+                                                        egui::Layout::left_to_right(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.set_min_width(142.0);
+                                                            ui.label(
+                                                                egui::RichText::new(
+                                                                    "Hugging Face 下载源",
+                                                                )
+                                                                .strong(),
+                                                            );
+                                                        },
+                                                    );
+                                                    egui::ComboBox::from_id_salt(
+                                                        "settings_hf_source",
+                                                    )
+                                                    .selected_text("Hugging Face 官网")
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(
+                                                            &mut hf_mirror,
+                                                            false,
+                                                            "Hugging Face 官网",
+                                                        );
+                                                    });
+                                                });
+                                                settings_search_priority(ui, &mut priority);
+                                            },
+                                        );
+                                        ui.add_space(12.0);
+                                        settings_card(
+                                            ui,
+                                            "下载并发",
+                                            "平衡下载速度与电脑响应。大文件可分块并行传输。",
+                                            |ui| {
+                                                ui.columns(2, |columns| {
+                                                    columns[0].label(
+                                                        egui::RichText::new("同时下载文件数")
+                                                            .strong(),
+                                                    );
+                                                    let left =
+                                                        columns[0].available_width();
+                                                    columns[0].add_sized(
+                                                        [left, 42.0],
+                                                        egui::DragValue::new(&mut concurrency)
+                                                            .range(1..=8),
+                                                    );
+                                                    columns[1].label(
+                                                        egui::RichText::new("单文件分块线程数")
+                                                            .strong(),
+                                                    );
+                                                    let right =
+                                                        columns[1].available_width();
+                                                    columns[1].add_sized(
+                                                        [right, 42.0],
+                                                        egui::DragValue::new(&mut chunk_threads)
+                                                            .range(1..=8),
+                                                    );
+                                                });
+                                            },
+                                        );
+                                        ui.add_space(12.0);
+                                        settings_card(
+                                            ui,
+                                            "访问凭据",
+                                            "凭据以 Windows 当前用户加密后保存在本机。",
+                                            |ui| {
+                                                ui.columns(2, |columns| {
+                                                    columns[0].label(
+                                                        egui::RichText::new("Hugging Face Token")
+                                                            .strong(),
+                                                    );
+                                                    let _ = credential_input(
+                                                        &mut columns[0],
+                                                        &mut secret,
+                                                        &mut revealed,
+                                                        "hf_token",
+                                                    );
+                                                    columns[1].label(
+                                                        egui::RichText::new(
+                                                            "ModelScope Access Token",
+                                                        )
+                                                        .strong(),
+                                                    );
+                                                    let _ = credential_input(
+                                                        &mut columns[1],
+                                                        &mut secret,
+                                                        &mut revealed,
+                                                        "modelscope_token",
+                                                    );
+                                                });
+                                                ui.label("Civitai API Key");
+                                                let _ = credential_input(
+                                                    ui,
+                                                    &mut secret,
+                                                    &mut revealed,
+                                                    "civitai_token",
+                                                );
+                                            },
+                                        );
+                                        ui.add_space(12.0);
+                                        settings_card(
+                                            ui,
+                                            "界面外观",
+                                            "切换应用的浅色或深色主题。",
+                                            |ui| {
+                                                theme_setting_row(ui, &mut dark);
+                                            },
+                                        );
+                                    });
+                            });
+                    },
+                );
+                let rects = card_border_rects(&output);
+                assert_eq!(
+                    rects.len(),
+                    4,
+                    "expected four settings cards at width {width}"
+                );
+                let first = rects[0];
+                for rect in &rects {
+                    assert!(
+                        (rect.left() - first.left()).abs() < 0.5,
+                        "cards must share a left edge at width {width}: {rects:?}"
+                    );
+                    assert!(
+                        (rect.right() - first.right()).abs() < 0.5,
+                        "cards must share one right edge at width {width}: {rects:?}"
+                    );
+                    assert!(
+                        rect.right() <= width - 24.0 + 0.6,
+                        "card overflows the panel at width {width}: right {}",
+                        rect.right()
+                    );
+                }
+                rights.push(first.right());
+            }
+            assert!(
+                rights.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.5),
+                "cards must not drift wider across frames at width {width}: {rights:?}"
+            );
+            assert!(
+                (rights[0] - (width - 24.0)).abs() <= 1.0,
+                "cards should end at the panel edge at width {width}: {rights:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn installed_plugin_table_aligns_columns_without_zebra_stripes() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let plugin = |name: &str, requirements: bool| plugins::Plugin {
+            name: name.into(),
+            path: std::path::PathBuf::from(name),
+            modified: Some(std::time::UNIX_EPOCH),
+            git: true,
+            requirements: if requirements {
+                vec![std::path::PathBuf::from("requirements.txt")]
+            } else {
+                Vec::new()
+            },
+        };
+        let list = vec![
+            plugin("short", false),
+            plugin(
+                "a-very-long-plugin-name-that-should-not-expand-the-column",
+                true,
+            ),
+        ];
+        let mut sort = InstalledSort {
+            column: PluginSortColumn::Name,
+            descending: false,
+        };
+        let mut widths = [340.0_f32, 190.0, 480.0];
+        let mut pending = None;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let action = installed_plugins_table(
+                        ui,
+                        &list,
+                        &mut sort,
+                        &mut widths,
+                        false,
+                        &mut pending,
+                    );
+                    assert!(matches!(action, InstalledTableAction::None));
+                });
+            },
+        );
+
+        let stripe = crate::theme::table_stripe(false);
+        assert!(
+            !output.shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::epaint::Shape::Rect(rect) if rect.fill == stripe
+            )),
+            "installed plugin rows should share one background instead of zebra stripes"
+        );
+
+        let mut header = Vec::new();
+        let mut body = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::epaint::Shape::Rect(rect) = &clipped.shape {
+                if (rect.stroke.width - INSTALLED_HEADER_STROKE).abs() < 0.01
+                    && rect.fill == crate::theme::sidebar(false)
+                {
+                    header.push(rect.rect);
+                } else if (rect.stroke.width - INSTALLED_CELL_STROKE).abs() < 0.01
+                    && rect.fill == egui::Color32::TRANSPARENT
+                {
+                    body.push(rect.rect);
+                }
+            }
+        }
+        assert_eq!(header.len(), 3, "three header cells should render");
+        assert_eq!(body.len(), 3 * list.len(), "one cell per column per row");
+        header.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        body.sort_by(|a, b| {
+            a.top()
+                .total_cmp(&b.top())
+                .then(a.left().total_cmp(&b.left()))
+        });
+
+        for pair in header.windows(2) {
+            assert!(
+                (pair[0].right() - pair[1].left()).abs() < 0.6,
+                "header cells should touch without gaps: {header:?}"
+            );
+        }
+        let total = widths.iter().sum::<f32>();
+        assert!(
+            ((header[2].right() - header[0].left()) - total).abs() < 0.6,
+            "header width should match the column widths: {header:?}"
+        );
+        for row in body.chunks(3) {
+            for (column, cell) in row.iter().enumerate() {
+                assert!(
+                    (cell.left() - header[column].left()).abs() < 0.6
+                        && (cell.right() - header[column].right()).abs() < 0.6,
+                    "body cell should align with its header: cell {cell:?}, header {:?}",
+                    header[column]
+                );
+            }
+        }
     }
 }

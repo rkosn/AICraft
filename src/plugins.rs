@@ -701,6 +701,7 @@ async fn search_repositories(query: &str) -> (Vec<Repository>, Vec<String>) {
     (results, errors)
 }
 
+#[derive(Clone, Debug)]
 pub struct Plugin {
     pub name: String,
     pub path: PathBuf,
