@@ -686,25 +686,14 @@ fn sort_installed_plugins(plugins: &mut [&plugins::Plugin], sort: InstalledSort)
     });
 }
 
-const INSTALLED_HEADER_MARGIN_X: f32 = 14.0;
-const INSTALLED_HEADER_MARGIN_Y: f32 = 8.0;
-const INSTALLED_HEADER_STROKE: f32 = 1.0;
 const INSTALLED_CELL_MARGIN_X: f32 = 14.0;
 const INSTALLED_CELL_MARGIN_Y: f32 = 6.0;
 const INSTALLED_CELL_STROKE: f32 = 0.5;
-const INSTALLED_HEADER_HEIGHT: f32 = 28.0;
+const INSTALLED_HEADER_HEIGHT: f32 = 40.0;
 const INSTALLED_CELL_HEIGHT: f32 = 36.0;
-
-fn installed_header_chrome() -> f32 {
-    2.0 * (INSTALLED_HEADER_MARGIN_X + INSTALLED_HEADER_STROKE)
-}
 
 fn installed_cell_chrome() -> f32 {
     2.0 * (INSTALLED_CELL_MARGIN_X + INSTALLED_CELL_STROKE)
-}
-
-fn installed_header_content_width(column_width: f32) -> f32 {
-    (column_width - installed_header_chrome()).max(40.0)
 }
 
 fn installed_cell_content_width(column_width: f32) -> f32 {
@@ -731,8 +720,6 @@ fn installed_plugins_table(
 ) -> InstalledTableAction {
     let mut ordered_plugins: Vec<_> = list.iter().collect();
     sort_installed_plugins(&mut ordered_plugins, *sort);
-    let dark = ui.visuals().dark_mode;
-    let header_fill = crate::theme::sidebar(dark);
     let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let mut action = InstalledTableAction::None;
 
@@ -752,46 +739,29 @@ fn installed_plugins_table(
                     .into_iter()
                     .enumerate()
                     {
-                        let content_width =
-                            installed_header_content_width(column_widths[index]);
-                        egui::Frame::new()
-                            .fill(header_fill)
-                            .stroke(egui::Stroke::new(INSTALLED_HEADER_STROKE, border))
-                            .inner_margin(egui::Margin::symmetric(
-                                INSTALLED_HEADER_MARGIN_X as i8,
-                                INSTALLED_HEADER_MARGIN_Y as i8,
-                            ))
-                            .show(ui, |ui| {
-                                ui.set_width(content_width);
-                                ui.set_min_height(INSTALLED_HEADER_HEIGHT);
-                                let mut resized = content_width;
-                                let response = if let Some(column) = column {
-                                    let label = sort.label(column, title);
-                                    crate::resizable_table_header(
-                                        ui,
-                                        &label,
-                                        &mut resized,
-                                        ("installed", index),
-                                        INSTALLED_HEADER_HEIGHT,
-                                    )
-                                } else {
-                                    crate::resizable_table_header(
-                                        ui,
-                                        title,
-                                        &mut resized,
-                                        ("installed", index),
-                                        INSTALLED_HEADER_HEIGHT,
-                                    )
-                                };
-                                if (resized - content_width).abs() > f32::EPSILON {
-                                    column_widths[index] = resized + installed_header_chrome();
-                                }
-                                if let Some(column) = column {
-                                    if response.clicked() {
-                                        sort.click(column);
-                                    }
-                                }
-                            });
+                        let response = if let Some(column) = column {
+                            let label = sort.label(column, title);
+                            crate::resizable_table_header(
+                                ui,
+                                &label,
+                                &mut column_widths[index],
+                                ("installed", index),
+                                INSTALLED_HEADER_HEIGHT,
+                            )
+                        } else {
+                            crate::resizable_table_header(
+                                ui,
+                                title,
+                                &mut column_widths[index],
+                                ("installed", index),
+                                INSTALLED_HEADER_HEIGHT,
+                            )
+                        };
+                        if let Some(column) = column {
+                            if response.clicked() {
+                                sort.click(column);
+                            }
+                        }
                     }
                     ui.end_row();
 
@@ -2283,9 +2253,7 @@ mod tests {
         let mut body = Vec::new();
         for clipped in &output.shapes {
             if let egui::epaint::Shape::Rect(rect) = &clipped.shape {
-                if (rect.stroke.width - INSTALLED_HEADER_STROKE).abs() < 0.01
-                    && rect.fill == crate::theme::sidebar(false)
-                {
+                if rect.fill == crate::theme::table_header(false) && rect.stroke.width == 0.0 {
                     header.push(rect.rect);
                 } else if (rect.stroke.width - INSTALLED_CELL_STROKE).abs() < 0.01
                     && rect.fill == egui::Color32::TRANSPARENT
@@ -2295,6 +2263,12 @@ mod tests {
             }
         }
         assert_eq!(header.len(), 3, "three header cells should render");
+        for cell in &header {
+            assert!(
+                (cell.height() - INSTALLED_HEADER_HEIGHT).abs() < 0.6,
+                "header background should fill the full header cell height: {cell:?}"
+            );
+        }
         assert_eq!(body.len(), 3 * list.len(), "one cell per column per row");
         header.sort_by(|a, b| a.left().total_cmp(&b.left()));
         body.sort_by(|a, b| {
