@@ -529,6 +529,73 @@ fn is_plugin_search_summary(message: &str) -> bool {
     message.starts_with("找到 ") && message.ends_with(" 个仓库")
 }
 
+/// 操作成功后写入 message 的完成提示，不再在界面上常驻显示。
+fn is_plugin_completion_message(message: &str) -> bool {
+    matches!(
+        message,
+        "插件已卸载" | "Git 操作完成" | "Git 操作已取消" | "已取消"
+    ) || message.starts_with("Python 依赖安装完成：")
+        || message.starts_with("插件及 Python 依赖安装完成：")
+}
+
+/// 底部活动面板需要显示的状态文字：搜索摘要和完成提示不显示，错误与进行中提示保留。
+fn plugin_status_message(manager: &plugins::Manager) -> Option<&str> {
+    let message = manager.message.as_deref()?;
+    if is_plugin_search_summary(message) || is_plugin_completion_message(message) {
+        None
+    } else {
+        Some(message)
+    }
+}
+
+fn plugin_activity_visible(manager: &plugins::Manager) -> bool {
+    manager.busy || !manager.output.is_empty() || plugin_status_message(manager).is_some()
+}
+
+/// 插件页底部的活动面板：安装/卸载进度条、当前状态和 Git / Python 日志。
+fn plugin_activity_panel(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
+    ui.add_space(8.0);
+    let status = plugin_status_message(manager).map(str::to_owned);
+    if manager.busy {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(status.as_deref().unwrap_or("正在处理…")).strong());
+                if let Some(progress) = &manager.progress {
+                    ui.label(egui::RichText::new(progress).weak());
+                    if let Some(percent) = plugins::progress_percent(progress) {
+                        ui.add(egui::ProgressBar::new(percent as f32 / 100.0).show_percentage());
+                    }
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if manager.can_cancel() && ui.button("取消操作").clicked() {
+                    manager.cancel_git();
+                }
+            });
+        });
+    } else if let Some(status) = &status {
+        ui.label(egui::RichText::new(status).strong());
+    }
+    if !manager.output.is_empty() {
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("安装输出")
+            .default_open(true)
+            .id_salt("plugin_output_header")
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("plugin_output")
+                    .max_height(160.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &manager.output {
+                            ui.monospace(line);
+                        }
+                    });
+            });
+    }
+}
+
 // Visual polish adapted from unslop by Damir Sokolovsky, CC BY 4.0.
 fn navigation_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color: egui::Color32) {
     let p = |x: f32, y: f32| rect.min + egui::vec2(x, y);
@@ -1263,53 +1330,13 @@ impl eframe::App for App {
                         .weak(),
                     );
                     ui.add_space(10.0);
-                    if let Some(message) = self
-                        .plugin_manager
-                        .message
-                        .as_ref()
-                        .filter(|message| !is_plugin_search_summary(message))
-                    {
-                        ui.group(|ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(egui::RichText::new(message).strong());
-                        });
-                    }
-                    if self.plugin_manager.busy {
-                        ui.group(|ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.vertical(|ui| {
-                                    if let Some(progress) = &self.plugin_manager.progress {
-                                        ui.label(egui::RichText::new(progress).strong());
-                                        if let Some(percent) = plugins::progress_percent(progress) {
-                                            ui.add(
-                                                egui::ProgressBar::new(percent as f32 / 100.0)
-                                                    .show_percentage(),
-                                            );
-                                        }
-                                    }
-                                });
-                                if self.plugin_manager.can_cancel()
-                                    && ui.button("取消操作").clicked()
-                                {
-                                    self.plugin_manager.cancel_git();
-                                }
+                    if plugin_activity_visible(&self.plugin_manager) {
+                        egui::TopBottomPanel::bottom("plugin_activity_panel")
+                            .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+                            .default_height(260.0)
+                            .show_inside(ui, |ui| {
+                                plugin_activity_panel(ui, &mut self.plugin_manager);
                             });
-                        });
-                    }
-                    if !self.plugin_manager.output.is_empty() {
-                        ui.collapsing("安装输出", |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("plugin_output")
-                                .max_height(160.0)
-                                .stick_to_bottom(true)
-                                .show(ui, |ui| {
-                                    for line in &self.plugin_manager.output {
-                                        ui.monospace(line);
-                                    }
-                                });
-                        });
                     }
                     if self.plugin_tab == PluginTab::Search {
                         ui.horizontal(|ui| {
@@ -1965,6 +1992,82 @@ mod tests {
         let border = plugin_search_border();
         assert_eq!(border.color, crate::theme::accent());
         assert!(border.width >= 1.5);
+    }
+
+    #[test]
+    fn plugin_completion_messages_are_hidden_from_status_panel() {
+        assert!(is_plugin_completion_message("插件已卸载"));
+        assert!(is_plugin_completion_message("Git 操作完成"));
+        assert!(is_plugin_completion_message("Git 操作已取消"));
+        assert!(is_plugin_completion_message(
+            "Python 依赖安装完成：所需依赖已满足"
+        ));
+        assert!(is_plugin_completion_message(
+            "插件及 Python 依赖安装完成：所需依赖已满足"
+        ));
+        assert!(!is_plugin_completion_message("操作失败：目录被占用"));
+        assert!(!is_plugin_completion_message(
+            "请输入 GitHub 或 GitLab 的 HTTPS 仓库地址"
+        ));
+        assert!(!is_plugin_completion_message("正在卸载插件…"));
+
+        let mut manager = plugins::Manager::default();
+        manager.message = Some("插件已卸载".into());
+        assert!(
+            !plugin_activity_visible(&manager),
+            "successful uninstall should not leave a status banner"
+        );
+        manager.message = Some("找到 3 个仓库".into());
+        assert!(!plugin_activity_visible(&manager));
+        manager.message = Some("操作失败：权限不足".into());
+        assert_eq!(plugin_status_message(&manager), Some("操作失败：权限不足"));
+        assert!(plugin_activity_visible(&manager));
+        manager.message = None;
+        manager.output.push_back("Cloning into 'demo'...".into());
+        assert!(plugin_activity_visible(&manager));
+    }
+
+    #[test]
+    fn plugin_activity_panel_renders_progress_log_and_cancel() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut manager = plugins::Manager::default();
+        manager.busy = true;
+        manager.message = Some("正在执行 Git 操作…".into());
+        manager.progress = Some("Receiving objects: 45% (9/20)".into());
+        manager.output.push_back("Cloning into 'demo'...".into());
+        manager.output.push_back("Receiving objects: 45%".into());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        plugin_activity_panel(ui, &mut manager);
+                    });
+                },
+            ));
+        }
+        let output = output.unwrap();
+        let text = rendered_text(&output);
+        for needle in [
+            "正在执行 Git 操作…",
+            "Receiving objects: 45% (9/20)",
+            "安装输出",
+            "Cloning into 'demo'...",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in {text:?}");
+        }
+        let status = text_center(&output, "正在执行 Git 操作…").expect("status line rendered");
+        let log = text_center(&output, "Cloning into 'demo'...").expect("log line rendered");
+        assert!(
+            log.y > status.y,
+            "log should render below the status and progress area"
+        );
     }
 
     #[test]
