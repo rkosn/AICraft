@@ -479,6 +479,16 @@ impl SearchUi {
                         cell(ui, widths[3], &format_size(file.size), false);
                         cell(ui, widths[4], &format!("{}%", file.relevance), false);
                     });
+                    ui.painter().line_segment(
+                        [
+                            background.left_bottom(),
+                            egui::pos2(background.right(), background.bottom() - 0.5),
+                        ],
+                        egui::Stroke::new(
+                            1.0_f32,
+                            crate::theme::row_divider(ui.visuals().dark_mode),
+                        ),
+                    );
                     row_response.context_menu(|ui| {
                         if ui
                             .add_enabled(weight, egui::Button::new("下载所选"))

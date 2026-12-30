@@ -839,6 +839,13 @@ impl Downloads {
                                     eframe::egui::Color32::TRANSPARENT
                                 };
                                 ui.painter().rect_filled(row_rect, 0.0, fill);
+                                ui.painter().line_segment(
+                                    [row_rect.left_bottom(), row_rect.right_bottom()],
+                                    eframe::egui::Stroke::new(
+                                        1.0_f32,
+                                        crate::theme::row_divider(ui.visuals().dark_mode),
+                                    ),
+                                );
                                 if row_response.clicked() && !self.view.selected.remove(&index) {
                                     self.view.selected.insert(index);
                                 }
@@ -1090,7 +1097,16 @@ impl Downloads {
                     if let Some(error) = &task.error {
                         ui.colored_label(eframe::egui::Color32::DARK_RED, error);
                     }
-                    ui.separator();
+                    let (divider, _) = ui.allocate_exact_size(
+                        eframe::egui::vec2(ui.available_width(), 1.0),
+                        eframe::egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(
+                        divider,
+                        0.0,
+                        crate::theme::row_divider(ui.visuals().dark_mode),
+                    );
+                    ui.add_space(4.0);
                     let clip = ui.clip_rect();
                     row_rects.push((
                         index,
@@ -1155,7 +1171,7 @@ impl Downloads {
         header: Option<eframe::egui::Rect>,
         rows: &[(usize, eframe::egui::Rect)],
     ) {
-        use eframe::egui::{Color32, Rect, Stroke, StrokeKind};
+        use eframe::egui::{Rect, Stroke, StrokeKind};
         let blocked = !self.conflicts.is_empty()
             || self.confirm_selected_delete
             || self.pending_delete.is_some();
@@ -1195,14 +1211,14 @@ impl Downloads {
             self.view.selected =
                 marquee_selection(marquee.origin, marquee.current, &marquee.base, rows);
             let rect = Rect::from_two_pos(marquee.origin, marquee.current);
-            let accent = ui.visuals().selection.stroke.color;
-            ui.painter().rect_filled(
+            ui.painter()
+                .rect_filled(rect, 0.0, crate::theme::marquee_fill());
+            ui.painter().rect_stroke(
                 rect,
                 0.0,
-                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 48),
+                Stroke::new(1.0_f32, crate::theme::marquee_stroke()),
+                StrokeKind::Inside,
             );
-            ui.painter()
-                .rect_stroke(rect, 0.0, Stroke::new(1.0_f32, accent), StrokeKind::Inside);
             if down && !released {
                 self.marquee = Some(marquee);
                 ui.ctx().request_repaint();

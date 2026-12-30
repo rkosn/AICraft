@@ -36,6 +36,23 @@ pub fn table_hover(dark: bool) -> Color32 {
     }
 }
 
+pub fn row_divider(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(58, 67, 76)
+    } else {
+        Color32::from_rgb(224, 231, 236)
+    }
+}
+
+pub fn marquee_fill() -> Color32 {
+    // Windows Explorer style translucent blue drag rectangle.
+    Color32::from_rgba_unmultiplied(0, 120, 212, 48)
+}
+
+pub fn marquee_stroke() -> Color32 {
+    Color32::from_rgb(0, 120, 212)
+}
+
 pub fn sidebar(dark: bool) -> Color32 {
     if dark {
         Color32::from_rgb(25, 29, 34)
@@ -129,6 +146,11 @@ mod tests {
             assert_ne!(table_selected(dark), table_stripe(dark));
             assert_ne!(table_selected(dark), table_hover(dark));
             assert_ne!(table_hover(dark), table_stripe(dark));
+            assert_ne!(row_divider(dark), Color32::WHITE);
+            assert_ne!(row_divider(dark), table_selected(dark));
         }
+        assert_eq!(marquee_fill().a(), 48);
+        assert_ne!(marquee_stroke(), Color32::WHITE);
+        assert_ne!(marquee_fill(), marquee_stroke());
     }
 }
