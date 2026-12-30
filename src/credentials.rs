@@ -6,6 +6,9 @@ const FILE_MAGIC_V2: &[u8] = b"AICRAFT-CREDENTIALS\0\x02";
 /// 应用级附加熵：即使同一 Windows 账户下的其他程序调用 DPAPI，也无法直接解密凭据文件。
 const FILE_ENTROPY: &[u8] = b"AICraft.DPAPI.Credentials.v2";
 
+/// Civitai 当前用户接口：用于验证 API Key（401/403 表示无效，200 表示有效）。
+const CIVITAI_VALIDATE_URL: &str = "https://civitai.red/api/v1/me";
+
 /// 受 Windows DPAPI 保护的本地机密：模型服务凭据与 Git 代理地址（可能包含账号密码）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StoredSecrets {
@@ -202,12 +205,8 @@ async fn validate(credentials: &Credentials) -> [CredentialStatus; 3] {
             if credentials.civitai.trim().is_empty() {
                 CredentialStatus::NotSet
             } else {
-                let response = client
-                    .get("https://civitai.red/api/v1/user")
-                    .query(&[("token", credentials.civitai.trim())])
-                    .send()
-                    .await;
-                status_from_response(response)
+                // 优先使用 Authorization 头，避免把 Key 暴露在 URL 和访问日志中。
+                validate_bearer(&client, CIVITAI_VALIDATE_URL, &credentials.civitai).await
             }
         },
     );
@@ -493,5 +492,66 @@ mod tests {
         assert_eq!(stored.git_proxy, "http://user:pass@127.0.0.1:7897");
         assert!(!merge_legacy_git_proxy(&mut stored, "http://other:1"));
         assert_eq!(stored.git_proxy, "http://user:pass@127.0.0.1:7897");
+    }
+
+    #[test]
+    fn civitai_validation_targets_current_user_endpoint() {
+        assert_eq!(CIVITAI_VALIDATE_URL, "https://civitai.red/api/v1/me");
+        assert!(!CIVITAI_VALIDATE_URL.ends_with("/user"));
+    }
+
+    fn mock_bearer_status(status_line: &'static str) -> (CredentialStatus, String) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 2048];
+            let read = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            let response = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            request
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let status = runtime.block_on(validate_bearer(
+            &client,
+            &format!("http://{addr}/api/v1/me"),
+            " test-token ",
+        ));
+        (status, handle.join().unwrap())
+    }
+
+    #[test]
+    fn civitai_bearer_validation_distinguishes_valid_and_invalid_keys() {
+        let (status, request) = mock_bearer_status("HTTP/1.1 200 OK");
+        assert_eq!(status, CredentialStatus::Valid);
+        assert!(
+            request.starts_with("GET /api/v1/me "),
+            "unexpected request: {request}"
+        );
+        let lower = request.to_ascii_lowercase();
+        assert!(
+            lower.contains("authorization: bearer test-token"),
+            "API key should be sent as a bearer header: {request}"
+        );
+        assert!(
+            !request.contains("?token="),
+            "API key must not leak into the URL"
+        );
+
+        let (status, _) = mock_bearer_status("HTTP/1.1 401 Unauthorized");
+        assert_eq!(status, CredentialStatus::Invalid);
+        let (status, _) = mock_bearer_status("HTTP/1.1 503 Service Unavailable");
+        assert_eq!(status, CredentialStatus::Unavailable);
     }
 }
