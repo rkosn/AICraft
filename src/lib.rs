@@ -188,7 +188,8 @@ fn settings_card<R>(
         (row_width - description_width - SETTINGS_DESCRIPTION_GAP).max(260.0)
     };
     let card_chrome = 2.0 * (SETTINGS_CARD_MARGIN + SETTINGS_CARD_STROKE);
-    let card_inner_width = (card_outer_width - card_chrome).max(if stacked { 120.0 } else { 240.0 });
+    let card_inner_width =
+        (card_outer_width - card_chrome).max(if stacked { 120.0 } else { 240.0 });
     let surface = ui.visuals().window_fill;
     let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let mut result = None;
@@ -218,7 +219,9 @@ fn settings_card<R>(
                     ui.set_width(description_width);
                     ui.label(egui::RichText::new(title).size(18.0).strong());
                     ui.add_space(6.0);
-                    ui.label(egui::RichText::new(description).color(ui.visuals().weak_text_color()));
+                    ui.label(
+                        egui::RichText::new(description).color(ui.visuals().weak_text_color()),
+                    );
                 },
             );
             let spacing = ui.spacing().item_spacing.x;
@@ -836,10 +839,7 @@ fn installed_plugins_table(
                                             .spawn();
                                     }
                                     if ui
-                                        .add_enabled(
-                                            !busy && plugin.git,
-                                            egui::Button::new("更新"),
-                                        )
+                                        .add_enabled(!busy && plugin.git, egui::Button::new("更新"))
                                         .clicked()
                                     {
                                         action = InstalledTableAction::Update((*plugin).clone());
@@ -862,9 +862,10 @@ fn installed_plugins_table(
                                     if ui
                                         .add_enabled(
                                             !busy,
-                                            egui::Button::new(egui::RichText::new("卸载").color(
-                                                egui::Color32::from_rgb(180, 67, 67),
-                                            )),
+                                            egui::Button::new(
+                                                egui::RichText::new("卸载")
+                                                    .color(egui::Color32::from_rgb(180, 67, 67)),
+                                            ),
                                         )
                                         .clicked()
                                     {
@@ -1951,8 +1952,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut priority = 0usize;
         let positions = |width: f32, priority: &mut usize| {
-            let screen =
-                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 500.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 500.0));
             let output = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -1982,7 +1982,10 @@ mod tests {
         };
 
         let (label, combo) = positions(900.0, &mut priority);
-        assert!(label.x < combo.x, "wide layout puts label left of the combo");
+        assert!(
+            label.x < combo.x,
+            "wide layout puts label left of the combo"
+        );
         assert!(
             (label.y - combo.y).abs() < 12.0,
             "wide layout aligns label and combo on one row"
@@ -2195,7 +2198,9 @@ mod tests {
                 rights.push(first.right());
             }
             assert!(
-                rights.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.5),
+                rights
+                    .windows(2)
+                    .all(|pair| (pair[0] - pair[1]).abs() < 0.5),
                 "cards must not drift wider across frames at width {width}: {rights:?}"
             );
             assert!(

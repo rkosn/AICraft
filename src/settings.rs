@@ -389,10 +389,8 @@ mod tests {
 
     #[test]
     fn legacy_main_widths_with_selection_column_migrate() {
-        let settings: Settings = serde_json::from_str(
-            r#"{"task_columns":{"main_widths":[48,280,110,260]}}"#,
-        )
-        .unwrap();
+        let settings: Settings =
+            serde_json::from_str(r#"{"task_columns":{"main_widths":[48,280,110,260]}}"#).unwrap();
         assert_eq!(settings.task_columns.main_widths, [280, 110, 260]);
         assert_eq!(settings.task_columns.main_widths, default_main_widths());
 

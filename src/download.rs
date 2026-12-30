@@ -670,8 +670,11 @@ impl Downloads {
                             .order
                             .iter()
                             .filter_map(|&column| {
-                                [self.columns.size, self.columns.speed, self.columns.remaining]
-                                    [column]
+                                [
+                                    self.columns.size,
+                                    self.columns.speed,
+                                    self.columns.remaining,
+                                ][column]
                                     .then_some(self.columns.widths[column] as f32)
                             })
                             .sum::<f32>();
@@ -805,9 +808,7 @@ impl Downloads {
                                 row_response.context_menu(|ui| {
                                     if matches!(
                                         task.state,
-                                        State::Queued
-                                            | State::Downloading
-                                            | State::Retrying(_)
+                                        State::Queued | State::Downloading | State::Retrying(_)
                                     ) && ui.button("暂停").clicked()
                                     {
                                         action = Some((index, 0));
@@ -867,47 +868,45 @@ impl Downloads {
                     if name_response.clicked() && !self.view.selected.remove(&index) {
                         self.view.selected.insert(index);
                     }
-                    name_response
-                        .on_hover_text(&task.name)
-                        .context_menu(|ui| {
-                            if ui.button("打开文件所在目录").clicked() {
-                                if let Some(parent) = task.target.parent() {
-                                    if let Err(error) = std::process::Command::new("explorer.exe")
-                                        .arg(parent)
-                                        .spawn()
-                                    {
-                                        self.message = Some(format!("打开目录失败：{error}"));
-                                    }
+                    name_response.on_hover_text(&task.name).context_menu(|ui| {
+                        if ui.button("打开文件所在目录").clicked() {
+                            if let Some(parent) = task.target.parent() {
+                                if let Err(error) = std::process::Command::new("explorer.exe")
+                                    .arg(parent)
+                                    .spawn()
+                                {
+                                    self.message = Some(format!("打开目录失败：{error}"));
                                 }
-                                ui.close_menu();
                             }
-                            if matches!(
-                                task.state,
-                                State::Queued | State::Downloading | State::Retrying(_)
-                            ) && ui.button("暂停此任务").clicked()
-                            {
-                                action = Some((index, 0));
-                                ui.close_menu();
-                            }
-                            if matches!(
-                                task.state,
-                                State::Paused | State::Interrupted | State::Failed
-                            ) && ui.button("继续此任务").clicked()
-                            {
-                                action = Some((index, 1));
-                                ui.close_menu();
-                            }
-                            if ui
-                                .add_enabled(
-                                    self.controls.is_empty() && !self.deleting,
-                                    eframe::egui::Button::new("删除记录"),
-                                )
-                                .clicked()
-                            {
-                                action = Some((index, 3));
-                                ui.close_menu();
-                            }
-                        });
+                            ui.close_menu();
+                        }
+                        if matches!(
+                            task.state,
+                            State::Queued | State::Downloading | State::Retrying(_)
+                        ) && ui.button("暂停此任务").clicked()
+                        {
+                            action = Some((index, 0));
+                            ui.close_menu();
+                        }
+                        if matches!(
+                            task.state,
+                            State::Paused | State::Interrupted | State::Failed
+                        ) && ui.button("继续此任务").clicked()
+                        {
+                            action = Some((index, 1));
+                            ui.close_menu();
+                        }
+                        if ui
+                            .add_enabled(
+                                self.controls.is_empty() && !self.deleting,
+                                eframe::egui::Button::new("删除记录"),
+                            )
+                            .clicked()
+                        {
+                            action = Some((index, 3));
+                            ui.close_menu();
+                        }
+                    });
                     let remaining = task
                         .total
                         .and_then(|total| format_remaining(total, task.received, task.speed))
@@ -2942,15 +2941,17 @@ mod tests {
     ) -> Option<eframe::egui::Pos2> {
         output.shapes.iter().find_map(|clipped| {
             if let eframe::egui::epaint::Shape::Text(shape) = &clipped.shape {
-                (shape.galley.text() == text)
-                    .then(|| shape.pos + shape.galley.size() / 2.0)
+                (shape.galley.text() == text).then(|| shape.pos + shape.galley.size() / 2.0)
             } else {
                 None
             }
         })
     }
 
-    fn has_download_filled_rect(output: &eframe::egui::FullOutput, color: eframe::egui::Color32) -> bool {
+    fn has_download_filled_rect(
+        output: &eframe::egui::FullOutput,
+        color: eframe::egui::Color32,
+    ) -> bool {
         output.shapes.iter().any(|clipped| {
             matches!(&clipped.shape, eframe::egui::epaint::Shape::Rect(rect) if rect.fill == color)
         })

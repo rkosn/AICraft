@@ -788,8 +788,7 @@ mod tests {
     fn find_text_center(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
         output.shapes.iter().find_map(|clipped| {
             if let egui::epaint::Shape::Text(shape) = &clipped.shape {
-                (shape.galley.text() == text)
-                    .then(|| shape.pos + shape.galley.size() / 2.0)
+                (shape.galley.text() == text).then(|| shape.pos + shape.galley.size() / 2.0)
             } else {
                 None
             }
@@ -834,7 +833,10 @@ mod tests {
             find_text_center(&output, "选择").is_none(),
             "results table must not render a selection column header"
         );
-        assert!(!has_filled_rect(&output, crate::theme::table_selected(false)));
+        assert!(!has_filled_rect(
+            &output,
+            crate::theme::table_selected(false)
+        ));
         assert!(
             !has_filled_rect(&output, crate::theme::table_stripe(false)),
             "result rows should share one background instead of zebra stripes"
@@ -864,7 +866,10 @@ mod tests {
                 break;
             }
         }
-        assert!(search.selected.contains(&0), "clicking the row should select it");
+        assert!(
+            search.selected.contains(&0),
+            "clicking the row should select it"
+        );
         let selected_output = run(&mut search, vec![]);
         assert!(
             has_filled_rect(&selected_output, crate::theme::table_selected(false)),
@@ -885,4 +890,3 @@ mod tests {
         panic!("clicking the selected row again should clear selection");
     }
 }
-
