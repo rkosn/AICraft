@@ -69,6 +69,19 @@ enum Event {
     DeletedBatch(Vec<(usize, String, Result<(), String>)>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConflictKind {
+    ExistingFile,
+    ActiveTask,
+    SameModel,
+}
+
+struct Conflict {
+    task: Task,
+    kind: ConflictKind,
+    existing: String,
+}
+
 pub struct Downloads {
     pub tasks: Vec<Task>,
     pub directory: String,
@@ -86,7 +99,7 @@ pub struct Downloads {
     pending_delete: Option<usize>,
     delete_local: bool,
     deleting: bool,
-    conflicts: Vec<Task>,
+    conflicts: Vec<Conflict>,
     conflict_name: String,
     view: TaskView,
     confirm_selected_delete: bool,
@@ -380,20 +393,82 @@ impl Downloads {
 
     pub fn show(&mut self, ui: &mut eframe::egui::Ui) {
         ui.label(format!("默认保存目录：{}", self.directory));
-        if let Some(task) = self.conflicts.first() {
-            ui.label(format!("目标文件已存在：{}", task.target.display()));
-            ui.horizontal(|ui| {
-                if ui.button("跳过").clicked() {
-                    self.resolve_conflict(0);
-                }
-                if ui.button("覆盖").clicked() {
-                    self.resolve_conflict(1);
-                }
-                ui.text_edit_singleline(&mut self.conflict_name);
-                if ui.button("另存为").clicked() {
-                    self.resolve_conflict(2);
-                }
-            });
+        let conflict_view = self.conflicts.first().map(|conflict| {
+            let (title, detail) = match conflict.kind {
+                ConflictKind::ExistingFile => (
+                    "目标文件已存在",
+                    format!("目标位置已存在同名文件：{}", conflict.task.target.display()),
+                ),
+                ConflictKind::ActiveTask => (
+                    "已有同名下载任务",
+                    format!(
+                        "已有一个同名任务：{}。继续下载会同时下载两份相同文件。",
+                        conflict.existing
+                    ),
+                ),
+                ConflictKind::SameModel => (
+                    "已有相同模型的下载任务",
+                    format!(
+                        "已有一个相同模型（SHA-256 一致）的任务：{}。",
+                        conflict.existing
+                    ),
+                ),
+            };
+            (
+                title,
+                detail,
+                conflict.task.name.clone(),
+                conflict.kind == ConflictKind::ExistingFile,
+                self.conflicts.len(),
+            )
+        });
+        if let Some((title, detail, name, can_overwrite, pending)) = conflict_view {
+            eframe::egui::Modal::new(eframe::egui::Id::new("download_conflict_modal"))
+                .frame(
+                    eframe::egui::Frame::popup(ui.style())
+                        .inner_margin(eframe::egui::Margin::same(20))
+                        .corner_radius(12.0)
+                        .stroke(eframe::egui::Stroke::new(
+                            1.0_f32,
+                            ui.visuals().widgets.noninteractive.bg_stroke.color,
+                        )),
+                )
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(420.0);
+                    ui.heading(title);
+                    ui.add_space(6.0);
+                    ui.label(eframe::egui::RichText::new(name).strong());
+                    ui.label(detail);
+                    if pending > 1 {
+                        ui.label(
+                            eframe::egui::RichText::new(format!(
+                                "另有 {} 个文件等待确认",
+                                pending - 1
+                            ))
+                            .weak(),
+                        );
+                    }
+                    ui.add_space(10.0);
+                    ui.label("仍然下载将使用新文件名（自动递增，避免覆盖）：");
+                    ui.text_edit_singleline(&mut self.conflict_name);
+                    ui.add_space(14.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    ui.with_layout(
+                        eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                        |ui| {
+                            if ui.button("仍然下载").clicked() {
+                                self.resolve_conflict(2);
+                            }
+                            if can_overwrite && ui.button("覆盖").clicked() {
+                                self.resolve_conflict(1);
+                            }
+                            if ui.button("跳过").clicked() {
+                                self.resolve_conflict(0);
+                            }
+                        },
+                    );
+                });
         }
         if self.tasks.is_empty() {
             if let Some(message) = &self.message {
@@ -1069,13 +1144,6 @@ impl Downloads {
                 continue;
             };
             let target = root.join(&name);
-            if self.tasks.iter().chain(self.conflicts.iter()).any(|t| {
-                t.target == target
-                    && !matches!(t.state, State::Cancelled | State::Complete | State::Failed)
-            }) {
-                self.message = Some(format!("文件已存在或已加入队列：{name}"));
-                continue;
-            }
             let url = if file.source == crate::search::Source::HuggingFace && self.hf_mirror {
                 hf_mirror_url(&file.url)
             } else {
@@ -1094,54 +1162,129 @@ impl Downloads {
                 error: None,
                 speed: 0.0,
             };
-            if task.target.exists() {
+            if let Some((kind, existing)) = self.classify_conflict(&task) {
                 if self.conflicts.is_empty() {
-                    self.conflict_name = task.name.clone();
+                    self.conflict_name = self.next_available_name(&task.target, &task.name);
                 }
-                self.conflicts.push(task);
-            } else {
-                self.tasks.push(task);
+                self.conflicts.push(Conflict {
+                    task,
+                    kind,
+                    existing,
+                });
+                continue;
             }
+            self.tasks.push(task);
         }
         self.save();
         self.schedule();
     }
 
-    fn resolve_conflict(&mut self, choice: u8) {
-        let Some(task) = self.conflicts.first() else {
-            return;
-        };
-        if choice == 2 {
-            let Some(name) = safe_name(&self.conflict_name) else {
-                self.message = Some("请输入有效文件名".into());
-                return;
-            };
-            let target = task.target.with_file_name(name);
-            if target.exists()
-                || self
-                    .tasks
-                    .iter()
-                    .chain(self.conflicts.iter())
-                    .any(|t| t.target == target)
-            {
-                self.message = Some("另存目标已存在，请更换文件名".into());
-                return;
-            }
-            let mut task = self.conflicts.remove(0);
-            task.name = target.file_name().unwrap().to_string_lossy().into_owned();
-            task.target = target;
-            self.tasks.push(task);
-        } else {
-            let mut task = self.conflicts.remove(0);
-            if choice == 1 {
-                task.overwrite = true;
-                self.tasks.push(task);
+    fn classify_conflict(&self, task: &Task) -> Option<(ConflictKind, String)> {
+        let unfinished =
+            |t: &Task| !matches!(t.state, State::Cancelled | State::Complete | State::Failed);
+        let mut active = self
+            .tasks
+            .iter()
+            .chain(self.conflicts.iter().map(|c| &c.task));
+        if let Some(existing) = active
+            .clone()
+            .find(|t| unfinished(t) && same_target(&t.target, &task.target))
+        {
+            return Some((
+                ConflictKind::ActiveTask,
+                format!("{}（{}）", existing.name, existing.state.label()),
+            ));
+        }
+        if let Some(hash) = task
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|hash| !hash.is_empty())
+        {
+            if let Some(existing) = active.find(|t| {
+                unfinished(t)
+                    && t.sha256
+                        .as_deref()
+                        .is_some_and(|other| other.trim().eq_ignore_ascii_case(hash))
+            }) {
+                return Some((
+                    ConflictKind::SameModel,
+                    format!("{}（{}）", existing.name, existing.state.label()),
+                ));
             }
         }
+        task.target
+            .exists()
+            .then(|| (ConflictKind::ExistingFile, String::new()))
+    }
+
+    fn target_taken(&self, target: &Path, check_disk: bool) -> bool {
+        (check_disk && target.exists())
+            || self
+                .tasks
+                .iter()
+                .chain(self.conflicts.iter().map(|c| &c.task))
+                .any(|t| same_target(&t.target, target))
+    }
+
+    fn next_available_name(&self, target: &Path, name: &str) -> String {
+        let (stem, extension) = split_extension(name);
+        let (base, start) = trailing_number(stem);
+        let mut index = start;
+        loop {
+            let candidate = format!("{base}({index}){extension}");
+            if !self.target_taken(&target.with_file_name(&candidate), true) {
+                return candidate;
+            }
+            index = index.saturating_add(1);
+        }
+    }
+
+    fn resolve_conflict(&mut self, choice: u8) {
+        let Some(kind) = self.conflicts.first().map(|conflict| conflict.kind) else {
+            return;
+        };
+        match choice {
+            2 => {
+                let Some(name) = safe_name(&self.conflict_name) else {
+                    self.message = Some("请输入有效文件名".into());
+                    return;
+                };
+                let original = self.conflicts[0].task.target.clone();
+                let target = original.with_file_name(&name);
+                let taken = target.exists()
+                    || self
+                        .tasks
+                        .iter()
+                        .chain(self.conflicts.iter().skip(1).map(|c| &c.task))
+                        .any(|t| same_target(&t.target, &target));
+                if taken {
+                    self.message = Some("另存目标已存在或已加入队列，请更换文件名".into());
+                    return;
+                }
+                let mut conflict = self.conflicts.remove(0);
+                conflict.task.name = target.file_name().unwrap().to_string_lossy().into_owned();
+                conflict.task.target = target;
+                self.tasks.push(conflict.task);
+            }
+            1 => {
+                if kind != ConflictKind::ExistingFile {
+                    self.message = Some("已有同名任务，请换一个文件名或跳过".into());
+                    return;
+                }
+                let mut conflict = self.conflicts.remove(0);
+                conflict.task.overwrite = true;
+                self.tasks.push(conflict.task);
+            }
+            _ => {
+                self.conflicts.remove(0);
+            }
+        }
+        self.message = None;
         self.conflict_name = self
             .conflicts
             .first()
-            .map(|t| t.name.clone())
+            .map(|conflict| self.next_available_name(&conflict.task.target, &conflict.task.name))
             .unwrap_or_default();
         self.schedule();
     }
@@ -1448,6 +1591,41 @@ fn hf_mirror_url(original: &str) -> String {
         let _ = url.set_host(Some("hf-mirror.com"));
     }
     url.into()
+}
+
+fn same_target(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+fn split_extension(name: &str) -> (&str, &str) {
+    match name.rsplit_once('.') {
+        Some((stem, extension))
+            if !stem.is_empty() && !extension.is_empty() && !name.ends_with('.') =>
+        {
+            (stem, &name[stem.len()..])
+        }
+        _ => (name, ""),
+    }
+}
+
+fn trailing_number(stem: &str) -> (&str, usize) {
+    if stem.ends_with(')') {
+        if let Some(open) = stem.rfind('(') {
+            let digits = &stem[open + 1..stem.len() - 1];
+            if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                if let Ok(number) = digits.parse::<usize>() {
+                    return (&stem[..open], number.saturating_add(1));
+                }
+            }
+        }
+    }
+    (stem, 1)
 }
 
 fn safe_name(path: &str) -> Option<String> {
@@ -1904,12 +2082,91 @@ enum SegmentResult {
     Fallback,
 }
 
+const DATA_DIR_NAME: &str = ".aicraft";
+
+fn data_dir(target: &Path) -> PathBuf {
+    target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join(DATA_DIR_NAME)
+}
+
+fn segment_name(target: &Path) -> String {
+    target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download".into())
+}
+
 fn segment_path(target: &Path, index: usize) -> PathBuf {
-    PathBuf::from(format!("{}.part.segment-{index}", target.display()))
+    data_dir(target).join(format!("{}.part.segment-{index}", segment_name(target)))
 }
 
 fn segment_manifest(target: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.part.segments.json", target.display()))
+    data_dir(target).join(format!("{}.part.segments.json", segment_name(target)))
+}
+
+fn ensure_data_dir(target: &Path) -> std::io::Result<()> {
+    let dir = data_dir(target);
+    if !dir.exists() {
+        fs::create_dir_all(&dir)?;
+    }
+    hide_path(&dir);
+    Ok(())
+}
+
+fn remove_data_dir_if_empty(target: &Path) {
+    // remove_dir only succeeds when no other task's segment files remain.
+    let _ = fs::remove_dir(data_dir(target));
+}
+
+#[cfg(windows)]
+mod hidden_path {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileAttributesW(lp_file_name: *const u16) -> u32;
+        fn SetFileAttributesW(lp_file_name: *const u16, dw_file_attributes: u32) -> i32;
+    }
+
+    const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub fn hide(path: &Path) {
+        let wide = wide(path);
+        // SAFETY: `wide` is a NUL-terminated UTF-16 path buffer valid for the call.
+        unsafe {
+            let attributes = GetFileAttributesW(wide.as_ptr());
+            if attributes != INVALID_FILE_ATTRIBUTES {
+                SetFileAttributesW(wide.as_ptr(), attributes | FILE_ATTRIBUTE_HIDDEN);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_hidden(path: &Path) -> bool {
+        let wide = wide(path);
+        // SAFETY: `wide` is a NUL-terminated UTF-16 path buffer valid for the call.
+        let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        attributes != INVALID_FILE_ATTRIBUTES && attributes & FILE_ATTRIBUTE_HIDDEN != 0
+    }
+}
+
+fn hide_path(path: &Path) {
+    #[cfg(windows)]
+    hidden_path::hide(path);
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -1924,8 +2181,18 @@ struct SegmentManifest {
 fn cleanup_segments(target: &Path) {
     for i in 0..MAX_SEGMENT_THREADS {
         let _ = fs::remove_file(segment_path(target, i));
+        // Remove segment files left in the destination root by older versions.
+        let _ = fs::remove_file(PathBuf::from(format!(
+            "{}.part.segment-{i}",
+            target.display()
+        )));
     }
     let _ = fs::remove_file(segment_manifest(target));
+    let _ = fs::remove_file(PathBuf::from(format!(
+        "{}.part.segments.json",
+        target.display()
+    )));
+    remove_data_dir_if_empty(target);
 }
 
 fn merge_segments(target: &Path, total: u64, threads: usize) -> std::io::Result<()> {
@@ -2090,6 +2357,9 @@ async fn segmented(
     if previous.as_ref() != Some(&manifest) {
         cleanup_segments(&task.target);
     }
+    if ensure_data_dir(&task.target).is_err() {
+        return SegmentResult::Fallback;
+    }
     // Segment files coexist with the assembled .part file during the merge.
     let reusable: u64 = (0..threads)
         .map(|i| {
@@ -2114,6 +2384,7 @@ async fn segmented(
     )
     .is_err()
     {
+        remove_data_dir_if_empty(&task.target);
         return SegmentResult::Fallback;
     }
     let received = Arc::new(AtomicU64::new(0));
@@ -2901,6 +3172,238 @@ mod tests {
         assert!(safe_name("bad:name").is_none());
     }
 
+    fn test_model_file(path: &str, sha256: Option<&str>) -> ModelFile {
+        ModelFile {
+            source: crate::search::Source::Civitai,
+            model: "anima".into(),
+            repository: "anima".into(),
+            path: path.into(),
+            size: Some(32),
+            sha256: sha256.map(str::to_owned),
+            downloads: 0,
+            url: format!("https://example.com/{path}"),
+            relevance: 100,
+        }
+    }
+
+    fn test_downloads(root: &Path) -> Downloads {
+        let (tx, rx) = mpsc::channel();
+        Downloads {
+            tasks: Vec::new(),
+            directory: root.display().to_string(),
+            concurrency: 1,
+            chunk_threads: 4,
+            hf_mirror: false,
+            credentials: crate::search::Credentials::default(),
+            columns: crate::settings::TaskColumns::default(),
+            history: root.join("tasks.json"),
+            controls: HashMap::new(),
+            tx,
+            rx,
+            message: None,
+            confirm_cancel_all: false,
+            pending_delete: None,
+            delete_local: false,
+            deleting: true,
+            conflicts: Vec::new(),
+            conflict_name: String::new(),
+            view: TaskView::default(),
+            confirm_selected_delete: false,
+            last_history_save: Instant::now(),
+        }
+    }
+
+    fn temp_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "aicraft-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn test_task(name: &str, target: PathBuf, state: State, sha256: Option<&str>) -> Task {
+        Task {
+            name: name.into(),
+            url: String::new(),
+            target,
+            state,
+            received: 0,
+            total: Some(32),
+            sha256: sha256.map(str::to_owned),
+            overwrite: false,
+            chunk_threads: 4,
+            error: None,
+            speed: 0.0,
+        }
+    }
+
+    #[test]
+    fn duplicate_paused_task_prompts_and_suffixes_iteratively() {
+        let root = temp_root("conflict-active");
+        let mut downloads = test_downloads(&root);
+        downloads.tasks.push(test_task(
+            "anima.safetensors",
+            root.join("anima.safetensors"),
+            State::Paused,
+            Some("abc"),
+        ));
+        downloads.enqueue(vec![test_model_file("anima.safetensors", Some("abc"))]);
+        assert_eq!(
+            downloads.tasks.len(),
+            1,
+            "duplicate must wait for user confirmation instead of starting"
+        );
+        assert_eq!(downloads.conflicts.len(), 1);
+        assert_eq!(downloads.conflicts[0].kind, ConflictKind::ActiveTask);
+        assert_eq!(downloads.conflict_name, "anima(1).safetensors");
+        downloads.resolve_conflict(2);
+        assert_eq!(downloads.tasks.len(), 2);
+        assert_eq!(downloads.tasks[1].name, "anima(1).safetensors");
+        assert_eq!(downloads.tasks[1].target, root.join("anima(1).safetensors"));
+        assert!(downloads.conflicts.is_empty());
+        downloads.enqueue(vec![test_model_file("anima.safetensors", Some("abc"))]);
+        assert_eq!(downloads.conflicts.len(), 1);
+        assert_eq!(downloads.conflict_name, "anima(2).safetensors");
+        downloads.resolve_conflict(0);
+        assert_eq!(downloads.tasks.len(), 2);
+        assert!(downloads.conflicts.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn existing_files_get_next_numbered_name_and_allow_overwrite() {
+        let root = temp_root("conflict-files");
+        let mut downloads = test_downloads(&root);
+        fs::write(root.join("model.safetensors"), b"old").unwrap();
+        fs::write(root.join("model(1).safetensors"), b"older").unwrap();
+        downloads.enqueue(vec![test_model_file("model.safetensors", None)]);
+        assert_eq!(downloads.conflicts.len(), 1);
+        assert_eq!(downloads.conflicts[0].kind, ConflictKind::ExistingFile);
+        assert_eq!(downloads.conflict_name, "model(2).safetensors");
+        downloads.resolve_conflict(0);
+        assert!(downloads.tasks.is_empty());
+        downloads.enqueue(vec![test_model_file("model.safetensors", None)]);
+        assert_eq!(downloads.conflict_name, "model(2).safetensors");
+        downloads.resolve_conflict(1);
+        assert_eq!(downloads.tasks.len(), 1);
+        assert_eq!(downloads.tasks[0].target, root.join("model.safetensors"));
+        assert!(downloads.tasks[0].overwrite);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn same_model_hash_from_another_source_prompts_for_rename() {
+        let root = temp_root("conflict-hash");
+        let mut downloads = test_downloads(&root);
+        downloads.tasks.push(test_task(
+            "anima-base-v1.0.safetensors",
+            root.join("anima-base-v1.0.safetensors"),
+            State::Paused,
+            Some("BD43B7CFFE1ED1153D9C41E7BEB2F18CB1273EAFBAA3AF3EDD6A173DC90A006E"),
+        ));
+        downloads.enqueue(vec![test_model_file(
+            "anima-civitai.safetensors",
+            Some("bd43b7cffe1ed1153d9c41e7beb2f18cb1273eafbaa3af3edd6a173dc90a006e"),
+        )]);
+        assert_eq!(downloads.tasks.len(), 1);
+        assert_eq!(downloads.conflicts.len(), 1);
+        assert_eq!(downloads.conflicts[0].kind, ConflictKind::SameModel);
+        assert_eq!(downloads.conflict_name, "anima-civitai(1).safetensors");
+        downloads.resolve_conflict(1);
+        assert_eq!(
+            downloads.conflicts.len(),
+            1,
+            "overwrite is not offered for duplicate tasks"
+        );
+        downloads.resolve_conflict(2);
+        assert_eq!(downloads.tasks.len(), 2);
+        assert_eq!(
+            downloads.tasks[1].target,
+            root.join("anima-civitai(1).safetensors")
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn numbered_names_increment_existing_suffix_and_keep_extensions() {
+        assert_eq!(
+            split_extension("model.safetensors"),
+            ("model", ".safetensors")
+        );
+        assert_eq!(split_extension("archive.tar.gz"), ("archive.tar", ".gz"));
+        assert_eq!(split_extension("noext"), ("noext", ""));
+        assert_eq!(trailing_number("model"), ("model", 1));
+        assert_eq!(trailing_number("model(1)"), ("model", 2));
+        assert_eq!(trailing_number("model(x)"), ("model(x)", 1));
+        let root = temp_root("conflict-number");
+        let mut downloads = test_downloads(&root);
+        fs::write(root.join("model(1).safetensors"), b"x").unwrap();
+        fs::write(root.join("model(2).safetensors"), b"x").unwrap();
+        downloads.enqueue(vec![test_model_file("model(1).safetensors", None)]);
+        assert_eq!(downloads.conflict_name, "model(3).safetensors");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn conflict_prompt_renders_as_modal_with_rename_suggestion() {
+        let root = temp_root("conflict-modal");
+        let mut downloads = test_downloads(&root);
+        fs::write(root.join("model.safetensors"), b"old").unwrap();
+        downloads.enqueue(vec![test_model_file("model.safetensors", None)]);
+        assert_eq!(downloads.conflicts.len(), 1);
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let input = || eframe::egui::RawInput {
+            screen_rect: Some(eframe::egui::Rect::from_min_size(
+                eframe::egui::Pos2::ZERO,
+                eframe::egui::vec2(1000.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        // Modal areas settle their layout on the first frame; inspect the second.
+        let _ = ctx.run(input(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
+        });
+        let output = ctx.run(input(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
+        });
+        fn collect(shape: &eframe::egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                eframe::egui::epaint::Shape::Text(shape) => {
+                    out.push(shape.galley.text().to_owned())
+                }
+                eframe::egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        assert!(
+            texts.iter().any(|text| text == "目标文件已存在"),
+            "modal heading missing from rendered text: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "仍然下载"),
+            "rename button missing from rendered text: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "model(1).safetensors"),
+            "suggested name missing from rendered text: {texts:?}"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn checks_file_hash() {
         let path = std::env::temp_dir().join(format!("aicraft-hash-test-{}", std::process::id()));
@@ -3002,6 +3505,7 @@ mod tests {
             error: None,
             speed: 0.0,
         };
+        ensure_data_dir(&task.target).unwrap();
         fs::write(
             segment_manifest(&task.target),
             serde_json::to_vec(&SegmentManifest {
@@ -3059,6 +3563,7 @@ mod tests {
         ));
         fs::create_dir_all(&directory).unwrap();
         let target = directory.join("model.bin");
+        ensure_data_dir(&target).unwrap();
         for segment in 0..threads {
             let start = total * segment as u64 / threads as u64;
             let end = total * (segment as u64 + 1) / threads as u64;
@@ -3092,6 +3597,7 @@ mod tests {
         ));
         fs::create_dir_all(&directory).unwrap();
         let target = directory.join("model.bin");
+        ensure_data_dir(&target).unwrap();
         for segment in [0usize, 7, 8, 16, MAX_SEGMENT_THREADS - 1] {
             fs::write(segment_path(&target, segment), b"x").unwrap();
         }
@@ -3104,6 +3610,51 @@ mod tests {
             );
         }
         assert!(!segment_manifest(&target).exists());
+        assert!(
+            !data_dir(&target).exists(),
+            "empty hidden data directory should be removed"
+        );
+        fs::remove_dir(&directory).unwrap();
+    }
+
+    #[test]
+    fn segment_data_directory_is_hidden_and_shared_safely() {
+        let directory = std::env::temp_dir().join(format!(
+            "aicraft-data-dir-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let first = directory.join("first.bin");
+        let second = directory.join("second.bin");
+        ensure_data_dir(&first).unwrap();
+        let data = data_dir(&first);
+        assert_eq!(data, directory.join(DATA_DIR_NAME));
+        assert_eq!(data_dir(&second), data, "tasks share one data folder");
+        #[cfg(windows)]
+        assert!(
+            hidden_path::is_hidden(&data),
+            "data directory should carry the hidden attribute on Windows"
+        );
+        fs::write(segment_path(&first, 0), b"first").unwrap();
+        fs::write(segment_manifest(&first), b"{}").unwrap();
+        fs::write(segment_path(&second, 0), b"second").unwrap();
+        cleanup_segments(&first);
+        assert!(!segment_path(&first, 0).exists());
+        assert!(!segment_manifest(&first).exists());
+        assert!(
+            data.exists(),
+            "data directory stays while another task still has segments"
+        );
+        assert!(segment_path(&second, 0).exists());
+        cleanup_segments(&second);
+        assert!(
+            !data.exists(),
+            "data directory is removed after the last task cleans up"
+        );
         fs::remove_dir(&directory).unwrap();
     }
 
