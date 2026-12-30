@@ -614,6 +614,13 @@ pub fn application_icon() -> Result<egui::IconData, image::ImageError> {
     })
 }
 
+fn sync_theme(ctx: &egui::Context, dark: bool, initialized: &mut bool) {
+    if !*initialized || ctx.style().visuals.dark_mode != dark {
+        ctx.set_style(theme::style(ctx, dark));
+        *initialized = true;
+    }
+}
+
 pub struct App {
     page: Page,
     search: search_ui::SearchUi,
@@ -1021,10 +1028,7 @@ impl eframe::App for App {
         if self.plugin_manager.poll(ctx) {
             self.plugin_list = None;
         }
-        if !self.initialized {
-            ctx.set_style(theme::style(ctx, self.settings.dark));
-            self.initialized = true;
-        }
+        sync_theme(ctx, self.settings.dark, &mut self.initialized);
         egui::SidePanel::left("navigation")
             .exact_width(208.0)
             .frame(
@@ -2014,6 +2018,25 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn theme_switch_updates_egui_style_immediately() {
+        let ctx = egui::Context::default();
+        let mut initialized = false;
+        sync_theme(&ctx, false, &mut initialized);
+        assert!(!ctx.style().visuals.dark_mode);
+        sync_theme(&ctx, true, &mut initialized);
+        assert!(
+            ctx.style().visuals.dark_mode,
+            "switching to dark must update the whole app style, not only the sidebar"
+        );
+        assert_eq!(
+            ctx.style().visuals.panel_fill,
+            theme::style(&ctx, true).visuals.panel_fill
+        );
+        sync_theme(&ctx, false, &mut initialized);
+        assert!(!ctx.style().visuals.dark_mode);
     }
 
     #[test]
