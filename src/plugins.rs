@@ -54,6 +54,8 @@ pub struct Manager {
     pub results: Vec<Repository>,
     pub message: Option<String>,
     pub busy: bool,
+    /// 是否正在执行插件仓库搜索（搜索不属于插件安装任务，不显示任务日志）。
+    pub searching: bool,
     pub progress: Option<String>,
     pub output: std::collections::VecDeque<String>,
     pub outcome: Option<OperationOutcome>,
@@ -71,6 +73,7 @@ impl Default for Manager {
             results: Vec::new(),
             message: None,
             busy: false,
+            searching: false,
             progress: None,
             output: std::collections::VecDeque::new(),
             outcome: None,
@@ -133,6 +136,7 @@ impl Manager {
                 }
                 ResultEvent::Search(results, errors) => {
                     self.busy = false;
+                    self.searching = false;
                     self.results = results;
                     self.message = Some(if errors.is_empty() {
                         format!("找到 {} 个仓库", self.results.len())
@@ -163,6 +167,7 @@ impl Manager {
                         OutcomeKind::Failed => "插件操作失败",
                     });
                     self.busy = false;
+                    self.searching = false;
                     self.cancel = None;
                     self.progress = None;
                     self.message = Some(match outcome.kind {
@@ -214,6 +219,7 @@ impl Manager {
             return;
         }
         self.busy = true;
+        self.searching = true;
         self.message = Some("正在搜索插件…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -318,6 +324,7 @@ impl Manager {
         };
         let directory = plugin.path.clone();
         self.busy = true;
+        self.searching = false;
         self.output.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
@@ -344,6 +351,7 @@ impl Manager {
         };
         crate::settings::log(&format!("卸载插件：{}", target.display()));
         self.busy = true;
+        self.searching = false;
         self.output.clear();
         self.message = Some("正在卸载插件…".into());
         let tx = self.tx.clone();
@@ -358,6 +366,7 @@ impl Manager {
     fn run_git(&mut self, args: Vec<String>, auto_dependencies: Option<(PathBuf, PathBuf)>) {
         let is_clone = args.first().is_some_and(|a| a == "clone");
         self.busy = true;
+        self.searching = false;
         self.outcome = None;
         self.output.clear();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -937,6 +946,40 @@ mod tests {
         let with_detail = git_failure("fatal: something odd");
         assert!(with_detail.contains("请检查网络、代理和仓库地址"));
         assert!(with_detail.contains("fatal: something odd"));
+    }
+
+    #[test]
+    fn searching_state_is_hidden_until_results_arrive() {
+        let mut manager = Manager::default();
+        let ctx = eframe::egui::Context::default();
+        manager.busy = true;
+        manager.searching = true;
+        manager.message = Some("正在搜索插件…".into());
+        manager
+            .tx
+            .send(ResultEvent::Search(vec![], vec![]))
+            .unwrap();
+        manager.poll(&ctx);
+        assert!(!manager.busy);
+        assert!(!manager.searching);
+        assert_eq!(manager.message.as_deref(), Some("找到 0 个仓库"));
+
+        manager.query = "comfyui".into();
+        manager.search();
+        assert!(manager.busy, "keyword search should start in background");
+        assert!(manager.searching, "keyword search is not a plugin task");
+        assert_eq!(manager.message.as_deref(), Some("正在搜索插件…"));
+
+        manager.query = "https://github.com/demo/plugin".into();
+        manager.busy = false;
+        manager.searching = false;
+        manager.search();
+        assert!(
+            !manager.busy,
+            "direct repository URL completes synchronously"
+        );
+        assert!(!manager.searching);
+        assert_eq!(manager.results.len(), 1);
     }
 
     #[test]

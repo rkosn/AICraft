@@ -529,17 +529,44 @@ fn is_plugin_search_summary(message: &str) -> bool {
     message.starts_with("找到 ") && message.ends_with(" 个仓库")
 }
 
-/// 底部日志区显示的状态文字：搜索摘要不显示，进行中、成功和失败原因都保留。
-fn plugin_status_message(manager: &plugins::Manager) -> Option<&str> {
-    let message = manager.message.as_deref()?;
-    (!is_plugin_search_summary(message)).then_some(message)
+fn is_plugin_search_status(message: &str) -> bool {
+    message == "正在搜索插件…" || is_plugin_search_summary(message)
 }
 
+/// 搜索结果列表：填满剩余高度，避免结果下方留出一大片空白背景。
+fn plugin_search_results_list(
+    ui: &mut egui::Ui,
+    results: &[plugins::Repository],
+    enabled: bool,
+) -> Option<String> {
+    let mut install = None;
+    plugin_search_results_heading(ui, results.len());
+    egui::ScrollArea::vertical()
+        .id_salt("plugin_search_results")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (index, repo) in results.iter().enumerate() {
+                if plugin_repository_row(ui, repo, enabled, index % 2 == 1) {
+                    install = Some(repo.url.clone());
+                }
+                ui.add_space(6.0);
+            }
+        });
+    install
+}
+
+/// 底部日志区显示的状态文字：搜索进行中与搜索摘要不显示，插件操作的成功和失败原因都保留。
+fn plugin_status_message(manager: &plugins::Manager) -> Option<&str> {
+    let message = manager.message.as_deref()?;
+    (!is_plugin_search_status(message)).then_some(message)
+}
+
+/// 搜索过程中不显示底部任务日志；安装、更新、卸载等操作或已有日志/结果时才显示。
 fn plugin_activity_visible(manager: &plugins::Manager) -> bool {
-    manager.busy
-        || !manager.output.is_empty()
+    !manager.output.is_empty()
         || manager.outcome.is_some()
         || plugin_status_message(manager).is_some()
+        || (manager.busy && !manager.searching)
 }
 
 /// 插件页底部的任务日志面板：进度条、成功/失败提示和 Git / Python 日志。
@@ -1553,28 +1580,20 @@ impl eframe::App for App {
                                 self.plugin_manager.search();
                             }
                         });
+                        if self.plugin_manager.searching {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(egui::RichText::new("正在搜索插件…").weak());
+                            });
+                        }
                         let mut install = None;
                         if !self.plugin_manager.results.is_empty() {
-                            plugin_search_results_heading(
+                            install = plugin_search_results_list(
                                 ui,
-                                self.plugin_manager.results.len(),
+                                &self.plugin_manager.results,
+                                !self.plugin_manager.busy,
                             );
-                            egui::ScrollArea::vertical()
-                                .id_salt("plugin_search_results")
-                                .max_height(320.0)
-                                .show(ui, |ui| {
-                                    for (index, repo) in self.plugin_manager.results.iter().enumerate() {
-                                        if plugin_repository_row(
-                                            ui,
-                                            repo,
-                                            !self.plugin_manager.busy,
-                                            index % 2 == 1,
-                                        ) {
-                                            install = Some(repo.url.clone());
-                                        }
-                                        ui.add_space(6.0);
-                                    }
-                                });
                         } else if !self.plugin_manager.busy
                             && !self.plugin_manager.query.trim().is_empty()
                             && self
@@ -2209,6 +2228,48 @@ mod tests {
     }
 
     #[test]
+    fn plugin_search_results_fill_remaining_height() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let results: Vec<plugins::Repository> = (0..8)
+            .map(|index| plugins::Repository {
+                name: format!("sample/repo-{index}"),
+                url: format!("https://github.com/sample/repo-{index}"),
+                description: "A ComfyUI custom node repository".into(),
+            })
+            .collect();
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add_space(4.0);
+                        assert!(plugin_search_results_list(ui, &results, true).is_none());
+                    });
+                },
+            ));
+        }
+        let output = output.unwrap();
+        let text = rendered_text(&output);
+        assert!(text.contains("搜索结果"), "heading missing: {text:?}");
+        assert!(text.contains("8 个仓库"), "count missing: {text:?}");
+        let lowest_clip = output
+            .shapes
+            .iter()
+            .map(|clipped| clipped.clip_rect.max.y)
+            .fold(0.0_f32, f32::max);
+        assert!(
+            lowest_clip > 540.0,
+            "results list should extend to the bottom of the panel, got clip bottom {lowest_clip}"
+        );
+    }
+
+    #[test]
     fn plugin_search_field_keeps_text_inside_visible_outer_border() {
         let ctx = egui::Context::default();
         let mut query = "repository".to_owned();
@@ -2231,6 +2292,23 @@ mod tests {
         manager.message = Some("找到 3 个仓库".into());
         assert_eq!(plugin_status_message(&manager), None);
         assert!(!plugin_activity_visible(&manager));
+        manager.busy = true;
+        manager.searching = true;
+        manager.message = Some("正在搜索插件…".into());
+        assert_eq!(plugin_status_message(&manager), None);
+        assert!(
+            !plugin_activity_visible(&manager),
+            "searching should not show the task log panel"
+        );
+        manager.message = Some("正在执行 Git 操作…".into());
+        assert_eq!(plugin_status_message(&manager), Some("正在执行 Git 操作…"));
+        assert!(
+            plugin_activity_visible(&manager),
+            "searching flag without operation should not hide install tasks"
+        );
+        manager.searching = false;
+        assert!(plugin_activity_visible(&manager));
+        manager.busy = false;
         manager.message = Some("插件已卸载".into());
         assert_eq!(plugin_status_message(&manager), Some("插件已卸载"));
         assert!(plugin_activity_visible(&manager));
