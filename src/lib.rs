@@ -722,7 +722,77 @@ enum InstalledTableAction {
     None,
     Update(plugins::Plugin),
     InstallDependencies(plugins::Plugin),
-    Uninstall(std::path::PathBuf),
+    RequestUninstall(std::path::PathBuf),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UninstallDialogChoice {
+    None,
+    Confirm,
+    Cancel,
+}
+
+/// 卸载插件的确认弹窗。返回用户在本帧做出的选择。
+fn uninstall_confirm_modal(ctx: &egui::Context, name: &str, busy: bool) -> UninstallDialogChoice {
+    let mut choice = UninstallDialogChoice::None;
+    egui::Modal::new(egui::Id::new("uninstall_plugin_modal"))
+        .frame(
+            egui::Frame::popup(&ctx.style())
+                .inner_margin(egui::Margin::same(20))
+                .corner_radius(12.0)
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    ctx.style().visuals.widgets.noninteractive.bg_stroke.color,
+                )),
+        )
+        .show(ctx, |ui| {
+            ui.set_min_width(380.0);
+            ui.horizontal(|ui| {
+                let (icon, _) =
+                    ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
+                ui.painter().circle_filled(
+                    icon.center(),
+                    18.0,
+                    egui::Color32::from_rgb(190, 66, 55),
+                );
+                ui.painter().text(
+                    icon.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "!",
+                    egui::FontId::proportional(22.0),
+                    egui::Color32::WHITE,
+                );
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.heading("卸载插件？");
+                    ui.add_space(3.0);
+                    ui.label(egui::RichText::new(name).strong());
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("将永久删除此插件目录及其中的文件。").weak());
+                });
+            });
+            ui.add_space(18.0);
+            ui.separator();
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(
+                            egui::RichText::new("确认卸载").color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(183, 57, 49)),
+                    )
+                    .clicked()
+                {
+                    choice = UninstallDialogChoice::Confirm;
+                }
+                if ui.button("取消").clicked() {
+                    choice = UninstallDialogChoice::Cancel;
+                }
+            });
+        });
+    choice
 }
 
 /// Renders the installed plugin table. Cell widths are derived from the column
@@ -734,7 +804,6 @@ fn installed_plugins_table(
     sort: &mut InstalledSort,
     column_widths: &mut [f32; 3],
     busy: bool,
-    pending_uninstall: &mut Option<std::path::PathBuf>,
 ) -> InstalledTableAction {
     let mut ordered_plugins: Vec<_> = list.iter().collect();
     sort_installed_plugins(&mut ordered_plugins, *sort);
@@ -880,29 +949,13 @@ fn installed_plugins_table(
                                         )
                                         .clicked()
                                     {
-                                        *pending_uninstall = Some(plugin.path.clone());
+                                        action = InstalledTableAction::RequestUninstall(
+                                            plugin.path.clone(),
+                                        );
                                     }
                                 });
                             });
                         ui.end_row();
-
-                        if pending_uninstall.as_ref() == Some(&plugin.path) {
-                            ui.label("");
-                            ui.label("将永久删除此插件目录及其中的文件。");
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(!busy, egui::Button::new("确认卸载"))
-                                    .clicked()
-                                {
-                                    action = InstalledTableAction::Uninstall(plugin.path.clone());
-                                    *pending_uninstall = None;
-                                }
-                                if ui.button("取消").clicked() {
-                                    *pending_uninstall = None;
-                                }
-                            });
-                            ui.end_row();
-                        }
                     }
                 });
         });
@@ -1367,7 +1420,6 @@ impl eframe::App for App {
                                     &mut self.installed_sort,
                                     &mut self.installed_widths,
                                     self.plugin_manager.busy,
-                                    &mut self.pending_uninstall,
                                 );
                                 match action {
                                     InstalledTableAction::None => {}
@@ -1380,11 +1432,36 @@ impl eframe::App for App {
                                             &plugin,
                                         );
                                     }
-                                    InstalledTableAction::Uninstall(path) => {
-                                        self.plugin_manager.uninstall(
-                                            std::path::Path::new(&self.settings.comfy_root),
-                                            &path,
-                                        );
+                                    InstalledTableAction::RequestUninstall(path) => {
+                                        self.pending_uninstall = Some(path);
+                                    }
+                                }
+                                if let Some(path) = self.pending_uninstall.clone() {
+                                    let name = list
+                                        .iter()
+                                        .find(|plugin| plugin.path == path)
+                                        .map(|plugin| plugin.name.clone());
+                                    match name {
+                                        None => self.pending_uninstall = None,
+                                        Some(name) => match uninstall_confirm_modal(
+                                            ui.ctx(),
+                                            &name,
+                                            self.plugin_manager.busy,
+                                        ) {
+                                            UninstallDialogChoice::None => {}
+                                            UninstallDialogChoice::Cancel => {
+                                                self.pending_uninstall = None;
+                                            }
+                                            UninstallDialogChoice::Confirm => {
+                                                self.pending_uninstall = None;
+                                                self.plugin_manager.uninstall(
+                                                    std::path::Path::new(
+                                                        &self.settings.comfy_root,
+                                                    ),
+                                                    &path,
+                                                );
+                                            }
+                                        },
                                     }
                                 }
                                 let widths = installed_widths_setting(self.installed_widths);
@@ -2237,6 +2314,141 @@ mod tests {
         }
     }
 
+    fn text_center(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+        output.shapes.iter().find_map(|clipped| {
+            if let egui::epaint::Shape::Text(shape) = &clipped.shape {
+                (shape.galley.text() == text).then(|| shape.pos + shape.galley.size() / 2.0)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn rendered_text(output: &egui::FullOutput) -> String {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(shape) => Some(shape.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn pointer_click_events(pos: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        vec![
+            vec![egui::Event::PointerMoved(pos)],
+            vec![button(true)],
+            vec![button(false)],
+        ]
+    }
+
+    #[test]
+    fn installed_plugin_uninstall_button_opens_confirmation_instead_of_uninstalling() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let path = std::path::PathBuf::from("demo-plugin");
+        let list = vec![plugins::Plugin {
+            name: "demo-plugin".into(),
+            path: path.clone(),
+            modified: Some(std::time::UNIX_EPOCH),
+            git: true,
+            requirements: Vec::new(),
+        }];
+        let mut sort = InstalledSort {
+            column: PluginSortColumn::Name,
+            descending: false,
+        };
+        let mut widths = [340.0_f32, 190.0, 480.0];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 600.0));
+        let mut run = |events: Vec<egui::Event>| -> (egui::FullOutput, InstalledTableAction) {
+            let mut action = InstalledTableAction::None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        action = installed_plugins_table(ui, &list, &mut sort, &mut widths, false);
+                    });
+                },
+            );
+            (output, action)
+        };
+        let (output, _) = run(Vec::new());
+        let button = text_center(&output, "卸载").expect("uninstall button rendered");
+        let mut action = None;
+        for events in pointer_click_events(button) {
+            action = Some(run(events).1);
+        }
+        assert!(
+            matches!(action, Some(InstalledTableAction::RequestUninstall(ref p)) if *p == path),
+            "clicking uninstall should only request confirmation"
+        );
+        let (output, _) = run(Vec::new());
+        let text = rendered_text(&output);
+        assert!(!text.contains("确认卸载"), "no inline confirmation row");
+        assert!(!text.contains("将永久删除"), "warning belongs in the modal");
+    }
+
+    #[test]
+    fn uninstall_confirmation_modal_renders_details_and_returns_choice() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let run =
+            |events: Vec<egui::Event>, busy: bool| -> (egui::FullOutput, UninstallDialogChoice) {
+                let mut choice = UninstallDialogChoice::None;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        choice = uninstall_confirm_modal(ctx, "demo-plugin", busy);
+                    },
+                );
+                (output, choice)
+            };
+        let _ = run(Vec::new(), false);
+        let (output, choice) = run(Vec::new(), false);
+        assert_eq!(choice, UninstallDialogChoice::None);
+        let text = rendered_text(&output);
+        assert!(text.contains("卸载插件？"), "modal heading shown: {text}");
+        assert!(text.contains("demo-plugin"), "plugin name shown");
+        assert!(
+            text.contains("将永久删除此插件目录及其中的文件。"),
+            "warning shown"
+        );
+        let cancel = text_center(&output, "取消").expect("cancel button rendered");
+        let confirm = text_center(&output, "确认卸载").expect("confirm button rendered");
+
+        let click = |pos: egui::Pos2, busy: bool| -> UninstallDialogChoice {
+            let mut last = run(Vec::new(), busy).1;
+            for events in pointer_click_events(pos) {
+                last = run(events, busy).1;
+            }
+            last
+        };
+        assert_eq!(
+            click(confirm, true),
+            UninstallDialogChoice::None,
+            "confirm is disabled while a plugin operation is running"
+        );
+        assert_eq!(click(cancel, false), UninstallDialogChoice::Cancel);
+        assert_eq!(click(confirm, false), UninstallDialogChoice::Confirm);
+    }
+
     #[test]
     fn installed_plugin_table_aligns_columns_without_zebra_stripes() {
         let ctx = egui::Context::default();
@@ -2264,7 +2476,6 @@ mod tests {
             descending: false,
         };
         let mut widths = [340.0_f32, 190.0, 480.0];
-        let mut pending = None;
         let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -2275,14 +2486,7 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let action = installed_plugins_table(
-                        ui,
-                        &list,
-                        &mut sort,
-                        &mut widths,
-                        false,
-                        &mut pending,
-                    );
+                    let action = installed_plugins_table(ui, &list, &mut sort, &mut widths, false);
                     assert!(matches!(action, InstalledTableAction::None));
                 });
             },
