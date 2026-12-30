@@ -296,6 +296,149 @@ fn settings_path_input(
     clicked
 }
 
+const CHUNK_THREAD_OPTIONS: [usize; 6] = [1, 2, 4, 8, 16, 32];
+
+fn parse_concurrency_input(input: &str) -> Option<usize> {
+    let text = input.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<usize>()
+        .ok()
+        .filter(|value| (1..=8).contains(value))
+}
+
+/// 同时下载文件数：下拉列表逐个列出 1 到 8，也可以直接输入数字。
+fn settings_concurrency_combo(ui: &mut egui::Ui, value: &mut usize) -> bool {
+    let width = ui.available_width().max(120.0);
+    let height = 42.0;
+    let popup_id = ui.make_persistent_id("settings_concurrency_popup");
+    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let arrow_width = 32.0;
+    let arrow_rect =
+        egui::Rect::from_min_max(egui::pos2(rect.max.x - arrow_width, rect.min.y), rect.max);
+    let edit_rect = egui::Rect::from_min_max(rect.min, egui::pos2(arrow_rect.min.x, rect.max.y));
+    let arrow_response = ui.interact(arrow_rect, popup_id.with("arrow"), egui::Sense::click());
+    if arrow_response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let visuals = if open {
+        ui.visuals().widgets.open
+    } else if arrow_response.hovered() {
+        ui.visuals().widgets.hovered
+    } else {
+        ui.visuals().widgets.inactive
+    };
+    ui.painter().rect(
+        rect,
+        visuals.corner_radius,
+        visuals.weak_bg_fill,
+        visuals.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let arrow_center = arrow_rect.center();
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(arrow_center.x - 5.0, arrow_center.y - 3.0),
+            egui::pos2(arrow_center.x + 5.0, arrow_center.y - 3.0),
+            egui::pos2(arrow_center.x, arrow_center.y + 3.0),
+        ],
+        visuals.fg_stroke.color,
+        egui::Stroke::NONE,
+    ));
+    let mut changed = false;
+    let buffer_id = popup_id.with("edit_buffer");
+    let mut text = ui
+        .memory(|m| m.data.get_temp::<String>(buffer_id))
+        .unwrap_or_else(|| value.to_string());
+    let text_color = visuals.fg_stroke.color;
+    let mut finished_editing = false;
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(edit_rect.shrink2(egui::vec2(6.0, 5.0))),
+        |ui| {
+            let response = ui.add_sized(
+                ui.available_size(),
+                egui::TextEdit::singleline(&mut text)
+                    .frame(false)
+                    .horizontal_align(egui::Align::Center)
+                    .vertical_align(egui::Align::Center)
+                    .char_limit(1)
+                    .text_color(text_color),
+            );
+            if response.gained_focus() {
+                // 聚焦时清空旧值，直接输入新数字即可覆盖。
+                text.clear();
+                ui.memory_mut(|m| {
+                    m.data.insert_temp(buffer_id, String::new());
+                });
+            }
+            if response.changed() {
+                ui.memory_mut(|m| m.data.insert_temp(buffer_id, text.clone()));
+                if let Some(parsed) = parse_concurrency_input(&text) {
+                    if parsed != *value {
+                        *value = parsed;
+                        changed = true;
+                    }
+                }
+            }
+            if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                response.surrender_focus();
+                finished_editing = true;
+            } else if response.lost_focus() {
+                finished_editing = true;
+            }
+        },
+    );
+    if finished_editing {
+        ui.memory_mut(|m| m.data.remove::<String>(buffer_id));
+    }
+    if arrow_response.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    let anchor = ui.interact(rect, popup_id.with("anchor"), egui::Sense::hover());
+    egui::popup::popup_below_widget(
+        ui,
+        popup_id,
+        &anchor,
+        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            for option in 1..=8 {
+                if ui
+                    .selectable_label(*value == option, option.to_string())
+                    .clicked()
+                {
+                    if *value != option {
+                        *value = option;
+                        changed = true;
+                    }
+                    ui.memory_mut(|m| {
+                        m.data.remove::<String>(buffer_id);
+                        m.close_popup();
+                    });
+                }
+            }
+        },
+    );
+    changed
+}
+
+/// 单文件分块线程数：仅提供 1、2、4、8、16、32 六档。
+fn settings_chunk_threads_combo(ui: &mut egui::Ui, value: &mut usize) {
+    let width = ui.available_width().max(120.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 42.0;
+        egui::ComboBox::from_id_salt("settings_chunk_threads")
+            .width(width)
+            .selected_text(value.to_string())
+            .show_ui(ui, |ui| {
+                for option in CHUNK_THREAD_OPTIONS {
+                    ui.selectable_value(value, option, option.to_string());
+                }
+            });
+    });
+}
+
 fn search_priority_combo(ui: &mut egui::Ui, priority: &mut usize) {
     const PLATFORMS: [&str; 3] = ["Hugging Face", "魔塔", "Civitai"];
     egui::ComboBox::from_id_salt("settings_search_priority")
@@ -1925,12 +2068,16 @@ impl eframe::App for App {
                                 |ui| {
                                     ui.columns(2, |columns| {
                                         columns[0].label(egui::RichText::new("同时下载文件数").strong());
-                                        let left_width = columns[0].available_width();
-                                        columns[0].add_sized([left_width, 42.0], egui::DragValue::new(&mut self.settings.concurrency).range(1..=8).speed(0.1));
+                                        let _ = settings_concurrency_combo(
+                                            &mut columns[0],
+                                            &mut self.settings.concurrency,
+                                        );
                                         columns[0].label("控制并行下载的文件数量。");
                                         columns[1].label(egui::RichText::new("单文件分块线程数").strong());
-                                        let right_width = columns[1].available_width();
-                                        columns[1].add_sized([right_width, 42.0], egui::DragValue::new(&mut self.settings.chunk_threads).range(1..=crate::download::MAX_SEGMENT_THREADS).speed(0.1));
+                                        settings_chunk_threads_combo(
+                                            &mut columns[1],
+                                            &mut self.settings.chunk_threads,
+                                        );
                                         columns[1].label("仅对支持 Range 的大文件生效。");
                                     });
                                     ui.add_space(8.0);
@@ -2868,6 +3015,83 @@ mod tests {
     }
 
     #[test]
+    fn concurrency_input_accepts_only_one_to_eight() {
+        for value in 1..=8 {
+            assert_eq!(parse_concurrency_input(&value.to_string()), Some(value));
+        }
+        for invalid in ["", " ", "0", "9", "10", "a", "-1", "4.0"] {
+            assert_eq!(parse_concurrency_input(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn chunk_thread_options_offer_six_choices() {
+        assert_eq!(CHUNK_THREAD_OPTIONS, [1, 2, 4, 8, 16, 32]);
+    }
+
+    fn concurrency_combo_harness(
+        ctx: &egui::Context,
+        value: &mut usize,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 360.0));
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(200.0, 42.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        let _ = settings_concurrency_combo(ui, value);
+                    });
+                });
+            },
+        )
+    }
+
+    #[test]
+    fn concurrency_combo_lists_one_to_eight_and_selects_clicked_value() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut value = 4usize;
+        concurrency_combo_harness(&ctx, &mut value, Vec::new());
+        let arrow = egui::pos2(20.0 + 200.0 - 16.0, 20.0 + 21.0);
+        for events in pointer_click_events(arrow) {
+            concurrency_combo_harness(&ctx, &mut value, events);
+        }
+        let opened = concurrency_combo_harness(&ctx, &mut value, Vec::new());
+        for option in 1..=8 {
+            assert!(
+                text_center(&opened, &option.to_string()).is_some(),
+                "dropdown should list {option}"
+            );
+        }
+        let eight = text_center(&opened, "8").expect("dropdown should list 8");
+        for events in pointer_click_events(eight) {
+            concurrency_combo_harness(&ctx, &mut value, events);
+        }
+        assert_eq!(value, 8);
+    }
+
+    #[test]
+    fn concurrency_combo_accepts_typed_value_after_focus() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut value = 4usize;
+        concurrency_combo_harness(&ctx, &mut value, Vec::new());
+        let edit = egui::pos2(100.0, 41.0);
+        for events in pointer_click_events(edit) {
+            concurrency_combo_harness(&ctx, &mut value, events);
+        }
+        concurrency_combo_harness(&ctx, &mut value, vec![egui::Event::Text("6".into())]);
+        assert_eq!(value, 6);
+    }
+
+    #[test]
     fn settings_cards_keep_one_width_and_do_not_overflow() {
         for width in [1100.0_f32, 700.0] {
             let ctx = egui::Context::default();
@@ -2876,8 +3100,8 @@ mod tests {
             let mut directory = "D:\\ksn\\Downloads".to_owned();
             let mut priority = 0usize;
             let mut hf_mirror = false;
-            let mut concurrency = 4u32;
-            let mut chunk_threads = 4u32;
+            let mut concurrency = 4usize;
+            let mut chunk_threads = 4usize;
             let mut secret = String::new();
             let mut revealed = false;
             let mut dark = false;
@@ -2954,23 +3178,17 @@ mod tests {
                                                         egui::RichText::new("同时下载文件数")
                                                             .strong(),
                                                     );
-                                                    let left =
-                                                        columns[0].available_width();
-                                                    columns[0].add_sized(
-                                                        [left, 42.0],
-                                                        egui::DragValue::new(&mut concurrency)
-                                                            .range(1..=8),
+                                                    let _ = settings_concurrency_combo(
+                                                        &mut columns[0],
+                                                        &mut concurrency,
                                                     );
                                                     columns[1].label(
                                                         egui::RichText::new("单文件分块线程数")
                                                             .strong(),
                                                     );
-                                                    let right =
-                                                        columns[1].available_width();
-                                                    columns[1].add_sized(
-                                                        [right, 42.0],
-                                                        egui::DragValue::new(&mut chunk_threads)
-                                                            .range(1..=crate::download::MAX_SEGMENT_THREADS),
+                                                    settings_chunk_threads_combo(
+                                                        &mut columns[1],
+                                                        &mut chunk_threads,
                                                     );
                                                 });
                                             },

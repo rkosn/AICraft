@@ -296,8 +296,8 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | `search_civitai` | true | 同上 |
 | `search_priority` | 0 | 0–2，对应优先平台 |
 | `directory` | `%USERPROFILE%\Downloads` | 必须为绝对路径；保存时去除首尾空白 |
-| `concurrency` | 3 | 1–8 |
-| `chunk_threads` | 4 | 1–32 |
+| `concurrency` | 3 | 1–8；设置页为下拉框，逐项列出 1–8，也可直接输入数字 |
+| `chunk_threads` | 4 | 1–32；设置页下拉框提供 1、2、4、8、16、32 六档 |
 | `hf_mirror` | false | 开启后将 `https://huggingface.co` 下载地址改写为 `https://hf-mirror.com` |
 | `dark` | false | 亮/暗主题 |
 | `comfy_root` | 空 | 非空时必须存在 `main.py` 或 `ComfyUI/main.py` |
@@ -417,7 +417,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 ## 7. 测试与验收
 
-### 7.1 自动化测试分布（当前 124 项通过，2 项忽略）
+### 7.1 自动化测试分布（当前 128 项通过，2 项忽略）
 
 | 模块 | 测试数 | 覆盖重点 |
 | --- | --- | --- |
@@ -427,7 +427,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | `plugins.rs` | 13 | 仓库校验、搜索地址、安装/更新命令、取消、代理、输出与失败归纳、已安装扫描 |
 | `credentials.rs` | 8 | v2 往返与篡改检测、v1 升级、Git 代理迁移、清除文件、校验端点与状态标签、DPAPI 探测测试 |
 | `settings.rs` | 11 | 默认值、校验、列宽迁移、Git 代理校验、日志追加 |
-| `lib.rs` | 30 | 页面、凭据交互、插件页状态、设置卡片、日志查看等 |
+| `lib.rs` | 34 | 页面、凭据交互、插件页状态、设置卡片、日志查看、并发下拉框交互等 |
 | `window.rs` | 4 | 工作区居中与边界钳制 |
 | `theme.rs` | 1 | 亮暗主题表面区分 |
 
