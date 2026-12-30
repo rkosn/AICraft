@@ -1479,9 +1479,20 @@ fn tag_file(target: &Path) -> PathBuf {
 }
 
 fn download_url(original: &str) -> String {
-    let Ok(url) = reqwest::Url::parse(original) else {
+    let Ok(mut url) = reqwest::Url::parse(original) else {
         return original.into();
     };
+    if matches!(url.host_str(), Some("civitai.com" | "www.civitai.com")) {
+        let host = if url.host_str() == Some("www.civitai.com") {
+            "www.civitai.red"
+        } else {
+            "civitai.red"
+        };
+        if url.set_host(Some(host)).is_ok() {
+            return url.into();
+        }
+        return original.into();
+    }
     if !matches!(url.host_str(), Some("modelscope.cn" | "www.modelscope.cn")) {
         return original.into();
     }
@@ -1742,6 +1753,7 @@ async fn transfer_authenticated(
         }
         let source = task_source(&task.url);
         let client = reqwest::Client::builder()
+            .user_agent(crate::USER_AGENT)
             .build()
             .map_err(|e| e.to_string())?;
         let mut url = download_url(&task.url);
@@ -2892,8 +2904,70 @@ mod tests {
         assert_eq!(download_url(sdk), sdk);
         assert_eq!(
             download_url("https://civitai.com/api/download/models/123"),
-            "https://civitai.com/api/download/models/123"
+            "https://civitai.red/api/download/models/123"
         );
+    }
+
+    #[test]
+    fn civitai_downloads_use_red_mirror_host() {
+        assert_eq!(
+            download_url(
+                "https://civitai.com/api/download/models/123?type=Model&format=SafeTensor"
+            ),
+            "https://civitai.red/api/download/models/123?type=Model&format=SafeTensor"
+        );
+        assert_eq!(
+            download_url("https://www.civitai.com/api/download/models/123"),
+            "https://www.civitai.red/api/download/models/123"
+        );
+        let rewritten = download_url("https://civitai.com/api/download/models/123");
+        assert_eq!(
+            add_civitai_token(&rewritten, "secret").unwrap(),
+            "https://civitai.red/api/download/models/123?token=secret"
+        );
+    }
+
+    #[tokio::test]
+    async fn downloads_send_browser_user_agent() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 4096];
+            let count = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..count]).to_lowercase();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc")
+                .unwrap();
+            request
+        });
+        let directory =
+            std::env::temp_dir().join(format!("aicraft-ua-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("model.bin");
+        let task = Task {
+            name: "model.bin".into(),
+            url: format!("http://{address}/model"),
+            target: target.clone(),
+            state: State::Queued,
+            received: 0,
+            total: Some(3),
+            sha256: None,
+            overwrite: false,
+            chunk_threads: 1,
+            error: None,
+            speed: 0.0,
+        };
+        let (tx, _rx) = mpsc::channel();
+        let result = transfer(0, &task, &AtomicU8::new(0), &tx).await.unwrap();
+        assert_eq!(result, State::Complete);
+        let request = server.join().unwrap();
+        assert!(
+            request.contains("user-agent: mozilla/5.0"),
+            "CDN may blacklist non-browser user agents, got request: {request}"
+        );
+        fs::remove_file(target).unwrap();
+        fs::remove_dir(directory).unwrap();
     }
 
     #[tokio::test]

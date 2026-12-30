@@ -109,6 +109,7 @@ pub fn start_validation(
 async fn validate(credentials: &Credentials) -> [CredentialStatus; 3] {
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
+        .user_agent(crate::USER_AGENT)
         .build()
     {
         Ok(client) => client,

@@ -65,6 +65,7 @@ fn client_with_credentials(
 ) -> Result<Client, String> {
     Client::builder()
         .timeout(timeout)
+        .user_agent(crate::USER_AGENT)
         .build()
         .map_err(|error| error.to_string())
 }
@@ -528,7 +529,11 @@ pub fn start_repository_authenticated(
                 });
                 return;
             }
-            let client = match Client::builder().timeout(Duration::from_secs(60)).build() {
+            let client = match Client::builder()
+                .timeout(Duration::from_secs(60))
+                .user_agent(crate::USER_AGENT)
+                .build()
+            {
                 Ok(client) => client,
                 Err(error) => {
                     for source in sources {
@@ -598,7 +603,7 @@ pub fn start_repository_authenticated(
 async fn run_search(query: String, tx: Sender<SearchResult>, credentials: Credentials) {
     let client = match Client::builder()
         .timeout(Duration::from_secs(25))
-        .user_agent("AICraft/0.1")
+        .user_agent(crate::USER_AGENT)
         .build()
     {
         Ok(client) => client,

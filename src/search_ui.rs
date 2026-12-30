@@ -6,6 +6,16 @@ use eframe::egui::{self, Color32, Layout, RichText, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
+fn search_input(ui: &mut egui::Ui, query: &mut String) -> egui::Response {
+    ui.add_sized(
+        [ui.available_width(), 28.0],
+        egui::TextEdit::singleline(query)
+            .frame(false)
+            .vertical_align(egui::Align::Center)
+            .hint_text("搜索模型名称、仓库或文件名"),
+    )
+}
+
 fn source_enabled(source: Source, settings: &crate::settings::Settings) -> bool {
     match source {
         Source::HuggingFace => settings.search_huggingface,
@@ -175,12 +185,7 @@ impl SearchUi {
                                 ],
                                 egui::Stroke::new(1.6_f32, crate::theme::accent()),
                             );
-                            let input = ui.add_sized(
-                                [ui.available_width(), 24.0],
-                                egui::TextEdit::singleline(&mut self.query)
-                                    .frame(false)
-                                    .hint_text("搜索模型名称、仓库或文件名"),
-                            );
+                            let input = search_input(ui, &mut self.query);
                             submit =
                                 input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         });
@@ -651,6 +656,50 @@ mod tests {
                 "empty state should stay compact, got {height}px"
             );
         }
+    }
+
+    #[test]
+    fn search_input_text_is_vertically_centered_within_field() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut query = String::new();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+        let mut field_rect = egui::Rect::NOTHING;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        field_rect = search_input(ui, &mut query).rect;
+                    });
+                });
+            },
+        );
+        let hint = "搜索模型名称、仓库或文件名";
+        let (pos, size) = output
+            .shapes
+            .iter()
+            .find_map(|clipped| {
+                if let egui::epaint::Shape::Text(shape) = &clipped.shape {
+                    (shape.galley.text() == hint).then(|| (shape.pos, shape.galley.size()))
+                } else {
+                    None
+                }
+            })
+            .expect("search hint text should render");
+        let center = pos.y + size.y / 2.0;
+        assert!(
+            (center - field_rect.center().y).abs() < 1.5,
+            "search text center {center} should align with field center {}",
+            field_rect.center().y
+        );
+        assert!(
+            pos.y >= field_rect.top() - 0.5 && pos.y + size.y <= field_rect.bottom() + 0.5,
+            "search text {pos:?} size {size:?} should fit inside field {field_rect:?}"
+        );
     }
 
     #[test]

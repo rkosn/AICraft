@@ -10,6 +10,9 @@ mod theme;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
+/// 部分 CDN（如魔塔 LFS）会拒绝 reqwest 的默认 UA，统一使用常见浏览器标识。
+pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
 pub(crate) fn resizable_table_header(
     ui: &mut egui::Ui,
     title: &str,
