@@ -585,6 +585,10 @@ fn left_cell(ui: &mut egui::Ui, width: f32, text: &str) -> egui::Response {
         Vec2::new(width, 32.0),
         Layout::left_to_right(egui::Align::Center),
         |ui| {
+            // Keep the cell at the full column width even when the text is short;
+            // otherwise egui advances the row cursor by the content width and the
+            // following columns shift left per row.
+            ui.set_min_size(Vec2::new(width, 32.0));
             ui.add_space(12.0);
             ui.add(
                 egui::Label::new(RichText::new(text).strong())
@@ -876,15 +880,34 @@ mod tests {
         })
     }
 
+    fn text_shapes(output: &egui::FullOutput, text: &str) -> Vec<(f32, f32, egui::Pos2)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| {
+                if let egui::epaint::Shape::Text(shape) = &clipped.shape {
+                    (shape.galley.text() == text)
+                        .then(|| (shape.pos.x, shape.galley.size().x, shape.pos))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     #[test]
-    fn search_filename_cells_are_left_aligned() {
+    fn search_filename_cells_are_left_aligned_and_columns_stay_on_grid() {
         let ctx = egui::Context::default();
         ctx.set_style(crate::theme::style(&ctx, false));
         let mut settings = crate::settings::Settings::default();
         let credentials = crate::search::Credentials::default();
+        let short = sample_search_file("a.safetensors");
+        let long = sample_search_file(
+            "a-very-long-file-name-that-pushes-past-the-column-edge.safetensors",
+        );
         let mut search = SearchUi {
             submitted: "qwen".into(),
-            files: vec![sample_search_file("a.safetensors")],
+            files: vec![short, long],
             ..Default::default()
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
@@ -899,33 +922,72 @@ mod tests {
                 });
             },
         );
-        let name = output
-            .shapes
-            .iter()
-            .find_map(|clipped| {
-                if let egui::epaint::Shape::Text(shape) = &clipped.shape {
-                    (shape.galley.text() == "a.safetensors").then_some(shape.pos.x)
-                } else {
-                    None
-                }
-            })
-            .expect("filename cell should render");
-        let header_center = output
-            .shapes
-            .iter()
-            .find_map(|clipped| {
-                if let egui::epaint::Shape::Text(shape) = &clipped.shape {
-                    (shape.galley.text() == "文件名")
-                        .then(|| shape.pos.x + shape.galley.size().x / 2.0)
-                } else {
-                    None
-                }
-            })
-            .expect("filename header should render");
+        let header = |title: &str| {
+            let (x, width, _) = text_shapes(&output, title)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("header {title} should render"));
+            x + width / 2.0
+        };
+        let filename_x = |output: &egui::FullOutput, prefix: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| {
+                    if let egui::epaint::Shape::Text(shape) = &clipped.shape {
+                        shape
+                            .galley
+                            .text()
+                            .starts_with(prefix)
+                            .then_some((shape.pos.x, shape.pos.y))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| panic!("filename {prefix} should render"))
+        };
+        let header_y = text_shapes(&output, "文件名")[0].2.y;
+        for prefix in ["a.safetensors", "a-very-long-file-name"] {
+            let (x, y) = filename_x(&output, prefix);
+            assert!(
+                x < 60.0 && x < header("文件名") - 80.0,
+                "filename cell should hug the left edge, got x={x}"
+            );
+            assert!(y > header_y, "filename should be below header");
+        }
+        let short_x = filename_x(&output, "a.safetensors").0;
+        let long_x = filename_x(&output, "a-very-long-file-name").0;
         assert!(
-            name < 60.0 && name < header_center - 80.0,
-            "filename cell should hug the left edge, got x={name}, header center={header_center}"
+            (short_x - long_x).abs() < 0.5,
+            "filename cells should start at the same x, got {short_x} and {long_x}"
         );
+        for title in ["模型 / 仓库", "来源", "大小", "匹配"] {
+            let center = header(title);
+            let shapes: Vec<_> = match title {
+                "模型 / 仓库" => text_shapes(&output, "qwen · org/qwen"),
+                "来源" => text_shapes(&output, "Hugging Face"),
+                "大小" => text_shapes(&output, "2.00 MB"),
+                _ => text_shapes(&output, "90%"),
+            }
+            .into_iter()
+            .filter(|(_, _, pos)| pos.y > header_y)
+            .collect();
+            assert_eq!(shapes.len(), 2, "column {title} should render in both rows");
+            let first_x = shapes[0].0;
+            assert!(
+                (shapes[1].0 - first_x).abs() < 0.5,
+                "column {title} should start at the same x in every row, got {first_x} and {}",
+                shapes[1].0
+            );
+            for (x, width, pos) in shapes {
+                let cell_center = x + width / 2.0;
+                assert!(
+                    (cell_center - center).abs() < 1.5,
+                    "column {title} cell center {cell_center} (y={}) should match header center {center}",
+                    pos.y
+                );
+            }
+        }
     }
 
     #[test]
