@@ -46,6 +46,7 @@ dependencies = [
  "ico",
  "image",
  "percent-encoding",
+ "raw-window-handle",
  "reqwest",
  "serde",
  "serde_json",

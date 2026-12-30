@@ -17,6 +17,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             configure_fonts(&cc.egui_ctx);
+            aicraft::window::center_on_startup(cc);
             Ok(Box::new(aicraft::App::default()))
         }),
     )

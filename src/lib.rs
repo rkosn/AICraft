@@ -7,6 +7,7 @@ pub mod search;
 mod search_ui;
 pub mod settings;
 mod theme;
+pub mod window;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
