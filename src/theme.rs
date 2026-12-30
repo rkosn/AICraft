@@ -44,6 +44,46 @@ pub fn row_divider(dark: bool) -> Color32 {
     }
 }
 
+pub fn plugin_log_bg(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(22, 28, 34)
+    } else {
+        Color32::from_rgb(227, 236, 242)
+    }
+}
+
+pub fn plugin_log_border(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(74, 92, 106)
+    } else {
+        Color32::from_rgb(156, 180, 195)
+    }
+}
+
+pub fn success(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(98, 202, 142)
+    } else {
+        Color32::from_rgb(24, 124, 72)
+    }
+}
+
+pub fn danger(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(244, 130, 120)
+    } else {
+        Color32::from_rgb(183, 57, 49)
+    }
+}
+
+pub fn warning(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(232, 182, 88)
+    } else {
+        Color32::from_rgb(164, 104, 14)
+    }
+}
+
 pub fn marquee_fill() -> Color32 {
     // Windows Explorer style translucent blue drag rectangle.
     Color32::from_rgba_unmultiplied(0, 120, 212, 48)
@@ -148,6 +188,13 @@ mod tests {
             assert_ne!(table_hover(dark), table_stripe(dark));
             assert_ne!(row_divider(dark), Color32::WHITE);
             assert_ne!(row_divider(dark), table_selected(dark));
+            let visuals = style(&ctx, dark).visuals;
+            assert_ne!(plugin_log_bg(dark), visuals.panel_fill);
+            assert_ne!(plugin_log_bg(dark), visuals.window_fill);
+            assert_ne!(plugin_log_border(dark), plugin_log_bg(dark));
+            assert_ne!(success(dark), danger(dark));
+            assert_ne!(success(dark), warning(dark));
+            assert_ne!(danger(dark), warning(dark));
         }
         assert_eq!(marquee_fill().a(), 48);
         assert_ne!(marquee_stroke(), Color32::WHITE);

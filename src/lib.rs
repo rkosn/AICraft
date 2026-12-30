@@ -529,38 +529,38 @@ fn is_plugin_search_summary(message: &str) -> bool {
     message.starts_with("找到 ") && message.ends_with(" 个仓库")
 }
 
-/// 操作成功后写入 message 的完成提示，不再在界面上常驻显示。
-fn is_plugin_completion_message(message: &str) -> bool {
-    matches!(
-        message,
-        "插件已卸载" | "Git 操作完成" | "Git 操作已取消" | "已取消"
-    ) || message.starts_with("Python 依赖安装完成：")
-        || message.starts_with("插件及 Python 依赖安装完成：")
-}
-
-/// 底部活动面板需要显示的状态文字：搜索摘要和完成提示不显示，错误与进行中提示保留。
+/// 底部日志区显示的状态文字：搜索摘要不显示，进行中、成功和失败原因都保留。
 fn plugin_status_message(manager: &plugins::Manager) -> Option<&str> {
     let message = manager.message.as_deref()?;
-    if is_plugin_search_summary(message) || is_plugin_completion_message(message) {
-        None
-    } else {
-        Some(message)
-    }
+    (!is_plugin_search_summary(message)).then_some(message)
 }
 
 fn plugin_activity_visible(manager: &plugins::Manager) -> bool {
-    manager.busy || !manager.output.is_empty() || plugin_status_message(manager).is_some()
+    manager.busy
+        || !manager.output.is_empty()
+        || manager.outcome.is_some()
+        || plugin_status_message(manager).is_some()
 }
 
-/// 插件页底部的活动面板：安装/卸载进度条、当前状态和 Git / Python 日志。
+/// 插件页底部的任务日志面板：进度条、成功/失败提示和 Git / Python 日志。
 fn plugin_activity_panel(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
-    ui.add_space(8.0);
-    let status = plugin_status_message(manager).map(str::to_owned);
+    let dark = ui.visuals().dark_mode;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("插件任务日志").strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if manager.busy && manager.can_cancel() && ui.button("取消操作").clicked() {
+                manager.cancel_git();
+            }
+        });
+    });
     if manager.busy {
+        let status = plugin_status_message(manager)
+            .unwrap_or("正在处理…")
+            .to_owned();
         ui.horizontal(|ui| {
             ui.spinner();
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new(status.as_deref().unwrap_or("正在处理…")).strong());
+                ui.label(egui::RichText::new(status).strong());
                 if let Some(progress) = &manager.progress {
                     ui.label(egui::RichText::new(progress).weak());
                     if let Some(percent) = plugins::progress_percent(progress) {
@@ -568,14 +568,26 @@ fn plugin_activity_panel(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
                     }
                 }
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if manager.can_cancel() && ui.button("取消操作").clicked() {
-                    manager.cancel_git();
-                }
-            });
         });
-    } else if let Some(status) = &status {
-        ui.label(egui::RichText::new(status).strong());
+    } else if let Some(outcome) = &manager.outcome {
+        let (text, color) = match outcome.kind {
+            plugins::OutcomeKind::Success => (
+                format!("成功：{}", outcome.message),
+                crate::theme::success(dark),
+            ),
+            plugins::OutcomeKind::Failed => (
+                format!("失败：{}", outcome.message),
+                crate::theme::danger(dark),
+            ),
+            plugins::OutcomeKind::Cancelled => ("已取消".to_owned(), crate::theme::warning(dark)),
+        };
+        ui.label(egui::RichText::new(text).strong().color(color));
+    } else if let Some(status) = plugin_status_message(manager) {
+        ui.label(
+            egui::RichText::new(format!("失败：{status}"))
+                .strong()
+                .color(crate::theme::danger(dark)),
+        );
     }
     if !manager.output.is_empty() {
         ui.add_space(4.0);
@@ -594,6 +606,172 @@ fn plugin_activity_panel(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
                     });
             });
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PluginActionKind {
+    Update,
+    Dependencies,
+    Uninstall,
+}
+
+impl PluginActionKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Update => "更新",
+            Self::Dependencies => "依赖安装",
+            Self::Uninstall => "卸载",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingPluginAction {
+    kind: PluginActionKind,
+    plugin: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PluginNotice {
+    title: String,
+    plugin: String,
+    message: String,
+    kind: plugins::OutcomeKind,
+}
+
+impl PluginNotice {
+    fn new(action: PendingPluginAction, outcome: plugins::OperationOutcome) -> Self {
+        let (suffix, detail) = match outcome.kind {
+            plugins::OutcomeKind::Success => {
+                let detail = match action.kind {
+                    PluginActionKind::Update => "插件已更新到最新版本。".to_owned(),
+                    PluginActionKind::Uninstall => "插件目录及其文件已删除。".to_owned(),
+                    PluginActionKind::Dependencies => outcome.message.clone(),
+                };
+                ("成功", detail)
+            }
+            plugins::OutcomeKind::Failed => ("失败", outcome.message.clone()),
+            plugins::OutcomeKind::Cancelled => ("已取消", "操作已取消。".to_owned()),
+        };
+        Self {
+            title: format!("{}{suffix}", action.kind.label()),
+            plugin: action.plugin,
+            message: detail,
+            kind: outcome.kind,
+        }
+    }
+}
+
+/// 已安装插件操作结束后：如果操作没有真正启动（同步校验失败），也生成失败弹窗。
+fn settle_plugin_action(
+    pending: &mut Option<PendingPluginAction>,
+    manager: &plugins::Manager,
+    notice: &mut Option<PluginNotice>,
+) {
+    if manager.busy {
+        return;
+    }
+    let Some(action) = pending.take() else {
+        return;
+    };
+    let outcome = manager
+        .outcome
+        .clone()
+        .unwrap_or_else(|| plugins::OperationOutcome {
+            kind: plugins::OutcomeKind::Failed,
+            message: manager
+                .message
+                .clone()
+                .unwrap_or_else(|| "操作未能开始".into()),
+        });
+    *notice = Some(PluginNotice::new(action, outcome));
+}
+
+/// 显示更新、依赖安装、卸载的结果弹窗；返回 true 表示用户关闭了弹窗。
+fn plugin_notice_modal(ctx: &egui::Context, notice: &PluginNotice) -> bool {
+    let dark = ctx.style().visuals.dark_mode;
+    let mut dismissed = false;
+    let modal = egui::Modal::new(egui::Id::new("plugin_notice_modal"))
+        .frame(
+            egui::Frame::popup(&ctx.style())
+                .inner_margin(egui::Margin::same(20))
+                .corner_radius(12.0)
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    ctx.style().visuals.widgets.noninteractive.bg_stroke.color,
+                )),
+        )
+        .show(ctx, |ui| {
+            ui.set_min_width(380.0);
+            ui.horizontal(|ui| {
+                let (icon, _) =
+                    ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
+                let center = icon.center();
+                match notice.kind {
+                    plugins::OutcomeKind::Success => {
+                        ui.painter()
+                            .circle_filled(center, 18.0, crate::theme::success(dark));
+                        let stroke = egui::Stroke::new(2.5_f32, egui::Color32::WHITE);
+                        ui.painter().line_segment(
+                            [
+                                center + egui::vec2(-8.0, 0.0),
+                                center + egui::vec2(-2.5, 5.5),
+                            ],
+                            stroke,
+                        );
+                        ui.painter().line_segment(
+                            [
+                                center + egui::vec2(-2.5, 5.5),
+                                center + egui::vec2(8.0, -5.5),
+                            ],
+                            stroke,
+                        );
+                    }
+                    plugins::OutcomeKind::Failed => {
+                        ui.painter().circle_filled(
+                            center,
+                            18.0,
+                            egui::Color32::from_rgb(190, 66, 55),
+                        );
+                        ui.painter().text(
+                            center,
+                            egui::Align2::CENTER_CENTER,
+                            "!",
+                            egui::FontId::proportional(22.0),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                    plugins::OutcomeKind::Cancelled => {
+                        ui.painter()
+                            .circle_filled(center, 18.0, crate::theme::warning(dark));
+                        ui.painter().text(
+                            center,
+                            egui::Align2::CENTER_CENTER,
+                            "!",
+                            egui::FontId::proportional(22.0),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                }
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.heading(&notice.title);
+                    ui.add_space(3.0);
+                    ui.label(egui::RichText::new(&notice.plugin).strong());
+                    ui.add_space(4.0);
+                    ui.label(&notice.message);
+                });
+            });
+            ui.add_space(18.0);
+            ui.separator();
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("确定").clicked() {
+                    dismissed = true;
+                }
+            });
+        });
+    dismissed || modal.should_close()
 }
 
 // Visual polish adapted from unslop by Damir Sokolovsky, CC BY 4.0.
@@ -708,6 +886,8 @@ pub struct App {
     installed_sort: InstalledSort,
     installed_widths: [f32; 3],
     pending_uninstall: Option<std::path::PathBuf>,
+    plugin_pending_action: Option<PendingPluginAction>,
+    plugin_notice: Option<PluginNotice>,
     path_picker: Option<PathPicker>,
 }
 
@@ -1091,6 +1271,8 @@ impl Default for App {
             },
             installed_widths,
             pending_uninstall: None,
+            plugin_pending_action: None,
+            plugin_notice: None,
             path_picker: None,
         }
     }
@@ -1148,6 +1330,11 @@ impl eframe::App for App {
         self.downloads.poll(ctx);
         if self.plugin_manager.poll(ctx) {
             self.plugin_list = None;
+            settle_plugin_action(
+                &mut self.plugin_pending_action,
+                &self.plugin_manager,
+                &mut self.plugin_notice,
+            );
         }
         sync_theme(ctx, self.settings.dark, &mut self.initialized);
         egui::SidePanel::left("navigation")
@@ -1331,8 +1518,19 @@ impl eframe::App for App {
                     );
                     ui.add_space(10.0);
                     if plugin_activity_visible(&self.plugin_manager) {
+                        let dark = ui.visuals().dark_mode;
                         egui::TopBottomPanel::bottom("plugin_activity_panel")
-                            .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+                            .show_separator_line(false)
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(crate::theme::plugin_log_bg(dark))
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        crate::theme::plugin_log_border(dark),
+                                    ))
+                                    .corner_radius(10.0)
+                                    .inner_margin(egui::Margin::symmetric(14, 10)),
+                            )
                             .default_height(260.0)
                             .show_inside(ui, |ui| {
                                 plugin_activity_panel(ui, &mut self.plugin_manager);
@@ -1451,12 +1649,30 @@ impl eframe::App for App {
                                 match action {
                                     InstalledTableAction::None => {}
                                     InstalledTableAction::Update(plugin) => {
+                                        self.plugin_pending_action = Some(PendingPluginAction {
+                                            kind: PluginActionKind::Update,
+                                            plugin: plugin.name.clone(),
+                                        });
                                         self.plugin_manager.update(&plugin);
+                                        settle_plugin_action(
+                                            &mut self.plugin_pending_action,
+                                            &self.plugin_manager,
+                                            &mut self.plugin_notice,
+                                        );
                                     }
                                     InstalledTableAction::InstallDependencies(plugin) => {
+                                        self.plugin_pending_action = Some(PendingPluginAction {
+                                            kind: PluginActionKind::Dependencies,
+                                            plugin: plugin.name.clone(),
+                                        });
                                         self.plugin_manager.install_dependencies(
                                             std::path::Path::new(&self.settings.comfy_python),
                                             &plugin,
+                                        );
+                                        settle_plugin_action(
+                                            &mut self.plugin_pending_action,
+                                            &self.plugin_manager,
+                                            &mut self.plugin_notice,
                                         );
                                     }
                                     InstalledTableAction::RequestUninstall(path) => {
@@ -1481,11 +1697,21 @@ impl eframe::App for App {
                                             }
                                             UninstallDialogChoice::Confirm => {
                                                 self.pending_uninstall = None;
+                                                self.plugin_pending_action =
+                                                    Some(PendingPluginAction {
+                                                        kind: PluginActionKind::Uninstall,
+                                                        plugin: name.clone(),
+                                                    });
                                                 self.plugin_manager.uninstall(
                                                     std::path::Path::new(
                                                         &self.settings.comfy_root,
                                                     ),
                                                     &path,
+                                                );
+                                                settle_plugin_action(
+                                                    &mut self.plugin_pending_action,
+                                                    &self.plugin_manager,
+                                                    &mut self.plugin_notice,
                                                 );
                                             }
                                         },
@@ -1810,6 +2036,11 @@ impl eframe::App for App {
                     ui.label("此页面功能待实现");
                 }
             });
+        if let Some(notice) = self.plugin_notice.clone() {
+            if plugin_notice_modal(ctx, &notice) {
+                self.plugin_notice = None;
+            }
+        }
     }
 }
 
@@ -1995,36 +2226,213 @@ mod tests {
     }
 
     #[test]
-    fn plugin_completion_messages_are_hidden_from_status_panel() {
-        assert!(is_plugin_completion_message("插件已卸载"));
-        assert!(is_plugin_completion_message("Git 操作完成"));
-        assert!(is_plugin_completion_message("Git 操作已取消"));
-        assert!(is_plugin_completion_message(
-            "Python 依赖安装完成：所需依赖已满足"
-        ));
-        assert!(is_plugin_completion_message(
-            "插件及 Python 依赖安装完成：所需依赖已满足"
-        ));
-        assert!(!is_plugin_completion_message("操作失败：目录被占用"));
-        assert!(!is_plugin_completion_message(
-            "请输入 GitHub 或 GitLab 的 HTTPS 仓库地址"
-        ));
-        assert!(!is_plugin_completion_message("正在卸载插件…"));
-
+    fn plugin_status_messages_keep_results_and_errors() {
         let mut manager = plugins::Manager::default();
-        manager.message = Some("插件已卸载".into());
-        assert!(
-            !plugin_activity_visible(&manager),
-            "successful uninstall should not leave a status banner"
-        );
         manager.message = Some("找到 3 个仓库".into());
+        assert_eq!(plugin_status_message(&manager), None);
         assert!(!plugin_activity_visible(&manager));
+        manager.message = Some("插件已卸载".into());
+        assert_eq!(plugin_status_message(&manager), Some("插件已卸载"));
+        assert!(plugin_activity_visible(&manager));
         manager.message = Some("操作失败：权限不足".into());
         assert_eq!(plugin_status_message(&manager), Some("操作失败：权限不足"));
-        assert!(plugin_activity_visible(&manager));
         manager.message = None;
-        manager.output.push_back("Cloning into 'demo'...".into());
+        manager.outcome = Some(plugins::OperationOutcome {
+            kind: plugins::OutcomeKind::Success,
+            message: "插件下载成功".into(),
+        });
         assert!(plugin_activity_visible(&manager));
+        let mut empty = plugins::Manager::default();
+        assert!(!plugin_activity_visible(&empty));
+        empty.output.push_back("Cloning into 'demo'...".into());
+        assert!(plugin_activity_visible(&empty));
+    }
+
+    #[test]
+    fn plugin_activity_panel_shows_success_and_failure_results() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut manager = plugins::Manager::default();
+        manager.outcome = Some(plugins::OperationOutcome {
+            kind: plugins::OutcomeKind::Success,
+            message: "插件下载成功".into(),
+        });
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        plugin_activity_panel(ui, &mut manager);
+                    });
+                },
+            ));
+        }
+        let text = rendered_text(output.as_ref().unwrap());
+        assert!(
+            text.contains("插件任务日志"),
+            "panel heading missing: {text:?}"
+        );
+        assert!(
+            text.contains("成功：插件下载成功"),
+            "successful install result missing: {text:?}"
+        );
+
+        manager.outcome = Some(plugins::OperationOutcome {
+            kind: plugins::OutcomeKind::Failed,
+            message: "无法连接仓库服务器，请检查网络".into(),
+        });
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    plugin_activity_panel(ui, &mut manager);
+                });
+            },
+        );
+        let text = rendered_text(&output);
+        assert!(
+            text.contains("失败：无法连接仓库服务器，请检查网络"),
+            "failure reason missing: {text:?}"
+        );
+    }
+
+    #[test]
+    fn plugin_notices_describe_installed_plugin_actions() {
+        let action = |kind| PendingPluginAction {
+            kind,
+            plugin: "demo-plugin".into(),
+        };
+        let outcome = |kind, message: &str| plugins::OperationOutcome {
+            kind,
+            message: message.into(),
+        };
+        let update_ok = PluginNotice::new(
+            action(PluginActionKind::Update),
+            outcome(plugins::OutcomeKind::Success, "插件更新成功"),
+        );
+        assert_eq!(update_ok.title, "更新成功");
+        assert_eq!(update_ok.plugin, "demo-plugin");
+        assert_eq!(update_ok.message, "插件已更新到最新版本。");
+        assert_eq!(update_ok.kind, plugins::OutcomeKind::Success);
+
+        let deps_ok = PluginNotice::new(
+            action(PluginActionKind::Dependencies),
+            outcome(plugins::OutcomeKind::Success, "Python 依赖安装完成：numpy"),
+        );
+        assert_eq!(deps_ok.title, "依赖安装成功");
+        assert_eq!(deps_ok.message, "Python 依赖安装完成：numpy");
+
+        let deps_fail = PluginNotice::new(
+            action(PluginActionKind::Dependencies),
+            outcome(plugins::OutcomeKind::Failed, "依赖下载连接失败"),
+        );
+        assert_eq!(deps_fail.title, "依赖安装失败");
+        assert_eq!(deps_fail.message, "依赖下载连接失败");
+        assert_eq!(deps_fail.kind, plugins::OutcomeKind::Failed);
+
+        let uninstall_ok = PluginNotice::new(
+            action(PluginActionKind::Uninstall),
+            outcome(plugins::OutcomeKind::Success, "插件已卸载"),
+        );
+        assert_eq!(uninstall_ok.title, "卸载成功");
+        assert_eq!(uninstall_ok.message, "插件目录及其文件已删除。");
+
+        let uninstall_fail = PluginNotice::new(
+            action(PluginActionKind::Uninstall),
+            outcome(plugins::OutcomeKind::Failed, "目录被占用"),
+        );
+        assert_eq!(uninstall_fail.title, "卸载失败");
+        assert_eq!(uninstall_fail.message, "目录被占用");
+
+        let cancelled = PluginNotice::new(
+            action(PluginActionKind::Update),
+            outcome(plugins::OutcomeKind::Cancelled, "已取消"),
+        );
+        assert_eq!(cancelled.title, "更新已取消");
+        assert_eq!(cancelled.message, "操作已取消。");
+        assert_eq!(cancelled.kind, plugins::OutcomeKind::Cancelled);
+    }
+
+    #[test]
+    fn settle_plugin_action_reports_immediate_failures_and_waits_while_busy() {
+        let mut manager = plugins::Manager::default();
+        manager.message = Some("未找到 requirements.txt".into());
+        let mut pending = Some(PendingPluginAction {
+            kind: PluginActionKind::Dependencies,
+            plugin: "demo-plugin".into(),
+        });
+        let mut notice = None;
+        settle_plugin_action(&mut pending, &manager, &mut notice);
+        let notice = notice.expect("synchronous failure should still notify");
+        assert_eq!(notice.title, "依赖安装失败");
+        assert_eq!(notice.message, "未找到 requirements.txt");
+        assert!(pending.is_none());
+
+        let mut manager = plugins::Manager::default();
+        manager.busy = true;
+        let mut pending = Some(PendingPluginAction {
+            kind: PluginActionKind::Update,
+            plugin: "demo-plugin".into(),
+        });
+        let mut notice = None;
+        settle_plugin_action(&mut pending, &manager, &mut notice);
+        assert!(notice.is_none(), "running operations wait for completion");
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn plugin_notice_modal_renders_and_dismisses() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let notice = PluginNotice::new(
+            PendingPluginAction {
+                kind: PluginActionKind::Update,
+                plugin: "demo-plugin".into(),
+            },
+            plugins::OperationOutcome {
+                kind: plugins::OutcomeKind::Failed,
+                message: "无法连接仓库服务器，请检查网络".into(),
+            },
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let run = |events: Vec<egui::Event>| -> (egui::FullOutput, bool) {
+            let mut dismissed = false;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    dismissed = plugin_notice_modal(ctx, &notice);
+                },
+            );
+            (output, dismissed)
+        };
+        let _ = run(Vec::new());
+        let (output, dismissed) = run(Vec::new());
+        assert!(!dismissed);
+        let text = rendered_text(&output);
+        assert!(text.contains("更新失败"), "title missing: {text:?}");
+        assert!(text.contains("demo-plugin"), "plugin name missing");
+        assert!(
+            text.contains("无法连接仓库服务器，请检查网络"),
+            "failure reason missing"
+        );
+        let confirm = text_center(&output, "确定").expect("confirm button rendered");
+        let mut last = false;
+        for events in pointer_click_events(confirm) {
+            last = run(events).1;
+        }
+        assert!(last, "confirm button should dismiss the notice");
     }
 
     #[test]

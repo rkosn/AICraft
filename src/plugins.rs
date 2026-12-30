@@ -20,6 +20,20 @@ pub enum ResultEvent {
     Output(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutcomeKind {
+    Success,
+    Failed,
+    Cancelled,
+}
+
+/// 最近一次插件操作的结果，供日志区和结果弹窗使用。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperationOutcome {
+    pub kind: OutcomeKind,
+    pub message: String,
+}
+
 pub fn progress_percent(message: &str) -> Option<u8> {
     message
         .match_indices('%')
@@ -42,6 +56,7 @@ pub struct Manager {
     pub busy: bool,
     pub progress: Option<String>,
     pub output: std::collections::VecDeque<String>,
+    pub outcome: Option<OperationOutcome>,
     pub git_proxy: Option<String>,
     cancel: Option<Arc<AtomicBool>>,
     tx: mpsc::Sender<ResultEvent>,
@@ -58,6 +73,7 @@ impl Default for Manager {
             busy: false,
             progress: None,
             output: std::collections::VecDeque::new(),
+            outcome: None,
             git_proxy: None,
             cancel: None,
             tx,
@@ -125,23 +141,36 @@ impl Manager {
                     });
                 }
                 ResultEvent::Operation(result) => {
-                    crate::settings::log(if result.is_ok() {
-                        "插件操作完成"
-                    } else if result.as_ref().err().is_some_and(|e| e == "已取消") {
-                        "插件操作已取消"
-                    } else {
-                        "插件操作失败"
+                    let outcome = match result {
+                        Ok(message) => OperationOutcome {
+                            kind: OutcomeKind::Success,
+                            message,
+                        },
+                        Err(error) if error == "已取消" || error.ends_with("已取消") => {
+                            OperationOutcome {
+                                kind: OutcomeKind::Cancelled,
+                                message: error,
+                            }
+                        }
+                        Err(error) => OperationOutcome {
+                            kind: OutcomeKind::Failed,
+                            message: error,
+                        },
+                    };
+                    crate::settings::log(match outcome.kind {
+                        OutcomeKind::Success => "插件操作完成",
+                        OutcomeKind::Cancelled => "插件操作已取消",
+                        OutcomeKind::Failed => "插件操作失败",
                     });
                     self.busy = false;
                     self.cancel = None;
                     self.progress = None;
-                    self.message = Some(result.unwrap_or_else(|e| {
-                        if e == "已取消" {
-                            e
-                        } else {
-                            format!("操作失败：{e}")
-                        }
-                    }));
+                    self.message = Some(match outcome.kind {
+                        OutcomeKind::Success => outcome.message.clone(),
+                        OutcomeKind::Cancelled => "已取消".into(),
+                        OutcomeKind::Failed => format!("操作失败：{}", outcome.message),
+                    });
+                    self.outcome = Some(outcome);
                     refresh = true;
                 }
             }
@@ -167,6 +196,8 @@ impl Manager {
         if self.busy || self.query.trim().is_empty() {
             return;
         }
+        self.outcome = None;
+        self.output.clear();
         let query = self.query.trim().to_owned();
         if query.starts_with("https://") || query.starts_with("git clone ") {
             match repository_url(&query) {
@@ -200,6 +231,7 @@ impl Manager {
         if self.busy {
             return;
         }
+        self.outcome = None;
         crate::settings::log("开始安装 ComfyUI 插件");
         let result = (|| {
             let python = auto_python
@@ -256,6 +288,7 @@ impl Manager {
         if self.busy {
             return;
         }
+        self.outcome = None;
         crate::settings::log(&format!("请求安装插件依赖：{}", plugin.name));
         if !python.is_file() {
             self.message = Some("请在设置中填写有效的 ComfyUI Python 路径".into());
@@ -301,6 +334,7 @@ impl Manager {
         if self.busy {
             return;
         }
+        self.outcome = None;
         let target = match plugin_directory(root, path) {
             Ok(target) => target,
             Err(error) => {
@@ -322,7 +356,10 @@ impl Manager {
     }
 
     fn run_git(&mut self, args: Vec<String>, auto_dependencies: Option<(PathBuf, PathBuf)>) {
+        let is_clone = args.first().is_some_and(|a| a == "clone");
         self.busy = true;
+        self.outcome = None;
+        self.output.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         self.message = Some("正在执行 Git 操作…".into());
@@ -339,7 +376,7 @@ impl Manager {
                 if let Some(directory) = destination {
                     let _ = std::fs::remove_dir_all(directory);
                 }
-                let _ = tx.send(ResultEvent::Operation(Ok("Git 操作已取消".into())));
+                let _ = tx.send(ResultEvent::Operation(Err("已取消".into())));
                 return;
             }
             let result = git_result.and_then(|()| {
@@ -358,7 +395,11 @@ impl Manager {
                         return Ok(format!("插件及 Python 依赖安装完成：{summary}"));
                     }
                 }
-                Ok("Git 操作完成".into())
+                Ok(if is_clone {
+                    "插件下载成功".into()
+                } else {
+                    "插件更新成功".into()
+                })
             });
             let _ = tx.send(ResultEvent::Operation(result));
         });
@@ -409,6 +450,9 @@ fn run_git_process_with_proxy(
                 if !line.is_empty() {
                     last = String::from_utf8_lossy(&line).chars().take(180).collect();
                     let _ = progress.send(ResultEvent::Progress(last.clone()));
+                    if !last.contains('%') {
+                        let _ = progress.send(ResultEvent::Output(last.clone()));
+                    }
                     line.clear();
                 }
             } else if line.len() < 4096 {
@@ -441,7 +485,49 @@ fn run_git_process_with_proxy(
     if status.success() {
         Ok(())
     } else {
-        Err(format!("Git 操作失败：{last}"))
+        Err(git_failure(&last))
+    }
+}
+
+fn git_failure(output: &str) -> String {
+    let lower = output.to_ascii_lowercase();
+    let reason = if lower.contains("could not resolve host")
+        || lower.contains("failed to connect")
+        || lower.contains("connection timed out")
+        || lower.contains("operation timed out")
+        || lower.contains("connection reset")
+        || lower.contains("network is unreachable")
+        || lower.contains("unable to access")
+    {
+        "无法连接仓库服务器，请检查网络"
+    } else if lower.contains("repository not found")
+        || lower.contains("does not appear to be a git repository")
+        || lower.contains("returned error: 404")
+    {
+        "仓库不存在或无权访问"
+    } else if lower.contains("authentication failed")
+        || lower.contains("could not read username")
+        || lower.contains("terminal prompts disabled")
+        || lower.contains("permission denied")
+    {
+        "仓库认证失败，请检查访问权限"
+    } else if lower.contains("couldn't find remote ref")
+        || lower.contains("not possible to fast-forward")
+        || lower.contains("diverging branches")
+    {
+        "远程分支与本地不一致，无法快进更新"
+    } else if lower.contains("no space left on device") || lower.contains("disk full") {
+        "磁盘空间不足"
+    } else if lower.contains("proxy") || lower.contains("ssl") || lower.contains("certificate") {
+        "代理或证书校验失败，请检查 Git 代理设置"
+    } else {
+        "请检查网络、代理和仓库地址"
+    };
+    let detail: String = output.trim().chars().take(160).collect();
+    if detail.is_empty() {
+        reason.into()
+    } else {
+        format!("{reason}（{detail}）")
     }
 }
 
@@ -783,6 +869,75 @@ fn is_plugin_directory(name: &str, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operation_outcomes_are_classified_for_logs_and_popups() {
+        let mut manager = Manager::default();
+        let ctx = eframe::egui::Context::default();
+        manager
+            .tx
+            .send(ResultEvent::Operation(Ok("插件下载成功".into())))
+            .unwrap();
+        assert!(manager.poll(&ctx));
+        let outcome = manager.outcome.clone().unwrap();
+        assert_eq!(outcome.kind, OutcomeKind::Success);
+        assert_eq!(outcome.message, "插件下载成功");
+        assert_eq!(manager.message.as_deref(), Some("插件下载成功"));
+        assert!(!manager.busy);
+        assert!(manager.progress.is_none());
+
+        manager
+            .tx
+            .send(ResultEvent::Operation(Err(
+                "无法连接仓库服务器，请检查网络".into(),
+            )))
+            .unwrap();
+        assert!(manager.poll(&ctx));
+        let outcome = manager.outcome.clone().unwrap();
+        assert_eq!(outcome.kind, OutcomeKind::Failed);
+        assert_eq!(outcome.message, "无法连接仓库服务器，请检查网络");
+        assert_eq!(
+            manager.message.as_deref(),
+            Some("操作失败：无法连接仓库服务器，请检查网络")
+        );
+
+        manager
+            .tx
+            .send(ResultEvent::Operation(Err(
+                "插件已安装，依赖安装已取消".into()
+            )))
+            .unwrap();
+        assert!(manager.poll(&ctx));
+        assert_eq!(
+            manager.outcome.as_ref().unwrap().kind,
+            OutcomeKind::Cancelled
+        );
+        assert_eq!(manager.message.as_deref(), Some("已取消"));
+    }
+
+    #[test]
+    fn git_failures_explain_common_causes() {
+        assert!(git_failure(
+            "fatal: unable to access 'https://github.com/x/y/': Failed to connect to github.com port 443"
+        )
+        .contains("无法连接仓库服务器"));
+        assert!(git_failure("remote: Repository not found.").contains("仓库不存在或无权访问"));
+        assert!(
+            git_failure("fatal: Authentication failed for 'https://github.com/x/y/'")
+                .contains("认证失败")
+        );
+        assert!(
+            git_failure("fatal: Not possible to fast-forward, aborting.").contains("无法快进更新")
+        );
+        assert!(git_failure(
+            "fatal: SSL certificate problem: unable to get local issuer certificate"
+        )
+        .contains("证书校验失败"));
+        assert!(git_failure("").contains("请检查网络"));
+        let with_detail = git_failure("fatal: something odd");
+        assert!(with_detail.contains("请检查网络、代理和仓库地址"));
+        assert!(with_detail.contains("fatal: something odd"));
+    }
 
     #[test]
     fn process_output_is_streamed_by_line() {
