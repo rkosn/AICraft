@@ -1793,12 +1793,7 @@ async fn transfer_authenticated(
                     "下载失败（HTTP {status}）"
                 )));
             }
-            return Err(match status.as_u16() {
-                401 => "平台要求登录或有效的访问凭据（HTTP 401）".into(),
-                403 => "平台拒绝下载，请检查模型访问权限或重新搜索后重试（HTTP 403）".into(),
-                _ => format!("下载失败（HTTP {status}）"),
-            }
-            .into());
+            return Err(status_error(status, source, response.url()));
         }
         if response
             .headers()
@@ -2174,6 +2169,27 @@ fn finish_download(task: &Task, control: &AtomicU8) -> Result<State, String> {
     place_download(&part, &task.target, task.overwrite)?;
     let _ = fs::remove_file(tag_file(&task.target));
     Ok(State::Complete)
+}
+
+fn status_error(
+    status: reqwest::StatusCode,
+    source: crate::search::Source,
+    final_url: &reqwest::Url,
+) -> TransferError {
+    if matches!(status.as_u16(), 401 | 403)
+        && (source == crate::search::Source::Civitai || final_url.path().starts_with("/login"))
+    {
+        return format!(
+            "Civitai 下载需要登录或有效的 API 令牌：请在「设置 → 访问凭据」填写 Civitai 令牌后重试（HTTP {}）",
+            status.as_u16()
+        )
+        .into();
+    }
+    match status.as_u16() {
+        401 => "平台要求登录或有效的访问凭据（HTTP 401）".into(),
+        403 => "平台拒绝下载，请检查模型访问权限或重新搜索后重试（HTTP 403）".into(),
+        _ => format!("下载失败（HTTP {status}）").into(),
+    }
 }
 
 fn is_error_content_type(content_type: &str) -> bool {
@@ -2925,6 +2941,52 @@ mod tests {
             add_civitai_token(&rewritten, "secret").unwrap(),
             "https://civitai.red/api/download/models/123?token=secret"
         );
+    }
+
+    #[tokio::test]
+    async fn civitai_login_redirect_reports_token_hint() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for index in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0; 4096];
+                let _ = stream.read(&mut buffer).unwrap();
+                let response: &[u8] = if index == 0 {
+                    b"HTTP/1.1 302 Found\r\nLocation: /login?reason=download-auth\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: 5\r\nConnection: close\r\n\r\nlogin"
+                };
+                stream.write_all(response).unwrap();
+            }
+        });
+        let directory =
+            std::env::temp_dir().join(format!("aicraft-login-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let task = Task {
+            name: "model.safetensors".into(),
+            url: format!("http://{address}/api/download/models/123"),
+            target: directory.join("model.safetensors"),
+            state: State::Queued,
+            received: 0,
+            total: Some(3),
+            sha256: None,
+            overwrite: false,
+            chunk_threads: 1,
+            error: None,
+            speed: 0.0,
+        };
+        let (tx, _rx) = mpsc::channel();
+        let error = transfer(0, &task, &AtomicU8::new(0), &tx)
+            .await
+            .unwrap_err()
+            .message;
+        server.join().unwrap();
+        assert!(
+            error.contains("Civitai") && error.contains("API 令牌"),
+            "civitai login redirect should prompt for an API token, got: {error}"
+        );
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]

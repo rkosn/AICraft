@@ -170,7 +170,7 @@ impl SearchUi {
                     .show(ui, |ui| {
                         ui.set_height(32.0);
                         ui.set_width(width);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_centered(|ui| {
                             let (icon, _) =
                                 ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
                             ui.painter().circle_stroke(
@@ -662,9 +662,14 @@ mod tests {
     fn search_input_text_is_vertically_centered_within_field() {
         let ctx = egui::Context::default();
         ctx.set_style(crate::theme::style(&ctx, false));
-        let mut query = String::new();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
-        let mut field_rect = egui::Rect::NOTHING;
+        let mut settings = crate::settings::Settings::default();
+        let credentials = crate::search::Credentials::default();
+        let mut search = SearchUi {
+            query: "anima gjpqy".into(),
+            submitted: "z".into(),
+            ..Default::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 500.0));
         let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(screen),
@@ -672,33 +677,44 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        field_rect = search_input(ui, &mut query).rect;
-                    });
+                    search.show(ui, &mut settings, &credentials);
                 });
             },
         );
-        let hint = "搜索模型名称、仓库或文件名";
+        let frame = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Rect(rect)
+                    if rect.stroke.width > 0.0
+                        && rect.rect.width() > 400.0
+                        && rect.rect.top() < 100.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("search field frame should render");
         let (pos, size) = output
             .shapes
             .iter()
             .find_map(|clipped| {
                 if let egui::epaint::Shape::Text(shape) = &clipped.shape {
-                    (shape.galley.text() == hint).then(|| (shape.pos, shape.galley.size()))
+                    (shape.galley.text() == "anima gjpqy").then(|| (shape.pos, shape.galley.size()))
                 } else {
                     None
                 }
             })
-            .expect("search hint text should render");
+            .expect("search query text should render");
         let center = pos.y + size.y / 2.0;
         assert!(
-            (center - field_rect.center().y).abs() < 1.5,
+            (center - frame.center().y).abs() < 1.0,
             "search text center {center} should align with field center {}",
-            field_rect.center().y
+            frame.center().y
         );
         assert!(
-            pos.y >= field_rect.top() - 0.5 && pos.y + size.y <= field_rect.bottom() + 0.5,
-            "search text {pos:?} size {size:?} should fit inside field {field_rect:?}"
+            pos.y >= frame.top() + 4.0 && pos.y + size.y <= frame.bottom() - 4.0,
+            "search text {pos:?} size {size:?} should sit inside field {frame:?} without clipping"
         );
     }
 

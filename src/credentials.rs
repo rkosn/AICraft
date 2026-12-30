@@ -145,7 +145,7 @@ async fn validate(credentials: &Credentials) -> [CredentialStatus; 3] {
                 CredentialStatus::NotSet
             } else {
                 let response = client
-                    .get("https://civitai.com/api/v1/user")
+                    .get("https://civitai.red/api/v1/user")
                     .query(&[("token", credentials.civitai.trim())])
                     .send()
                     .await;
