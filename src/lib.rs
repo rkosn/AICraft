@@ -382,13 +382,27 @@ fn plugin_empty_state(ui: &mut egui::Ui) {
     });
 }
 
+/// 仓库行的操作结果：安装插件或在浏览器打开仓库链接。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PluginSearchAction {
+    install: Option<String>,
+    open_link: Option<String>,
+}
+
+/// 只允许在浏览器中打开 HTTP(S) 链接。
+fn open_external_url(ctx: &egui::Context, url: &str) {
+    if url.starts_with("https://") || url.starts_with("http://") {
+        ctx.open_url(egui::OpenUrl::new_tab(url.to_owned()));
+    }
+}
+
 fn plugin_repository_row(
     ui: &mut egui::Ui,
     repo: &plugins::Repository,
     install_enabled: bool,
     alternate: bool,
-) -> bool {
-    let mut install = false;
+) -> PluginSearchAction {
+    let mut action = PluginSearchAction::default();
     let fill = if alternate {
         ui.visuals().faint_bg_color
     } else {
@@ -411,7 +425,7 @@ fn plugin_repository_row(
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(14, 9))
         .show(ui, |ui| {
-            let content_width = (ui.available_width() - 126.0).max(0.0);
+            let content_width = (ui.available_width() - 230.0).max(0.0);
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
                     egui::vec2(content_width, 62.0),
@@ -458,10 +472,9 @@ fn plugin_repository_row(
                     },
                 );
                 ui.allocate_ui_with_layout(
-                    egui::vec2(110.0, 62.0),
-                    egui::Layout::top_down(egui::Align::Center),
+                    egui::vec2(206.0, 62.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.add_space(14.0);
                         if ui
                             .add_enabled(
                                 install_enabled,
@@ -473,13 +486,20 @@ fn plugin_repository_row(
                             )
                             .clicked()
                         {
-                            install = true;
+                            action.install = Some(repo.url.clone());
+                        }
+                        if ui
+                            .add(egui::Button::new("打开链接").min_size(egui::vec2(86.0, 34.0)))
+                            .on_hover_text("在浏览器中打开仓库页面")
+                            .clicked()
+                        {
+                            action.open_link = Some(repo.url.clone());
                         }
                     },
                 );
             });
         });
-    install
+    action
 }
 
 fn plugin_search_border() -> egui::Stroke {
@@ -538,21 +558,25 @@ fn plugin_search_results_list(
     ui: &mut egui::Ui,
     results: &[plugins::Repository],
     enabled: bool,
-) -> Option<String> {
-    let mut install = None;
+) -> PluginSearchAction {
+    let mut action = PluginSearchAction::default();
     plugin_search_results_heading(ui, results.len());
     egui::ScrollArea::vertical()
         .id_salt("plugin_search_results")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for (index, repo) in results.iter().enumerate() {
-                if plugin_repository_row(ui, repo, enabled, index % 2 == 1) {
-                    install = Some(repo.url.clone());
+                let row = plugin_repository_row(ui, repo, enabled, index % 2 == 1);
+                if row.install.is_some() {
+                    action.install = row.install;
+                }
+                if row.open_link.is_some() {
+                    action.open_link = row.open_link;
                 }
                 ui.add_space(6.0);
             }
         });
-    install
+    action
 }
 
 /// 底部日志区显示的状态文字：搜索进行中与搜索摘要不显示，插件操作的成功和失败原因都保留。
@@ -1589,11 +1613,15 @@ impl eframe::App for App {
                         }
                         let mut install = None;
                         if !self.plugin_manager.results.is_empty() {
-                            install = plugin_search_results_list(
+                            let action = plugin_search_results_list(
                                 ui,
                                 &self.plugin_manager.results,
                                 !self.plugin_manager.busy,
                             );
+                            if let Some(url) = action.open_link {
+                                open_external_url(ui.ctx(), &url);
+                            }
+                            install = action.install;
                         } else if !self.plugin_manager.busy
                             && !self.plugin_manager.query.trim().is_empty()
                             && self
@@ -2220,11 +2248,101 @@ mod tests {
                 let heading = plugin_search_results_heading(ui, 1);
                 assert!(heading.height() < 48.0);
                 let row_top = ui.cursor().top();
-                assert!(!plugin_repository_row(ui, &repo, true, false));
+                let action = plugin_repository_row(ui, &repo, true, false);
+                assert_eq!(action, PluginSearchAction::default());
                 assert!(ui.cursor().top() - row_top < 100.0);
             });
         });
-        assert!(!output.shapes.is_empty());
+        let text = rendered_text(&output);
+        assert!(text.contains("安装插件"), "install button missing");
+        assert!(text.contains("打开链接"), "open link button missing");
+    }
+
+    #[test]
+    fn plugin_repository_row_opens_link_and_returns_install_url() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let repo = plugins::Repository {
+            name: "sample/custom-node".into(),
+            url: "https://github.com/sample/custom-node".into(),
+            description: "A ComfyUI custom node repository".into(),
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let render = |events: Vec<egui::Event>, action: &mut Option<PluginSearchAction>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let result = plugin_repository_row(ui, &repo, true, false);
+                        if let Some(url) = &result.open_link {
+                            open_external_url(ui.ctx(), url);
+                        }
+                        *action = Some(result);
+                    });
+                },
+            )
+        };
+        let mut action = None;
+        let _ = render(Vec::new(), &mut action);
+        let output = render(Vec::new(), &mut action);
+        let install_pos = text_center(&output, "安装插件").expect("install button rendered");
+        let open_pos = text_center(&output, "打开链接").expect("open link button rendered");
+        assert!(
+            open_pos.x > install_pos.x,
+            "open link should sit beside install"
+        );
+
+        let mut last = None;
+        for events in pointer_click_events(open_pos) {
+            let output = render(events, &mut action);
+            last = Some(output);
+        }
+        let output = last.unwrap();
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(
+                    command,
+                    egui::OutputCommand::OpenUrl(open)
+                        if open.url == repo.url && open.new_tab
+                )),
+            "clicking open link should request the repository URL: {:?}",
+            output.platform_output.commands
+        );
+        assert_eq!(
+            action.as_ref().unwrap().open_link.as_deref(),
+            Some(repo.url.as_str())
+        );
+        assert!(action.as_ref().unwrap().install.is_none());
+
+        let mut install_action = None;
+        for events in pointer_click_events(install_pos) {
+            let _ = render(events, &mut install_action);
+        }
+        let action = install_action.unwrap();
+        assert_eq!(action.install.as_deref(), Some(repo.url.as_str()));
+        assert!(action.open_link.is_none());
+
+        // 非 HTTP(S) 链接不会被打开
+        let ctx = egui::Context::default();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            open_external_url(ctx, "file:///C:/Windows/System32/calc.exe");
+            open_external_url(ctx, "javascript:alert(1)");
+        });
+        assert!(
+            !output
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_))),
+            "non-http links must not be opened"
+        );
     }
 
     #[test]
@@ -2249,7 +2367,8 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.add_space(4.0);
-                        assert!(plugin_search_results_list(ui, &results, true).is_none());
+                        let action = plugin_search_results_list(ui, &results, true);
+                        assert_eq!(action, PluginSearchAction::default());
                     });
                 },
             ));
