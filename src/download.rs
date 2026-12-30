@@ -2363,7 +2363,7 @@ fn verify_sha256(path: &Path, expected: &str, control: &AtomicU8) -> Result<bool
     use std::io::Read;
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 256 * 1024];
+    let mut buffer = vec![0u8; 1024 * 1024];
     loop {
         if control.load(Ordering::Relaxed) != 0 {
             return Ok(false);
@@ -2914,6 +2914,44 @@ mod tests {
         .unwrap());
         assert!(!verify_sha256(&path, &"0".repeat(64), &control).unwrap());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn finish_download_removes_etag_after_sha256_verification() {
+        let directory = std::env::temp_dir().join(format!(
+            "aicraft-etag-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("model.bin");
+        fs::write(partial(&target), b"abc").unwrap();
+        fs::write(tag_file(&target), "\"v1\"").unwrap();
+        let task = Task {
+            name: "model.bin".into(),
+            url: "https://example.com/model".into(),
+            target: target.clone(),
+            state: State::Downloading,
+            received: 3,
+            total: Some(3),
+            sha256: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into()),
+            overwrite: false,
+            chunk_threads: 1,
+            error: None,
+            speed: 0.0,
+        };
+        assert_eq!(
+            finish_download(&task, &AtomicU8::new(0)).unwrap(),
+            State::Complete
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"abc");
+        assert!(!tag_file(&target).exists(), "etag file should be removed");
+        assert!(!partial(&target).exists());
+        fs::remove_file(&target).unwrap();
+        fs::remove_dir(&directory).unwrap();
     }
 
     #[tokio::test]
