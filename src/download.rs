@@ -90,6 +90,12 @@ struct Conflict {
     existing: String,
 }
 
+struct Marquee {
+    origin: eframe::egui::Pos2,
+    current: eframe::egui::Pos2,
+    base: HashSet<usize>,
+}
+
 pub struct Downloads {
     pub tasks: Vec<Task>,
     pub directory: String,
@@ -111,6 +117,7 @@ pub struct Downloads {
     conflict_name: String,
     view: TaskView,
     confirm_selected_delete: bool,
+    marquee: Option<Marquee>,
     last_history_save: Instant,
 }
 
@@ -396,6 +403,8 @@ impl Default for Downloads {
             conflict_name: String::new(),
             view: TaskView::default(),
             confirm_selected_delete: false,
+
+            marquee: None,
             last_history_save: Instant::now(),
         }
     }
@@ -748,6 +757,9 @@ impl Downloads {
                 });
         }
         let mut action = None;
+        let list_panel = ui.available_rect_before_wrap();
+        let mut row_rects: Vec<(usize, eframe::egui::Rect)> = Vec::new();
+        let mut header_rect: Option<eframe::egui::Rect> = None;
         if self.columns.table_view {
             eframe::egui::ScrollArea::both()
                 .id_salt("download_table")
@@ -775,6 +787,7 @@ impl Downloads {
                     eframe::egui::Grid::new("download_rows")
                         .spacing(eframe::egui::vec2(0.0, 2.0))
                         .show(ui, |ui| {
+                            let header_start = ui.cursor().min;
                             for (index, title) in ["文件名", "状态", "进度"].into_iter().enumerate()
                             {
                                 show_resizable_header(
@@ -800,6 +813,10 @@ impl Downloads {
                                 }
                             }
                             ui.end_row();
+                            header_rect = Some(eframe::egui::Rect::from_min_max(
+                                header_start,
+                                eframe::egui::pos2(ui.min_rect().right(), ui.cursor().min.y),
+                            ));
                             for index in self.view.indices(&self.tasks) {
                                 let task = &self.tasks[index];
                                 let row_start = ui.cursor().min;
@@ -807,6 +824,7 @@ impl Downloads {
                                     row_start,
                                     eframe::egui::vec2(row_width, 54.0),
                                 );
+                                row_rects.push((index, row_rect));
                                 let row_response = ui.interact(
                                     row_rect,
                                     ui.id().with(("download_row", index)),
@@ -940,6 +958,7 @@ impl Downloads {
                 for index in self.view.indices(&self.tasks) {
                     let task = &self.tasks[index];
                     let selected = self.view.selected.contains(&index);
+                    let block_top = ui.cursor().min.y;
                     let background_index = ui.painter().add(eframe::egui::Shape::Noop);
                     let name_response = ui.add_sized(
                         eframe::egui::vec2(ui.available_width(), 28.0),
@@ -1072,9 +1091,18 @@ impl Downloads {
                         ui.colored_label(eframe::egui::Color32::DARK_RED, error);
                     }
                     ui.separator();
+                    let clip = ui.clip_rect();
+                    row_rects.push((
+                        index,
+                        eframe::egui::Rect::from_min_max(
+                            eframe::egui::pos2(clip.left(), block_top),
+                            eframe::egui::pos2(clip.right(), ui.cursor().min.y),
+                        ),
+                    ));
                 }
             });
         }
+        self.handle_marquee(ui, list_panel, header_rect, &row_rects);
         if let Some((index, operation)) = action {
             match operation {
                 0 => self.pause(index),
@@ -1118,6 +1146,68 @@ impl Downloads {
                     .get(*index)
                     .is_some_and(|task| !self.controls.contains_key(&task.id))
             })
+    }
+
+    fn handle_marquee(
+        &mut self,
+        ui: &eframe::egui::Ui,
+        panel: eframe::egui::Rect,
+        header: Option<eframe::egui::Rect>,
+        rows: &[(usize, eframe::egui::Rect)],
+    ) {
+        use eframe::egui::{Color32, Rect, Stroke, StrokeKind};
+        let blocked = !self.conflicts.is_empty()
+            || self.confirm_selected_delete
+            || self.pending_delete.is_some();
+        let (pressed, down, released, origin, latest, additive) = ui.input(|input| {
+            (
+                input.pointer.primary_pressed(),
+                input.pointer.primary_down(),
+                input.pointer.primary_released(),
+                input.pointer.press_origin(),
+                input.pointer.interact_pos().or(input.pointer.latest_pos()),
+                input.modifiers.shift || input.modifiers.command || input.modifiers.ctrl,
+            )
+        });
+        if pressed && !blocked && !ui.ctx().is_using_pointer() {
+            if let Some(origin) = origin.or(latest) {
+                let on_row = rows.iter().any(|(_, rect)| rect.contains(origin));
+                let on_header = header.is_some_and(|rect| rect.contains(origin));
+                if panel.contains(origin) && !on_row && !on_header {
+                    let base = if additive {
+                        self.view.selected.clone()
+                    } else {
+                        HashSet::new()
+                    };
+                    self.view.selected = base.clone();
+                    self.marquee = Some(Marquee {
+                        origin,
+                        current: origin,
+                        base,
+                    });
+                }
+            }
+        }
+        if let Some(mut marquee) = self.marquee.take() {
+            if let Some(pos) = latest {
+                marquee.current = pos;
+            }
+            self.view.selected =
+                marquee_selection(marquee.origin, marquee.current, &marquee.base, rows);
+            let rect = Rect::from_two_pos(marquee.origin, marquee.current);
+            let accent = ui.visuals().selection.stroke.color;
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 48),
+            );
+            ui.painter()
+                .rect_stroke(rect, 0.0, Stroke::new(1.0_f32, accent), StrokeKind::Inside);
+            if down && !released {
+                self.marquee = Some(marquee);
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     fn save(&mut self) {
@@ -1643,6 +1733,22 @@ fn hf_mirror_url(original: &str) -> String {
         let _ = url.set_host(Some("hf-mirror.com"));
     }
     url.into()
+}
+
+fn marquee_selection(
+    origin: eframe::egui::Pos2,
+    current: eframe::egui::Pos2,
+    base: &HashSet<usize>,
+    rows: &[(usize, eframe::egui::Rect)],
+) -> HashSet<usize> {
+    let rect = eframe::egui::Rect::from_two_pos(origin, current);
+    let mut selected = base.clone();
+    for (index, row) in rows {
+        if rect.intersects(*row) {
+            selected.insert(*index);
+        }
+    }
+    selected
 }
 
 fn same_target(left: &Path, right: &Path) -> bool {
@@ -3029,6 +3135,8 @@ mod tests {
             conflict_name: String::new(),
             view: TaskView::default(),
             confirm_selected_delete: false,
+
+            marquee: None,
             last_history_save: Instant::now(),
         };
         downloads.delete_task(0, false);
@@ -3094,6 +3202,8 @@ mod tests {
             conflict_name: String::new(),
             view: TaskView::default(),
             confirm_selected_delete: false,
+
+            marquee: None,
             last_history_save: Instant::now(),
         };
         downloads.view.selected.extend([0, 1]);
@@ -3163,6 +3273,8 @@ mod tests {
             conflict_name: String::new(),
             view: TaskView::default(),
             confirm_selected_delete: false,
+
+            marquee: None,
             last_history_save: Instant::now(),
         };
         downloads.view.filter = 5;
@@ -3289,6 +3401,116 @@ mod tests {
     }
 
     #[test]
+    fn marquee_selection_selects_rows_intersected_by_drag_rectangle() {
+        use eframe::egui::{pos2, vec2, Rect};
+        let rows = vec![
+            (0, Rect::from_min_size(pos2(0.0, 100.0), vec2(100.0, 50.0))),
+            (1, Rect::from_min_size(pos2(0.0, 152.0), vec2(100.0, 50.0))),
+            (2, Rect::from_min_size(pos2(0.0, 204.0), vec2(100.0, 50.0))),
+        ];
+        let empty = HashSet::new();
+        assert_eq!(
+            marquee_selection(pos2(50.0, 300.0), pos2(50.0, 160.0), &empty, &rows),
+            HashSet::from([1, 2]),
+            "rectangle crossing two rows selects exactly those rows"
+        );
+        assert_eq!(
+            marquee_selection(pos2(200.0, 300.0), pos2(200.0, 100.0), &empty, &rows),
+            HashSet::new(),
+            "rectangle outside rows selects nothing"
+        );
+        assert_eq!(
+            marquee_selection(
+                pos2(50.0, 230.0),
+                pos2(50.0, 206.0),
+                &HashSet::from([0]),
+                &rows
+            ),
+            HashSet::from([0, 2]),
+            "additive drag preserves existing selection"
+        );
+        assert_eq!(
+            marquee_selection(pos2(50.0, 320.0), pos2(50.0, 320.0), &empty, &rows),
+            HashSet::new(),
+            "zero-size rectangle on blank space selects nothing"
+        );
+    }
+
+    #[test]
+    fn marquee_drag_from_blank_area_selects_rows_it_crosses() {
+        let root = temp_root("marquee-ui");
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = test_downloads(&root);
+        downloads.deleting = false;
+        downloads.columns.table_view = true;
+        downloads.tasks.push(test_task(
+            "task-a.safetensors",
+            root.join("task-a.safetensors"),
+            State::Paused,
+            None,
+        ));
+        downloads.tasks.push(test_task(
+            "task-b.safetensors",
+            root.join("task-b.safetensors"),
+            State::Paused,
+            None,
+        ));
+        let screen = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(1200.0, 900.0),
+        );
+        let run = |downloads: &mut Downloads, events: Vec<eframe::egui::Event>| {
+            ctx.run(
+                eframe::egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
+                },
+            )
+        };
+        let output = run(&mut downloads, vec![]);
+        let first =
+            find_download_text_center(&output, "task-a.safetensors").expect("first row rendered");
+        let second =
+            find_download_text_center(&output, "task-b.safetensors").expect("second row rendered");
+        let start = eframe::egui::pos2(first.x, second.y + 250.0);
+        let button = |pos, pressed| eframe::egui::Event::PointerButton {
+            pos,
+            button: eframe::egui::PointerButton::Primary,
+            pressed,
+            modifiers: eframe::egui::Modifiers::default(),
+        };
+        run(
+            &mut downloads,
+            vec![eframe::egui::Event::PointerMoved(start)],
+        );
+        run(&mut downloads, vec![button(start, true)]);
+        let drag_output = run(
+            &mut downloads,
+            vec![eframe::egui::Event::PointerMoved(first)],
+        );
+        assert_eq!(
+            downloads.view.selected,
+            HashSet::from([0, 1]),
+            "selection should follow the rectangle while dragging"
+        );
+        assert!(
+            drag_output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, eframe::egui::epaint::Shape::Rect(rect) if rect.fill.a() == 48)
+            }),
+            "marquee overlay is drawn while dragging"
+        );
+        run(&mut downloads, vec![button(first, false)]);
+        assert!(downloads.marquee.is_none(), "drag ends on release");
+        assert_eq!(downloads.view.selected, HashSet::from([0, 1]));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn filenames_are_normalized() {
         assert_eq!(
             safe_name("weights/model.gguf").as_deref(),
@@ -3335,6 +3557,8 @@ mod tests {
             conflict_name: String::new(),
             view: TaskView::default(),
             confirm_selected_delete: false,
+
+            marquee: None,
             last_history_save: Instant::now(),
         }
     }
