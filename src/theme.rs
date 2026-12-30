@@ -38,9 +38,9 @@ pub fn table_hover(dark: bool) -> Color32 {
 
 pub fn row_divider(dark: bool) -> Color32 {
     if dark {
-        Color32::from_rgb(58, 67, 76)
+        Color32::from_rgb(88, 102, 115)
     } else {
-        Color32::from_rgb(224, 231, 236)
+        Color32::from_rgb(174, 190, 201)
     }
 }
 

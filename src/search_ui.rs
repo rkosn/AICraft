@@ -485,7 +485,7 @@ impl SearchUi {
                             egui::pos2(background.right(), background.bottom() - 0.5),
                         ],
                         egui::Stroke::new(
-                            1.0_f32,
+                            1.5_f32,
                             crate::theme::row_divider(ui.visuals().dark_mode),
                         ),
                     );

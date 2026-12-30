@@ -842,7 +842,7 @@ impl Downloads {
                                 ui.painter().line_segment(
                                     [row_rect.left_bottom(), row_rect.right_bottom()],
                                     eframe::egui::Stroke::new(
-                                        1.0_f32,
+                                        1.5_f32,
                                         crate::theme::row_divider(ui.visuals().dark_mode),
                                     ),
                                 );
@@ -1098,7 +1098,7 @@ impl Downloads {
                         ui.colored_label(eframe::egui::Color32::DARK_RED, error);
                     }
                     let (divider, _) = ui.allocate_exact_size(
-                        eframe::egui::vec2(ui.available_width(), 1.0),
+                        eframe::egui::vec2(ui.available_width(), 1.5),
                         eframe::egui::Sense::hover(),
                     );
                     ui.painter().rect_filled(
