@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
@@ -39,6 +39,8 @@ impl State {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Task {
+    #[serde(default)]
+    pub id: u64,
     pub name: String,
     pub url: String,
     pub target: PathBuf,
@@ -60,13 +62,19 @@ fn default_chunk_threads() -> usize {
     4
 }
 
+static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_task_id() -> u64 {
+    NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 enum Event {
-    Progress(usize, u64, Option<u64>, f64),
-    Retrying(usize, u8),
-    Started(usize),
-    Finished(usize, State, Option<String>),
-    Deleted(usize, Result<(), String>),
-    DeletedBatch(Vec<(usize, String, Result<(), String>)>),
+    Progress(u64, u64, Option<u64>, f64),
+    Retrying(u64, u8),
+    Started(u64),
+    Finished(u64, State, Option<String>),
+    Deleted(u64, Result<(), String>),
+    DeletedBatch(Vec<(u64, String, Result<(), String>)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +99,7 @@ pub struct Downloads {
     pub credentials: crate::search::Credentials,
     pub columns: crate::settings::TaskColumns,
     history: PathBuf,
-    controls: HashMap<usize, Arc<AtomicU8>>,
+    controls: HashMap<u64, Arc<AtomicU8>>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     pub message: Option<String>,
@@ -350,13 +358,21 @@ impl Default for Downloads {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        let mut seen = HashSet::new();
         for task in &mut tasks {
+            if task.id == 0 || !seen.insert(task.id) {
+                task.id = next_task_id();
+                seen.insert(task.id);
+            }
             if matches!(
                 task.state,
                 State::Downloading | State::Queued | State::Retrying(_) | State::Paused
             ) {
                 task.state = State::Interrupted;
             }
+        }
+        if let Some(max_id) = tasks.iter().map(|task| task.id).max() {
+            NEXT_TASK_ID.fetch_max(max_id.saturating_add(1), Ordering::Relaxed);
         }
         let (tx, rx) = mpsc::channel();
         Self {
@@ -498,10 +514,7 @@ impl Downloads {
                 self.confirm_cancel_all = true;
             }
             if ui
-                .add_enabled(
-                    self.controls.is_empty() && !self.deleting,
-                    eframe::egui::Button::new("清除已完成"),
-                )
+                .add_enabled(!self.deleting, eframe::egui::Button::new("清除已完成"))
                 .clicked()
             {
                 self.pending_delete = None;
@@ -605,7 +618,7 @@ impl Downloads {
             }
             if ui
                 .add_enabled(
-                    self.controls.is_empty() && !self.deleting && !self.view.selected.is_empty(),
+                    self.can_delete_selected(),
                     eframe::egui::Button::new("删除所选记录"),
                 )
                 .clicked()
@@ -698,7 +711,11 @@ impl Downloads {
                         |ui| {
                             if ui
                                 .add_enabled(
-                                    self.controls.is_empty() && !self.deleting,
+                                    if let Some(index) = deleting_one {
+                                        self.can_delete_task(index)
+                                    } else {
+                                        self.can_delete_selected()
+                                    },
                                     eframe::egui::Button::new(
                                         eframe::egui::RichText::new(if deleting_one.is_some() {
                                             "删除记录"
@@ -905,7 +922,7 @@ impl Downloads {
                                     }
                                     if ui
                                         .add_enabled(
-                                            self.controls.is_empty() && !self.deleting,
+                                            self.can_delete_task(index),
                                             eframe::egui::Button::new("删除记录"),
                                         )
                                         .clicked()
@@ -945,6 +962,7 @@ impl Downloads {
                     if name_response.clicked() && !self.view.selected.remove(&index) {
                         self.view.selected.insert(index);
                     }
+                    let can_delete = self.can_delete_task(index);
                     name_response.on_hover_text(&task.name).context_menu(|ui| {
                         if ui.button("打开文件所在目录").clicked() {
                             if let Some(parent) = task.target.parent() {
@@ -974,10 +992,7 @@ impl Downloads {
                             ui.close_menu();
                         }
                         if ui
-                            .add_enabled(
-                                self.controls.is_empty() && !self.deleting,
-                                eframe::egui::Button::new("删除记录"),
-                            )
+                            .add_enabled(can_delete, eframe::egui::Button::new("删除记录"))
                             .clicked()
                         {
                             action = Some((index, 3));
@@ -1045,7 +1060,7 @@ impl Downloads {
                         }
                         if ui
                             .add_enabled(
-                                self.controls.is_empty() && !self.deleting,
+                                self.can_delete_task(index),
                                 eframe::egui::Button::new("删除记录"),
                             )
                             .clicked()
@@ -1083,6 +1098,28 @@ impl Downloads {
         }
     }
 
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.tasks.iter().position(|task| task.id == id)
+    }
+
+    fn can_delete_task(&self, index: usize) -> bool {
+        !self.deleting
+            && self
+                .tasks
+                .get(index)
+                .is_some_and(|task| !self.controls.contains_key(&task.id))
+    }
+
+    fn can_delete_selected(&self) -> bool {
+        !self.deleting
+            && !self.view.selected.is_empty()
+            && self.view.selected.iter().all(|index| {
+                self.tasks
+                    .get(*index)
+                    .is_some_and(|task| !self.controls.contains_key(&task.id))
+            })
+    }
+
     fn save(&mut self) {
         let result = (|| -> std::io::Result<()> {
             fs::create_dir_all(self.history.parent().unwrap())?;
@@ -1103,14 +1140,18 @@ impl Downloads {
         let deadline = Instant::now() + std::time::Duration::from_secs(3);
         while !self.controls.is_empty() && Instant::now() < deadline {
             match self.rx.recv_timeout(std::time::Duration::from_millis(100)) {
-                Ok(Event::Progress(i, received, total, _)) => {
-                    self.tasks[i].received = received;
-                    self.tasks[i].total = total;
+                Ok(Event::Progress(id, received, total, _)) => {
+                    if let Some(i) = self.index_of(id) {
+                        self.tasks[i].received = received;
+                        self.tasks[i].total = total;
+                    }
                 }
-                Ok(Event::Finished(i, state, error)) => {
-                    self.controls.remove(&i);
-                    self.tasks[i].state = state;
-                    self.tasks[i].error = error;
+                Ok(Event::Finished(id, state, error)) => {
+                    self.controls.remove(&id);
+                    if let Some(i) = self.index_of(id) {
+                        self.tasks[i].state = state;
+                        self.tasks[i].error = error;
+                    }
                 }
                 Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1150,6 +1191,7 @@ impl Downloads {
                 file.url
             };
             let task = Task {
+                id: next_task_id(),
                 name,
                 url,
                 target,
@@ -1301,7 +1343,8 @@ impl Downloads {
                 continue;
             }
             let control = Arc::new(AtomicU8::new(0));
-            self.controls.insert(index, control.clone());
+            let task_id = self.tasks[index].id;
+            self.controls.insert(task_id, control.clone());
             self.tasks[index].state = State::Downloading;
             let task = self.tasks[index].clone();
             let credentials = self.credentials.clone();
@@ -1313,7 +1356,7 @@ impl Downloads {
                     .map_err(|e| e.to_string())
                     .and_then(|rt| {
                         rt.block_on(transfer_with_credentials(
-                            index,
+                            task_id,
                             &task,
                             &control,
                             &tx,
@@ -1324,7 +1367,7 @@ impl Downloads {
                     Ok(state) => (state, None),
                     Err(error) => (State::Failed, Some(error)),
                 };
-                let _ = tx.send(Event::Finished(index, state, error));
+                let _ = tx.send(Event::Finished(task_id, state, error));
             });
         }
         self.save();
@@ -1335,35 +1378,47 @@ impl Downloads {
         let mut progressed = false;
         for event in self.rx.try_iter() {
             match event {
-                Event::Progress(i, received, total, speed) => {
-                    progressed = true;
-                    self.tasks[i].received = received;
-                    self.tasks[i].total = total;
-                    self.tasks[i].speed = speed;
-                    self.tasks[i].state = State::Downloading;
+                Event::Progress(id, received, total, speed) => {
+                    if let Some(i) = self.index_of(id) {
+                        progressed = true;
+                        self.tasks[i].received = received;
+                        self.tasks[i].total = total;
+                        self.tasks[i].speed = speed;
+                        self.tasks[i].state = State::Downloading;
+                    }
                 }
-                Event::Retrying(i, attempt) => {
-                    self.tasks[i].state = State::Retrying(attempt);
-                    self.tasks[i].speed = 0.0;
+                Event::Retrying(id, attempt) => {
+                    if let Some(i) = self.index_of(id) {
+                        self.tasks[i].state = State::Retrying(attempt);
+                        self.tasks[i].speed = 0.0;
+                    }
                 }
-                Event::Started(i) => self.tasks[i].state = State::Downloading,
-                Event::Finished(i, state, error) => {
-                    crate::settings::log(&format!(
-                        "下载任务 {}：{}",
-                        self.tasks[i].name,
-                        state.label()
-                    ));
-                    self.controls.remove(&i);
-                    self.tasks[i].state = state;
-                    self.tasks[i].error = error;
-                    self.tasks[i].speed = 0.0;
-                    finished = true;
+                Event::Started(id) => {
+                    if let Some(i) = self.index_of(id) {
+                        self.tasks[i].state = State::Downloading;
+                    }
                 }
-                Event::Deleted(index, result) => {
+                Event::Finished(id, state, error) => {
+                    self.controls.remove(&id);
+                    if let Some(i) = self.index_of(id) {
+                        crate::settings::log(&format!(
+                            "下载任务 {}：{}",
+                            self.tasks[i].name,
+                            state.label()
+                        ));
+                        self.tasks[i].state = state;
+                        self.tasks[i].error = error;
+                        self.tasks[i].speed = 0.0;
+                        finished = true;
+                    }
+                }
+                Event::Deleted(id, result) => {
                     self.deleting = false;
                     match result {
                         Ok(()) => {
-                            self.tasks.remove(index);
+                            if let Some(index) = self.index_of(id) {
+                                self.tasks.remove(index);
+                            }
                             self.view.selected.clear();
                             self.message = Some("下载记录已删除".into());
                         }
@@ -1377,20 +1432,15 @@ impl Downloads {
                     self.deleting = false;
                     let mut removed = HashSet::new();
                     let mut errors = Vec::new();
-                    for (index, name, result) in results {
+                    for (id, name, result) in results {
                         match result {
                             Ok(()) => {
-                                removed.insert(index);
+                                removed.insert(id);
                             }
                             Err(error) => errors.push(format!("{name}：{error}")),
                         }
                     }
-                    self.tasks = self
-                        .tasks
-                        .drain(..)
-                        .enumerate()
-                        .filter_map(|(index, task)| (!removed.contains(&index)).then_some(task))
-                        .collect();
+                    self.tasks.retain(|task| !removed.contains(&task.id));
                     self.view.selected.clear();
                     self.message = if errors.is_empty() {
                         Some("所选任务和本地文件已删除".into())
@@ -1412,7 +1462,8 @@ impl Downloads {
     }
 
     pub fn pause(&mut self, index: usize) {
-        if let Some(control) = self.controls.get(&index) {
+        let id = self.tasks[index].id;
+        if let Some(control) = self.controls.get(&id) {
             control.store(1, Ordering::Relaxed);
         } else if self.tasks[index].state == State::Queued {
             self.tasks[index].state = State::Paused;
@@ -1421,7 +1472,8 @@ impl Downloads {
     }
 
     pub fn cancel(&mut self, index: usize) {
-        if let Some(control) = self.controls.get(&index) {
+        let id = self.tasks[index].id;
+        if let Some(control) = self.controls.get(&id) {
             control.store(2, Ordering::Relaxed);
         } else {
             cleanup(&self.tasks[index].target);
@@ -1431,7 +1483,7 @@ impl Downloads {
     }
 
     pub fn resume(&mut self, index: usize) {
-        if self.controls.contains_key(&index) {
+        if self.controls.contains_key(&self.tasks[index].id) {
             return;
         }
         self.tasks[index].state = State::Queued;
@@ -1440,8 +1492,8 @@ impl Downloads {
     }
 
     fn pause_all(&mut self) {
-        for (index, task) in self.tasks.iter_mut().enumerate() {
-            if let Some(control) = self.controls.get(&index) {
+        for task in self.tasks.iter_mut() {
+            if let Some(control) = self.controls.get(&task.id) {
                 control.store(1, Ordering::Relaxed);
             } else if task.state == State::Queued {
                 task.state = State::Paused;
@@ -1451,8 +1503,8 @@ impl Downloads {
     }
 
     fn resume_all(&mut self) {
-        for (index, task) in self.tasks.iter_mut().enumerate() {
-            if !self.controls.contains_key(&index)
+        for task in self.tasks.iter_mut() {
+            if !self.controls.contains_key(&task.id)
                 && matches!(task.state, State::Paused | State::Interrupted)
             {
                 task.state = State::Queued;
@@ -1463,8 +1515,8 @@ impl Downloads {
     }
 
     fn cancel_all(&mut self) {
-        for (index, task) in self.tasks.iter_mut().enumerate() {
-            if let Some(control) = self.controls.get(&index) {
+        for task in self.tasks.iter_mut() {
+            if let Some(control) = self.controls.get(&task.id) {
                 control.store(2, Ordering::Relaxed);
             } else if !matches!(task.state, State::Complete | State::Cancelled) {
                 cleanup(&task.target);
@@ -1476,7 +1528,7 @@ impl Downloads {
     }
 
     fn clear_completed(&mut self) {
-        if !self.controls.is_empty() || self.deleting {
+        if self.deleting {
             return;
         }
         self.tasks.retain(|task| task.state != State::Complete);
@@ -1486,14 +1538,14 @@ impl Downloads {
     }
 
     fn delete_selected_records(&mut self, delete_local: bool) {
-        if !self.controls.is_empty() || self.deleting {
+        if !self.can_delete_selected() {
             return;
         }
         let selected = std::mem::take(&mut self.view.selected);
         if delete_local {
             let tasks: Vec<_> = selected
                 .iter()
-                .filter_map(|index| self.tasks.get(*index).cloned().map(|task| (*index, task)))
+                .filter_map(|index| self.tasks.get(*index).cloned())
                 .collect();
             if tasks.is_empty() {
                 return;
@@ -1503,7 +1555,7 @@ impl Downloads {
             std::thread::spawn(move || {
                 let results = tasks
                     .into_iter()
-                    .map(|(index, task)| {
+                    .map(|task| {
                         let result = if task.state == State::Complete {
                             match fs::remove_file(&task.target) {
                                 Ok(()) => Ok(()),
@@ -1516,7 +1568,7 @@ impl Downloads {
                             cleanup(&task.target);
                             Ok(())
                         };
-                        (index, task.name, result)
+                        (task.id, task.name, result)
                     })
                     .collect();
                 let _ = tx.send(Event::DeletedBatch(results));
@@ -1534,7 +1586,7 @@ impl Downloads {
     }
 
     fn delete_task(&mut self, index: usize, delete_local: bool) {
-        if !self.controls.is_empty() || self.deleting || index >= self.tasks.len() {
+        if !self.can_delete_task(index) {
             return;
         }
         if !delete_local {
@@ -1557,7 +1609,7 @@ impl Downloads {
                 cleanup(&task.target);
                 Ok(())
             };
-            let _ = tx.send(Event::Deleted(index, result));
+            let _ = tx.send(Event::Deleted(task.id, result));
         });
     }
 }
@@ -1832,7 +1884,7 @@ impl TransferError {
 
 #[cfg(test)]
 async fn transfer_with_retries(
-    index: usize,
+    index: u64,
     task: &Task,
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
@@ -1848,7 +1900,7 @@ async fn transfer_with_retries(
 }
 
 async fn transfer_with_credentials(
-    index: usize,
+    index: u64,
     task: &Task,
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
@@ -1893,7 +1945,7 @@ async fn transfer_with_credentials(
 
 #[cfg(test)]
 async fn transfer(
-    index: usize,
+    index: u64,
     task: &Task,
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
@@ -1909,7 +1961,7 @@ async fn transfer(
 }
 
 async fn transfer_authenticated(
-    index: usize,
+    index: u64,
     task: &Task,
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
@@ -2300,7 +2352,7 @@ async fn segmented(
     url: &str,
     task: &Task,
     control: &AtomicU8,
-    index: usize,
+    index: u64,
     tx: &mpsc::Sender<Event>,
     source: crate::search::Source,
     credentials: &crate::search::Credentials,
@@ -2710,6 +2762,7 @@ mod tests {
     fn single_delete_confirmation_renders_as_modal() {
         let mut downloads = Downloads::default();
         downloads.tasks.push(Task {
+            id: 0,
             name: "model.safetensors".into(),
             url: String::new(),
             target: PathBuf::from("model.safetensors"),
@@ -2733,6 +2786,7 @@ mod tests {
     #[test]
     fn table_sort_headers_toggle_and_order_tasks() {
         let task = Task {
+            id: 0,
             name: "a".into(),
             url: String::new(),
             target: PathBuf::new(),
@@ -2854,6 +2908,7 @@ mod tests {
         fs::write(partial(&target), b"abc").unwrap();
         fs::write(tag_file(&target), "\"v1\"").unwrap();
         let task = Task {
+            id: 0,
             name: "model.bin".into(),
             url: format!("http://{address}/model"),
             target: target.clone(),
@@ -2895,6 +2950,7 @@ mod tests {
                 .unwrap();
         });
         let task = Task {
+            id: 0,
             name: "model.bin".into(),
             url: format!("http://{address}/model"),
             target: std::env::temp_dir().join(format!(
@@ -2938,6 +2994,7 @@ mod tests {
         let target = root.join("model.bin");
         fs::write(&target, b"model").unwrap();
         let task = Task {
+            id: 0,
             name: "model.bin".into(),
             url: String::new(),
             target: target.clone(),
@@ -3001,6 +3058,7 @@ mod tests {
             let target = root.join(name);
             fs::write(&target, b"model").unwrap();
             tasks.push(Task {
+                id: 0,
                 name: name.into(),
                 url: String::new(),
                 target,
@@ -3069,6 +3127,7 @@ mod tests {
         .into_iter()
         .enumerate()
         .map(|(i, state)| Task {
+            id: i as u64 + 1,
             name: i.to_string(),
             url: String::new(),
             target: root.join(i.to_string()),
@@ -3092,7 +3151,7 @@ mod tests {
             credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
-            controls: HashMap::from([(1, control.clone())]),
+            controls: HashMap::from([(2, control.clone())]),
             tx,
             rx,
             message: None,
@@ -3115,25 +3174,34 @@ mod tests {
         assert_eq!(control.load(Ordering::Relaxed), 1);
         assert_eq!(downloads.tasks[2].state, State::Paused);
         downloads.clear_completed();
-        assert_eq!(downloads.tasks.len(), 4);
+        assert_eq!(
+            downloads.tasks.len(),
+            3,
+            "completed tasks can be cleared while another task downloads"
+        );
+        assert_eq!(downloads.tasks[0].id, 2, "active task keeps its identity");
         downloads.cancel_all();
         assert_eq!(control.load(Ordering::Relaxed), 2);
-        assert_eq!(downloads.tasks[0].state, State::Complete);
+        assert_eq!(downloads.tasks[0].state, State::Downloading);
+        assert_eq!(downloads.tasks[1].state, State::Cancelled);
         assert_eq!(downloads.tasks[2].state, State::Cancelled);
-        assert_eq!(downloads.tasks[3].state, State::Cancelled);
         downloads.controls.clear();
         downloads.clear_completed();
         assert_eq!(downloads.tasks.len(), 3);
         downloads.tasks[0].state = State::Downloading;
+        let active_id = downloads.tasks[0].id;
+        assert_eq!(active_id, 2);
         let stop = Arc::new(AtomicU8::new(0));
-        downloads.controls.insert(0, stop.clone());
+        downloads.controls.insert(active_id, stop.clone());
         let tx = downloads.tx.clone();
         let worker = std::thread::spawn(move || {
             while stop.load(Ordering::Relaxed) == 0 {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            tx.send(Event::Progress(0, 42, Some(100), 0.0)).unwrap();
-            tx.send(Event::Finished(0, State::Paused, None)).unwrap();
+            tx.send(Event::Progress(active_id, 42, Some(100), 0.0))
+                .unwrap();
+            tx.send(Event::Finished(active_id, State::Paused, None))
+                .unwrap();
         });
         downloads.shutdown();
         worker.join().unwrap();
@@ -3142,6 +3210,64 @@ mod tests {
         let saved: Vec<Task> =
             serde_json::from_slice(&fs::read(&downloads.history).unwrap()).unwrap();
         assert_eq!(saved[0].state, State::Interrupted);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_record_while_another_task_downloads_keeps_worker_bound_to_its_task() {
+        let root = temp_root("delete-while-active");
+        let mut downloads = test_downloads(&root);
+        downloads.deleting = false;
+        downloads.tasks.push(test_task(
+            "first.safetensors",
+            root.join("first.safetensors"),
+            State::Paused,
+            None,
+        ));
+        downloads.tasks.push(test_task(
+            "second.safetensors",
+            root.join("second.safetensors"),
+            State::Downloading,
+            None,
+        ));
+        downloads.tasks.push(test_task(
+            "third.safetensors",
+            root.join("third.safetensors"),
+            State::Complete,
+            None,
+        ));
+        let active_id = downloads.tasks[1].id;
+        let control = Arc::new(AtomicU8::new(0));
+        downloads.controls.insert(active_id, control);
+        assert!(
+            downloads.can_delete_task(0),
+            "idle records can be deleted while another task downloads"
+        );
+        assert!(!downloads.can_delete_task(1), "active task is protected");
+        assert!(downloads.can_delete_task(2));
+        downloads.view.selected.insert(1);
+        assert!(
+            !downloads.can_delete_selected(),
+            "selection containing the active task cannot be deleted"
+        );
+        downloads.view.selected.clear();
+        downloads.delete_task(1, false);
+        assert_eq!(downloads.tasks.len(), 3, "active task cannot be deleted");
+        downloads.delete_task(0, false);
+        assert_eq!(downloads.tasks.len(), 2);
+        assert_eq!(downloads.tasks[0].id, active_id);
+        downloads
+            .tx
+            .send(Event::Progress(active_id, 64, Some(128), 0.0))
+            .unwrap();
+        downloads
+            .tx
+            .send(Event::Finished(active_id, State::Complete, None))
+            .unwrap();
+        downloads.poll(&eframe::egui::Context::default());
+        assert_eq!(downloads.tasks[0].received, 64);
+        assert_eq!(downloads.tasks[0].state, State::Complete);
+        assert!(downloads.controls.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -3228,6 +3354,7 @@ mod tests {
 
     fn test_task(name: &str, target: PathBuf, state: State, sha256: Option<&str>) -> Task {
         Task {
+            id: next_task_id(),
             name: name.into(),
             url: String::new(),
             target,
@@ -3434,6 +3561,7 @@ mod tests {
         fs::write(partial(&target), b"abc").unwrap();
         fs::write(tag_file(&target), "\"v1\"").unwrap();
         let task = Task {
+            id: 0,
             name: "model.bin".into(),
             url: "https://example.com/model".into(),
             target: target.clone(),
@@ -3493,6 +3621,7 @@ mod tests {
             std::env::temp_dir().join(format!("aicraft-segments-test-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let task = Task {
+            id: 0,
             name: "model.bin".into(),
             url: format!("http://{address}/model"),
             target: directory.join("model.bin"),
@@ -3712,6 +3841,7 @@ mod tests {
             std::env::temp_dir().join(format!("aicraft-login-test-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let task = Task {
+            id: 0,
             name: "model.safetensors".into(),
             url: format!("http://{address}/api/download/models/123"),
             target: directory.join("model.safetensors"),
@@ -3756,6 +3886,7 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         let target = directory.join("model.bin");
         let task = Task {
+            id: 0,
             name: "model.bin".into(),
             url: format!("http://{address}/model"),
             target: target.clone(),
@@ -3798,6 +3929,7 @@ mod tests {
         fs::write(partial(&target), b"abc").unwrap();
         fs::write(tag_file(&target), "\"v1\"").unwrap();
         let task = Task {
+            id: 0,
             name: "model.bin".into(),
             url: format!("http://{address}/model"),
             target: target.clone(),
@@ -3848,6 +3980,7 @@ mod tests {
         let mut downloads = Downloads::default();
         downloads.tasks.clear();
         downloads.tasks.push(Task {
+            id: 0,
             name: "task-model.safetensors".into(),
             url: String::new(),
             target: PathBuf::from("task-model.safetensors"),
@@ -3950,6 +4083,7 @@ mod tests {
         downloads.tasks.clear();
         downloads.columns.table_view = false;
         downloads.tasks.push(Task {
+            id: 0,
             name: "list-model.safetensors".into(),
             url: String::new(),
             target: PathBuf::from("list-model.safetensors"),
