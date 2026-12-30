@@ -1,11 +1,12 @@
-# AICraft Rust 重写需求文档
+# AICraft 需求文档
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档用途 | 以现有实现为行为基线，作为 Rust 重写的需求与验收依据 |
+| 文档用途 | 描述 AICraft 当前已实现的功能行为，作为维护、测试与验收依据 |
 | 功能基线 | AICraft v0.1.0（Windows x64） |
-| 目标平台 | Windows 10/11 x64（界面中文） |
-| 文档状态 | Rust 重写需求草案 v1.1，待确认 |
+| 技术栈 | Rust 2021、eframe/egui 0.31（glow）、Tokio、reqwest（rustls） |
+| 目标平台 | Windows 10/11 x64，中文界面 |
+| 文档状态 | v2.0 定稿（与当前代码实现一致，2026-12-30） |
 
 ---
 
@@ -15,693 +16,452 @@
 
 AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心解决三件事：
 
-1. **模型获取**：从 Hugging Face、ModelScope（魔塔）、Civitai 或通用直链解析模型仓库/文件，浏览并下载模型文件。
-2. **模型发现**：按关键词同时搜索多个平台的模型仓库，并自动定位仓库中最匹配的文件。
+1. **模型获取**：从 Hugging Face、魔塔（ModelScope）、Civitai 或通用直链解析模型仓库/文件，浏览并下载模型文件。
+2. **模型发现**：按关键词同时搜索多个平台的模型仓库，自动定位仓库中最匹配的权重文件。
 3. **ComfyUI 扩展管理**：搜索、安装、更新、卸载 ComfyUI 自定义节点，并按需安装其 Python 依赖。
 
-### 1.2 重写必须保留的核心能力
+### 1.2 核心能力
 
 - 四页面桌面应用：**模型解析、下载任务、ComfyUI 插件、设置**。
-- 三平台链接解析 + 通用直链；模型搜索与批量仓库解析。
-- 带并发队列、分块并行、断点续传、暂停/继续/取消/重试、完整性校验的下载引擎。
-- 任务历史跨重启保存（不自动恢复，标记为中断）。
-- ComfyUI 插件的 Git 安装/更新/卸载与 `pip` 依赖安装。
-- 凭据仅内存保存，日志和任务历史不得泄露凭据。
+- 三平台链接解析 + 通用直链；关键词搜索与 `owner/repo` 仓库浏览。
+- 下载队列（并发 1–8）、单连接断点续传与分块并行（最多 32 连接）、暂停/继续/取消/自动重试。
+- 大小校验、HTML/JSON 错误页拦截、可选 SHA-256 校验、原子落盘与失败回滚。
+- 任务历史跨重启保存，重启后未完成任务标记为“已中断”，不自动恢复。
+- ComfyUI 插件的 Git 安装/更新/卸载与 pip 依赖安装，操作可取消。
+- 访问凭据与 Git 代理以 Windows DPAPI（当前用户作用域）加密保存于本机；日志和任务历史不写入凭据。
 
-### 1.3 非目标（重写时不做）
+### 1.3 非目标（明确不做）
 
 - 不启动、不托管、不更新 ComfyUI 本体，不实现推理或模型加载。
-- 不执行插件仓库里的 Python 代码或安装脚本，依赖安装仅限显式调用 `pip install -r requirements*.txt`。
-- 不提供应用内 HTTP 下载代理设置（下载走系统代理）；仅 Git 操作提供独立代理开关。
-- 不实现账号登录/OAuth，令牌由用户手动粘贴且仅本次运行有效。
+- 不执行插件仓库中的任意 Python 脚本；依赖安装仅执行 `<python> -m pip install -r requirements.txt`。
+- 不提供应用级 HTTP 下载代理设置：模型下载走系统代理，仅 Git 操作提供独立代理开关。
+- 不实现账号登录/OAuth；令牌由用户手动粘贴，经 DPAPI 加密持久化。
+- 首版仅中文界面。
 
 ---
 
-## 2. 产品工作流程
+## 2. 运行环境与工程结构
 
-### 2.1 解析与下载
+### 2.1 运行环境
 
-用户输入链接或仓库标识，应用解析文件清单。用户浏览目录、筛选并勾选文件后加入下载队列。下载前检查保存目录和可用空间，传输完成后校验并落盘，更新任务状态与历史。
+- 操作系统：Windows 10/11 x64。
+- 发布方式：单一 `aicraft.exe`，无额外运行时依赖；界面字体读取系统 `C:\Windows\Fonts\msyh.ttc`（微软雅黑），不可用时回退 `simsun.ttc`。
+- 外部依赖（仅插件功能需要）：系统可用的 `git`；用户在设置中配置的 ComfyUI Python 解释器。
+- 发布构建：`cargo build --release --locked --target x86_64-pc-windows-msvc`，打包脚本为 `scripts/package-windows.ps1`。
 
-### 2.2 模型搜索
+### 2.2 模块划分
 
-用户输入关键词，应用按所选平台搜索并按匹配率排序。结果分批展示，每批自动解析仓库并选出最匹配的文件。用户可继续加载结果并选择下载。
+| 模块 | 职责 |
+| --- | --- |
+| `src/main.rs` | 入口、窗口配置、图标、字体加载 |
+| `src/lib.rs` | 应用状态、页面导航、各页面组装、设置卡片、凭据交互、状态栏 |
+| `src/window.rs` | 启动时按显示器工作区居中窗口 |
+| `src/theme.rs` | 亮/暗主题配色与语义色 |
+| `src/search.rs` | 输入识别、平台接口、仓库文件清单、权重筛选、匹配率与排序 |
+| `src/search_ui.rs` | 模型解析/搜索页交互、结果表格、浏览模式 |
+| `src/download.rs` | 下载队列、重试、单连接/分块传输、校验落盘、冲突处理、历史、任务页 UI |
+| `src/plugins.rs` | 插件搜索、Git 安装/更新/卸载、pip 依赖、取消、输出解析 |
+| `src/settings.rs` | 设置模型、默认值、校验、读写、日志读写 |
+| `src/credentials.rs` | DPAPI 凭据存储（v1/v2）、旧配置迁移、令牌有效性校验 |
+| `build.rs` | 生成应用图标与 Windows 资源 |
 
-### 2.3 ComfyUI 插件
+### 2.3 启动流程
 
-用户配置 ComfyUI 目录和 Python 路径后，可搜索插件、安装仓库、更新或卸载已安装插件，并按需安装 requirements 依赖。操作进度和结果在界面显示。
+1. 写入启动日志 `AICraft 启动`，加载图标并创建主窗口。
+2. 加载设置 `settings.json`（缺失或字段缺失时使用默认值并归一化范围）。
+3. 读取 DPAPI 凭据文件；若存在旧版 `settings.json` 中的明文 Git 代理，迁移到加密凭据文件并清除明文。
+4. 读取任务历史 `tasks.json`，把上次退出时处于等待中/下载中/自动重试/已暂停的任务改为“已中断”。
+5. 对非空访问凭据在后台发起有效性校验。
+6. 进入主界面，窗口在显示器工作区内居中显示。
 
-### 2.4 设置与恢复
+---
 
-设置页保存目录、并发数、主题及 ComfyUI 环境等配置。应用重启后展示历史任务，中断任务由用户手动继续。访问凭据仅在当前运行期间有效。
+## 3. 界面与交互
 
-## 3. 功能需求
+### 3.1 窗口与主题
 
-优先级：**P0** 重写必须实现；**P1** 应实现（影响体验或稳定性）；**P2** 可选增强。
+- 标题：`AICraft · AI 工具箱`；默认尺寸 1160×760，最小 900×600；带应用图标。
+- 支持亮色/暗色主题（设置项 `dark`，默认亮色）。
+- 左侧导航固定为四个页面，底部状态栏显示 `AICraft | 下载中 N`（N 为活动任务数）。
 
-### FR-01 应用外壳与导航（P0）
+### 3.2 页面导航
 
-- 左侧固定导航栏（约 200px）：品牌名 `AICraft`、副标题 `AI 模型下载器`、4 个互斥导航按钮（模型解析 / 下载任务 / ComfyUI 插件 / 设置）、底部平台标识。
-- 每个页面顶部显示页面标题与一行说明文字；页面下方为状态栏（显示当前操作结果/进度）。
-- 默认窗口标题 `AICraft · AI 工具箱`，默认尺寸约 1160×760，最小 900×600，使用内置图标。
-- 浅色/深色主题切换：选择持久化；导航栏、表格、按钮、输入控件、状态颜色、设置页卡片在两种主题下文字对比度可读。
-- 进入「ComfyUI 插件」页前校验 ComfyUI 根目录：`<root>/main.py` 或 `<root>/ComfyUI/main.py` 存在，否则弹窗提示并跳转设置页。
-- 所有网络、哈希、磁盘写入不得阻塞 UI 线程；鼠标点击后按钮/表头不残留焦点框（焦点仅通过 Tab 获取）。
-- 表格均不可直接编辑单元格。
+| 页面 | 说明 |
+| --- | --- |
+| 模型解析（默认） | 解析链接/仓库标识/关键词，浏览并勾选模型文件加入下载队列 |
+| 下载任务 | 查看、筛选、排序、暂停/继续/取消/删除下载任务 |
+| ComfyUI 插件 | 搜索插件，管理已安装插件与依赖，查看任务日志 |
+| 设置 | 保存目录、搜索平台、ComfyUI 环境、并发、访问凭据、外观、日志 |
 
-### FR-02 输入识别与模型解析（P0）
+---
 
-#### 3.2.1 解析页控件
+## 4. 功能需求
 
-- 平台选择框：`自动识别`（默认）、`Hugging Face`、`魔塔 ModelScope`。
-- 输入框占位提示：「粘贴仓库/文件链接，或输入模型名称」。
-- 单一主按钮「搜索 / 解析」（回车等价）。
-- 行为判定：
-  - 输入可被识别为模型链接 → 执行解析。
-  - 输入不可识别为链接（如普通关键词） → 执行模型搜索（见 FR-03）。
-  - 空输入提示「请粘贴模型链接或输入模型名称」。
-  - 识别为普通网页（`web page`）→ 明确提示不支持，不请求、不下载。
-- 平台选择框的作用：
-  - 解析：仅对**无协议头的仓库标识**（`org/repo`）生效；`自动识别` 先按 ModelScope 解析，仓库 404 时自动回退 Hugging Face；选择 HF/ModelScope 则直接使用所选平台。
-  - 搜索：`自动识别` 同时搜索三平台；选择 HF/ModelScope 只搜对应平台。
-- 新解析开始时必须清理上一次的文件列表、勾选、目录导航、Civitai 版本筛选、搜索状态，并取消未完成的解析/搜索请求。
+### FR-01 模型解析与搜索（P0）
 
-#### 3.2.2 支持的输入形式
+#### 4.1.1 输入类型
 
-| 来源 | 输入形式 | 识别结果 |
-| --- | --- | --- |
-| 裸标识 | `owner/repo`（恰好两段、均非空） | `repository`；解析器默认 HF，UI 自动模式覆盖为 ModelScope |
-| Hugging Face | `https://huggingface.co/owner/repo`、`.hf.co` 域名 | `repository`，revision 默认 `main` |
-| Hugging Face | `/models/owner/repo`、`/datasets/...`、`/spaces/...` 及其 `/tree/{rev}[/子路径]` | `repository`，可带 revision |
-| Hugging Face | `/owner/repo/blob|resolve/{rev}/{path}` | `file`（单文件） |
-| ModelScope | `/models/owner/repo[/summary]`、`/tree/{rev}`；也兼容不带 `models` 前缀 | `repository`，revision 默认 `master` |
-| ModelScope | `/models/owner/repo/file/view/{rev}/{path}` | `file`；路径必须安全，否则报错 |
-| Civitai | `civitai.com` / `*.civitai.com` / `civitai.red` / `*.civitai.red` 的 `/models/{id}` | `civitai model` |
-| Civitai | `/models/{id}?...modelVersionId={vid}` | `civitai version`，标识 `id/vid` |
-| Civitai | `/api/download/models/{versionId}[/...]` | `direct`，标识为 versionId，文件名取路径末段（可为空，解析时由响应头确定） |
-| 其他 HTTP(S) | 任意可识别直链 | `direct`，文件名取 URL 末段；无文件名且非 Civitai 时报错 |
-| 其他 | 协议非 http/https、格式非法、web 页面 | 返回明确错误/不支持说明 |
+页面顶部为搜索输入框（提示“搜索模型名称、仓库或文件名”）与“搜索”按钮，支持：
 
-- 仅支持 `http`/`https`；带协议头的链接不做平台回退。
-- revision 规则：HF 默认 `main`，ModelScope 默认 `master`；ModelScope 根请求 404 回退 HF 时，若未显式指定 revision 则改用 `main`。
+| 输入形式 | 识别与处理 |
+| --- | --- |
+| 关键词 | 在已启用的平台（Hugging Face / 魔塔 / Civitai）中搜索仓库，并解析各仓库文件后按匹配率筛选权重文件 |
+| `owner/repo` | 仅 2 段、字符限字母数字与 `-_.`、非 `.`/`..`；同时向已启用的 Hugging Face（`main`）与魔塔（`master`）读取仓库清单，进入仓库浏览模式；未启用任何仓库平台时提示“请至少启用 Hugging Face 或魔塔平台” |
+| Hugging Face 链接 | 支持 `huggingface.co`、`hf.co`；仓库、树目录、`blob` 文件、`resolve` 直链均识别 |
+| 魔塔链接 | 支持 `modelscope.cn`、`www.modelscope.cn`；仓库、目录、`blob`、`resolve` 直链均识别 |
+| Civitai 链接 | 支持 `civitai.com`、`www.civitai.com`、`civitai.red`、`www.civitai.red`；识别 `/models/{id}`（可带 `modelVersionId`）与 `/api/download/models/...` 直链 |
+| 其他 HTTP(S) 链接 | 作为通用直链，通过 HEAD/GET 探测文件名与大小 |
 
-#### 3.2.3 仓库清单加载
+- 仅接受 `http`/`https`；其他协议提示“仅支持 HTTP 或 HTTPS 链接”。
+- 无法识别的平台链接提示“暂不支持此平台链接”。
+- 模型仓库/文件链接只保留链接指向的文件（`blob`/`resolve`）或列出整个仓库（仓库/目录链接）；通用直链通过 HEAD 探测文件名与大小，HEAD 返回 405/501 时改用 `GET Range: bytes=0-0`。
 
-**Hugging Face**
-- 接口：`GET {hfEndpoint}/api/models/{repo}/tree/{revision}?recursive=true`。
-- 分页：解析响应头 `Link` 中 `rel="next"`；下一页必须与配置的 HF 端点同源（HTTPS、同主机同端口、无 userinfo）；最多 1000 页；检测重复 URL 防循环；翻页失败最多重试 2 次（延迟 350ms×尝试次数）。
-- 响应解析：数组项 `type` 为 `file`/`blob`（大小写不敏感），字段 `path`、`size`、`lfs.oid` 或 `sha256`，`\` 归一为 `/`，过滤不安全路径；单页上限 128 MiB / 100000 条。
-- 状态：完整清单显示文件数/页数；不完整时明确提示、禁用全选，但仍可手动选择已加载文件。
-- 鉴权：仅当请求 URL 主机与当前 HF 端点主机一致时附加 `Authorization: Bearer <token>`；带鉴权时限制同源重定向。
+#### 4.1.2 平台选择与优先级
 
-**ModelScope**
-- 接口：`GET https://www.modelscope.cn/api/v1/models/{repo}/repo/files?Revision={rev}&Recursive={true|false}[&Root={dir}]`。
-- 令牌：以 `m_session_id` 安全 Cookie 附加到 `.modelscope.cn`（拒绝含 CR/LF/`;` 的令牌）。
-- 递归目录遍历：先递归请求根目录；若返回条目数 ≥ **3000**（接口上限），改为非递归获取当前目录及子目录列表，再逐个子目录递归入队；全局最多 **5000** 次请求，目录去重；按路径去重文件；瞬时错误最多重试 3 次。
-- 解析：支持 `{Success, Data:{Files:[...]}}`（大小写变体、嵌套 `FileList` 等）或数组；条目 `Type` 为 `tree/directory/folder` 归入目录，`blob/file` 或空类型归入文件；字段 `Path`、`Size`、`Sha256`（大小写变体）。
-- 最终按路径大小写不敏感排序。
-- 根目录 404 → 自动回退 Hugging Face 加载同一仓库；其他错误/超上限导致清单不完整时给出原因，禁用全选，允许手动选择已加载文件。
-- 进度：解析过程向界面报告已请求目录数、已发现文件数。
+- “显示平台”复选框：Hugging Face、魔塔、Civitai，默认全部启用；状态保存到设置。
+- “优先平台 · <来源>”下拉框决定关键词搜索时结果的优先来源（0=Hugging Face，1=魔塔，2=Civitai），保存到设置。
+- `owner/repo` 与通用直链不受平台复选框影响；仓库浏览仅针对 Hugging Face / 魔塔。
 
-**Civitai**
-- 接口（主机沿用用户输入域名 `civitai.com` 或 `civitai.red`）：
-  - 模型：`GET /api/v1/models/{id}`
-  - 版本：`GET /api/v1/model-versions/{versionId}`
-- 鉴权：`Authorization: Bearer <apiKey>`（仅 Civitai 域名）；`User-Agent: AICraft/0.1`；401/403 给出需要有效 API Key 的提示。
-- 解析：`modelVersions[].files[]`（或根级 `files`）；文件路径 `版本名/文件名`；大小 = `sizeKB × 1024`；SHA-256 取 `hashes.SHA256`；下载地址 `downloadUrl`。若下载地址主机属于 Civitai 域名，替换为当前请求主机。
-- 提供去重后的版本名列表供文件页筛选。
-- 401/403 或模型名解析给出明确提示。
+#### 4.1.3 关键词搜索流程
 
-**单文件 / 直链**
-- HF/ModelScope 单文件：按仓库/版本/路径构造 resolve 地址（各路径段独立 URL 编码）；ModelScope 额外调用父目录清单接口获取大小与 SHA-256（大小未知但有 SHA-256 时也应展示并允许下载）。
-- HF：对 resolve 地址发起 `HEAD`，优先读 `x-linked-size`，否则 `Content-Length`；`x-linked-etag` 可规范化为 SHA-256 时作为校验值。
-- Civitai / 通用直链：`HEAD` 获取大小；Civitai 从 `Content-Disposition`（支持 `filename*=UTF-8''...` 与 `filename=`）提取并清洗文件名，失败时回退 `civitai-model-{id}`。
-- 大小未知时明确显示“未知”，仍允许下载。
+1. 三个平台并发发起搜索（每个平台独立返回结果与告警，一个平台失败不影响其他平台）：
+   - Hugging Face：`GET https://huggingface.co/api/models?search=<q>&limit=20&sort=downloads&direction=-1`。
+   - 魔塔：`GET https://modelscope.cn/openapi/v1/models?search=<q>&page_size=20&page_number=1&sort=downloads`。
+   - Civitai：`GET https://civitai.com/api/v1/models?query=<q>&limit=20&sort=Most Downloaded&nsfw=false`；配置 Civitai 令牌时附加 `token` 查询参数。
+2. 每个平台最多取前 20 个仓库；仓库文件清单以 5 并发解析，每个仓库最多读取 5 页（Hugging Face 递归树 `/tree/main`，魔塔 `/repo/files?Revision=...&Recursive=true`）；解析失败的仓库计入告警，不影响其他仓库。
+3. 魔塔超大仓库使用目录树分页（单次 `Recursive=true` 返回条目 ≥3000 时改为非递归逐目录读取；单层仍 ≥3000 时报“清单不完整”；总请求超过 5000 次中止）。
+4. Civitai 从模型版本的文件列表生成候选文件，权重文件仅保留给定扩展名。
+5. 对所有候选文件计算匹配率并过滤：
+   - 权重扩展名：`safetensors`、`gguf`、`ckpt`、`pt`、`pth`、`bin`（大小写不敏感，仅按路径扩展名判断）。
+   - 匹配率：把关键词按非字母数字切分为小写词项，在 `模型名 + 仓库名 + 文件路径`（转小写）中命中的词项数 × 100 / 词项总数；空关键词为 0，并在筛选中被去除。
+6. 排序：匹配率降序 → 下载量降序 → 来源枚举序 → 仓库名升序 → 路径升序。
 
-### FR-03 模型搜索（P0/P1）
+#### 4.1.4 结果表格与操作
 
-- 触发：解析页输入非链接关键词并提交。
-- 数据源（并在页面内联展示，不跳转新页面）：
-  - Hugging Face：`GET {hfEndpoint}/api/models?search={q}&limit=30&sort=downloads&direction=-1&full=true`
-  - ModelScope：`PUT https://modelscope.cn/api/v1/dolphin/models`，JSON 请求体 `{PageSize:30, PageNumber:1, SortBy:"GmtModified", Target:q, SingleCriterion:[]}`
-  - Civitai：`GET https://civitai.red/api/v1/models?query={q}&limit=30&sort=Most Downloaded&nsfw=false`，有 Key 时带 Bearer。
-  - 使用系统代理；`Accept: application/json`；每批最多 30 条。
-- 解析字段：
-  - HF：`id`、`cardData.description`、`downloads`、`likes`，URL `https://huggingface.co/{id}`。
-  - ModelScope：`Path` + `Name` 组成 `owner/repo`，`ChineseName` 优先作显示名，`Description`、`Downloads`、`Likes`，URL `https://modelscope.cn/models/{owner}/{repo}`。
-  - Civitai：`id`、`name`、`description`、`stats.downloadCount`、`stats.thumbsUpCount`，URL `https://civitai.red/models/{id}`。
-- 匹配率算法（用于结果排序和文件挑选）：
-  1. 文本拆词：在 `小写/数字` 后紧跟 `大写` 的驼峰边界插入空格；按 Unicode 字母/数字切词并 case-folding。
-  2. 查询词对模型 `name + " " + repositoryId` 的每个词：完全相等命中；查询词长度 ≥ 2 时包含命中。
-  3. `matchRate = 命中词数 × 100 / 查询词总数`。
-- 排序：`matchRate` 降序 → `downloads` 降序 → `source` 升序 → `name` 字典序（稳定排序）。
-- 结果页展示：
-  - 每次显示 10 条，条目格式 `名称 · 匹配率% · 来源`；悬停提示 URL、下载量、点赞量、描述。
-  - 底部「显示更多（10 条）」按钮；关闭前已展示批次的解析未完成时按钮显示“正在解析这批仓库…”。
-  - 状态区显示搜索中/结果数/无结果/各来源失败信息（多来源错误用「；」连接）。
-- 自动批量解析：
-  - 每展示一批 10 条，按顺序逐个解析其仓库；文件表格内显示「解析 i/n：模型名」。
-  - 每个仓库从文件清单中选择与原始关键词匹配率最高的文件（无匹配率 > 0 则不收录）。
-  - 为每个模型生成唯一文件夹名：仓库名末段（清洗后）→ 回退模型名 → `model`；冲突追加 ` (来源)` / ` (2)` 等。
-  - 展示路径 `唯一文件夹/上游路径`；Civitai 额外插入 `version-{版本ID}/`。
-  - 文件保留来源元数据（source/repository/revision/endpoint/上游路径/来源标签 `HF`/`魔塔`/`C站`/匹配率）。
-  - 合并后的文件清单以扁平方式展示，显示来源列与匹配率列，可勾选下载；任一来源清单不完整时禁用全选。
-  - 搜索过程的状态/空态文案显示在文件表格区域（不是外部状态栏）。
+- 表格列：**文件名、模型 / 仓库、来源、大小、匹配**。
+- 行单击切换勾选；“全选”“清除选择”“加入下载队列”按钮位于工具栏；未勾选时“加入下载队列”禁用。
+- 行右键菜单：下载所选、打开链接、复制文件链接。
+- 结果状态提示：正在搜索、输入关键词开始搜索、没有找到匹配的权重文件、已完成 x/y 个来源、共 N 个文件。
+- 点击“搜索”或在输入框按 Enter 重新提交；新提交会替换并取消上一次搜索，清空已选与结果后重新加载。
 
-### FR-04 文件浏览与选择（P0）
+#### 4.1.5 仓库浏览模式
 
-- 顶部工具栏：当前文件夹搜索框、搜索活动文本（批量解析时显示）、全选、清除选择、主按钮「下载所选文件」（搜索模式下「显示更多」按钮插入工具栏）。
-- Civitai 版本筛选下拉（仅多版本时显示，默认「全部版本」；切换版本清空勾选并导航到对应版本目录）。
-- 文件夹导航：显示当前位置（`仓库/当前目录`）、「上一级」按钮（根目录禁用）、表格首行 `..`；点击目录行进入；按目录缓存文件索引，清单内容/仓库/版本变化时失效缓存。
-- 文件表格列：勾选框、名称、大小、类型、来源、匹配率。
-  - 来源、匹配率两列仅搜索模式显示，普通仓库模式隐藏。
-  - 名称列显示文件名并带文件/文件夹图标；大小未知显示「未知」，否则 MB/GB 格式（2 位小数）；类型为扩展名大写或 `—`。
-  - 点击文件行任意位置切换勾选；悬停整行高亮（含勾选框列）。
-  - 表格列宽可拖动并持久化；类型列不能被其他列挤出可用宽度。
-- 过滤：按文件名大小写不敏感包含匹配；文件夹与 `..` 始终显示；无导出文件时覆盖显示空态文案（初始/无匹配/搜索无结果/自定义提示）。
-- 全选/清除：
-  - 表头三态复选框（未选/部分/全选），点击切换所有行（含被搜索过滤隐藏的行）。
-  - 清除选择清空全部勾选。
-  - 清单不完整（ModelScope 不完整或搜索结果任一不完整）时禁用并拒绝全选，提示只能手动选择已加载文件。
-- 选择摘要：`已选 N 个文件`；有选中时追加 `总大小 X` 或 `已知大小 X · Y 个大小未知`。
-- 右键菜单：`下载此文件`（未勾选时切换为仅选该文件后触发下载）、`打开文件地址`（HF 打开 blob 页面、ModelScope 打开 file/view 页面、Civitai/直链打开下载 URL）。
-- 下载动作：
-  - 保存目录不存在或不可写 → 提示并中止。
-  - 目标路径 = `保存目录/仓库名/相对路径`（搜索结果已带唯一文件夹则直接 `保存目录/展示路径`）。
-  - 同一目标已有活动任务（Windows 路径大小写不敏感比较）→ 跳过并统计重复数。
-  - 目标文件已存在 → 弹窗选择「跳过 / 覆盖 / 另存为…」；另存为文件名需清洗，若仍存在则跳过。
-  - 自动创建目标父目录；创建 `DownloadJob` 行任务并加入队列；无选中项时停留在解析页并说明原因；成功加入后切换到下载任务页。
+- 输入链接或 `owner/repo` 后进入浏览模式：显示当前目录（`目录：/...`）、“显示辅助文件”复选框、“上一级”按钮。
+- 默认只显示权重文件；勾选“显示辅助文件”后显示仓库内全部文件（包括配置、文档等）。
+- 目录按路径汇总分行展示，单击进入；文件行可勾选后加入下载队列。
+- 仓库/目录链接与 `owner/repo` 最多读取 1000 页；魔塔在超过 5 页时走目录树读取（单次 3000 条拆分目录，总请求上限 5000）；Hugging Face 读取 `/api/models/{owner}/{repo}/tree/main?recursive=true` 并跟随同源 `Link: rel="next"` 分页。
 
-### FR-05 下载任务管理（P0）
+#### 4.1.6 平台解析细节与修复规则
 
-#### 5.1 任务队列与状态
+- 魔塔下载地址统一改写为官方 SDK 接口：
+  `https://modelscope.cn/api/v1/models/{owner}/{repo}/repo?Revision={revision}&FilePath={URL 编码路径}`
+  （原 `/models/{owner}/{repo}/resolve/{rev}/{path}` 链接及旧任务记录在发起请求前自动改写）。
+- Civitai 下载地址在请求前将主机改写为镜像域（`civitai.com → civitai.red`，`www.civitai.com → www.civitai.red`）。
+- 所有平台请求与下载统一使用浏览器 User-Agent：
+  `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36`。
+- 令牌携带方式：Hugging Face / 魔塔使用 `Authorization: Bearer`；Civitai 使用 URL 查询参数 `token`。
+- Civitai 下载/接口返回 401/403 或跳转登录页时，提示在设置中填写 Civitai 令牌后重试。
 
-任务状态字符串（界面显示文案应保持语义等价）：
+### FR-02 模型下载（P0）
+
+#### 4.2.1 加入下载队列
+
+- 默认保存目录为 `%USERPROFILE%\Downloads`，可在设置中修改（必须为绝对路径）。
+- 文件名经安全化处理：去除路径分隔符与非法字符，过滤 Windows 保留名（CON/PRN/AUX/NUL/COM1–9/LPT1–9），空名或异常名拒绝；无效时提示“文件名无效”/“请输入有效文件名”。
+- 目标路径 = 保存目录 + 安全文件名；同名或重复任务触发冲突处理弹窗：
+  - 本地文件已存在（ExistingFile）；
+  - 存在相同目标的活动任务（ActiveTask）；
+  - 存在 SHA-256 一致的相同模型任务（SameModel）。
+- 冲突处理选项：跳过（Skip）、覆盖（Overwrite）、重命名（自动在文件名后追加递增序号）。
+- 下载前检查保存目录可用空间，不足时报错。
+
+#### 4.2.2 并发与任务状态
+
+- 同时活动任务数：1–8，默认 3（设置项 `concurrency`）。
+- 单文件分块线程数：1–32，默认 4（设置项 `chunk_threads`，上限常量 `MAX_SEGMENT_THREADS = 32`）。
+- 任务状态：
 
 | 状态 | 含义 |
 | --- | --- |
-| 排队中 | 等待并发槽位 |
+| 等待中 | 已入队等待调度 |
 | 下载中 | 正在传输 |
-| 校验中 | 后台计算 SHA-256 |
-| 取消中 | 正在中止校验/任务 |
-| 已暂停 | 单任务或全局暂停 |
-| 等待自动重试（n/3） | 单连接瞬时失败后的退避等待 |
-| 正在跟随安全重定向… | 带鉴权请求的 3xx 手动跳转中 |
-| 服务器不支持分块，改用单连接下载 | 分块回退 |
-| 完成 | 校验并落盘成功 |
-| 已取消 | 用户取消 |
-| 失败：<原因> | 永久失败 |
-| 上次运行中断（未自动恢复） | 重启加载的未完成任务 |
+| 等待自动重试 | 可重试错误后等待下一次重试（最多 3 次） |
+| 已暂停 | 用户暂停，保留临时文件 |
+| 已中断 | 上次退出时未完成，重启后标记，不自动恢复 |
+| 已完成 | 下载并校验落盘成功 |
+| 失败 | 不可重试或重试耗尽，显示错误原因 |
+| 已取消 | 用户取消，已清理临时文件 |
 
-- 并发：同时下载文件数 = `min(用户设置 fileConcurrency(1..8，默认3), 请求预算)`；请求预算 = `clamp(逻辑CPU核数 - 2, 1, 6)`（`logicalThreadCount<=0` 时为 2）。
-- 队列调度：任务完成/失败/暂停/删除后立即尝试启动下一个排队任务；全局暂停时 `takeNextForStart` 不启动。
-- 单连接重试：可重试错误（HTTP 0/408/429/5xx/2xx-3xx 的网络错误）最多 3 次，第 n 次等待 `500ms × n`；重试保留断点状态；终止失败清理临时文件；取消不重试。
-- 暂停恢复：
-  - 单任务暂停：进行中会话 abort 但保留 `.part`；排队任务从队列移除标为已暂停。
-  - 继续：刷新下载链接；暂停且会话仍在的直接恢复流；其他情况重新入队（插入队首）；继续前检查相同目标是否已有活动任务。
-  - 全局暂停/继续：所有活动任务暂停/继续；全局暂停期间可单独继续某任务（覆盖标记）；继续全局恢复所有任务。
-- 启动前检查：
-  - 创建目标父目录失败 → `失败：无法创建保存目录`。
-  - 已知大小且可用空间 < 剩余字节（`size - 续传量`）→ `失败：磁盘空间不足，还需 X`。
-  - 规划单连接/分块模式（见 FR-07）。
-- 全部操作：
-  - 开始全部：全局暂停时先恢复；对所有可继续行（已暂停/已取消/失败*/上次中断）执行继续；汇总已开始/重复跳过数量。
-  - 取消全部：清空排队，等待自动重试改为已取消，校验中标记取消，中止在线会话（单连接不保留临时文件）；结果标记为已取消。
-  - 清除已完成：仅当不存在活动/暂停/排队/校验/取消中/重试行时允许；清理「完成」与「已取消」行，保留失败行；删除前确认。
-  - 全部删除：全选后走删除流程。
-  - 删除选中/单任务：校验中/取消中禁止删除；确认弹窗可勾选「同时删除已下载的本地文件」；删除临时文件 `.part`、`.part.etag`、`.part.chunks.json`，按勾选删除完成文件；仅清理位于下载根目录内且为空的多级父目录；停止活动会话并从队列移除；重映射剩余任务行索引。
-- 任务页布局与交互：
-  - 表格上方流式工具栏：选中操作组（暂停/开始切换按钮、删除任务）、全局操作组（开始全部/暂停全部切换、全部删除、清除已完成、取消全部下载）、状态筛选组（状态下拉 + `已选 N 项`）。
-  - 状态筛选：全部任务 / 下载中（含校验中） / 排队中（含等待自动重试） / 已暂停 / 已完成 / 失败（含上次中断） / 已取消。
-  - 表格列：文件、来源、完成率、状态、保存位置（默认隐藏）、已下载/总大小、下载速度、时间、剩余时间。
-    - 完成率列用进度条样式绘制百分比；未知总大小显示 `—`；剩余时间按网络速度估算，未知显示 `—`。
-    - 状态单元格按状态着色（完成绿色系、暂停/排队黄色系、失败/取消红色系、进行中蓝色系），浅/深主题分别配色。
-    - 列宽、显示/隐藏、视觉顺序持久化；支持表头右键显示/隐藏列（文件列不可隐藏）；文件列不可隐藏。
-    - 表头点击排序：仅在无活动/排队/暂停/重试任务且无活动会话时允许，否则提示稍后排序；排序后重映射任务行索引并持久化历史；完成率、大小、速度、剩余时间按数值排序，其余按本地化文本。
-    - 鼠标从空白区拖动橡皮筋连续多选可见行。
-    - 右键菜单：打开文件位置（多选时禁用）；单选按状态提供 暂停此任务 / 继续此任务 / 开始此任务（失败、中断）/ 重新下载此任务（已取消）/ 停止并删除此任务 / 删除此记录；多选提供 暂停所选 / 开始重新下载所选 / 删除所选记录。
-    - 工具栏按钮根据选中状态可用性与文案联动（有可暂停项显示「暂停」，否则「开始」）。
-    - 进度刷新节流：基础 250ms，随活动请求数占预算比例线性增至最多 1000ms；同一行合并更新；更新表格期间暂停重绘。
-- 完成提示：状态栏显示 `下载完成：文件名`（SHA-256 已验证时追加「（SHA-256 已验证）」），并触发窗口提醒（5 秒）。
+#### 4.2.3 传输引擎
 
-### FR-06 单连接下载与断点续传（P0）
+**单连接传输（默认）**
 
-- 临时文件：`<目标>.part`，元数据 `<目标>.part.etag`。
-- 启动逻辑：
-  - 若 `.part` 大小 > 0、存在非空 `.etag` 且（大小未知或 offset < 期望大小）→ 续传：发送 `Range: bytes={offset}-` 与 `If-Range: {savedEtag}`。
-  - 否则截断 `.part`、删除 `.etag`，从 0 开始。
-- 响应分类（`metaDataChanged` 及 HTTP 状态）：
-  - 1xx/3xx：忽略（3xx 由重定向策略/完成处理器处理）。
-  - ≥400：丢弃响应体。
-  - 续传收到 200：应从 0 重启（截断临时文件、重置偏移、删除 etag 后继续写入）。
-  - 200：从头接收。
-  - 206：`Content-Range` 必须匹配 `bytes {offset}-{end}/{total|*}`，start == 当前 offset，end ≥ offset，total 与期望大小一致（`*` 允许）；否则中止并标为无效区间。
-  - 其他状态码：丢弃。
-- 流控/暂停：暂停读缓冲置为 1 字节；恢复继续消费；取消可决定是否保留临时文件。
-- 写入：所有可用数据写 `.part`；写入失败中止；`downloadProgress` 回调按 0.35 权重平滑网络速度与磁盘速度并上报。
-- 重定向：
-  - 普通请求使用 `NoLessSafeRedirectPolicy`（不降级 HTTPS，不带 userinfo）。
-  - 带 `Authorization` 的请求改为手动重定向，由完成处理器处理：仅 3xx、最多 5 跳、目标必须为合法 HTTP(S)、无 userinfo、HTTPS → HTTPS；跟随前把 `.part` 回卷到响应偏移；不合法/超限 → 失败并清理。
-- 下载完成后校验（单连接）：
-  - 取消 → 已取消；暂停 → 已暂停。
-  - 无效 Range / 写失败 → 失败并清理。
-  - 网络错误 → 按重试策略自动重试，否则失败并清理。
-  - `Content-Type` 含 `text/html` 或 `application/json` → 失败并清理（防把网页/API 数据当模型）。
-  - 已知大小与临时文件大小不一致 → 失败并清理。
-  - 文件头判定为 HTML（`<!doctype html`、`<html`、`<head`、`<body`，忽略 UTF-8 BOM/空白/大小写）→ 失败并清理。
-  - 全部通过 → 进入校验/落盘阶段。
-- 请求配置：禁用 HTTP/2、`NoLessSafeRedirectPolicy`、传输超时 60 秒（不活动超时）；读缓冲 256 KiB（按磁盘速度可调低）。
+- 临时文件：`<目标>.part`，ETag/校验标签记录在 `<目标>.part.etag`。
+- 首次请求探测大小与 ETag；续传使用 `Range: bytes=<offset>-` 与 `If-Range: <etag>`；服务器不支持 Range 时从头下载。
+- 可重试错误（网络/超时等）自动重试最多 3 次，退避 `500ms × 重试次数`；HTTP 错误按状态码分类提示（含 HTTP 状态码）。
+- 响应内容类型为 HTML/JSON 时拒绝保存（提示“下载内容是网页或 JSON，无法作为模型保存”）。
 
-### FR-07 分块并行下载（P0/P1）
+**分块并行传输**
 
-- 启用条件（全部满足）：
-  - 已知文件大小且 `size ≥ 1 MiB`。
-  - 计算出的分块线程数 > 1。
-  - 该行未被禁用分块（`rangeDisabled` 仅当前运行期记录）。
-  - 临时文件不存在，或已存在有效的 `.part.chunks.json`（支持续传）。
-- 线程数计算：
-  - 文件大小 < 1 GiB → 上限 2；≥ 1 GiB → 上限 6。
-  - `每文件预算 = max(1, 请求预算 / 当前同时下载文件上限)`。
-  - `线程数 = min(大小上限, 用户设置 chunkThreads(1..8，默认 4), 每文件预算)`。
-  - 主机已有画像时，`生效上限 = clamp(已保存 rangeLimit, 1, 计算线程数)`；若画像已记录过，“起始并发”可等于该上限（否则从 1 逐渐爬升）。
-- 分段：
-  - `段大小 = min(1 GiB, ceil(size / 线程数))`；`段数 = ceil(size / 段大小)`。
-  - 每段携带 `start`、`end`、`received`、`retries`、`validated`。
-- 状态文件 `.part.chunks.json`（紧凑 JSON，原子写入）：
-  ```json
-  {"size": 123, "threads": 4, "etag": "\"abc\"", "urlHash": "<sha256(完整编码URL)>", "progress": [bytesPerSegment...]}
-  ```
-  - 启动时校验：文件存在且大小足够、JSON 合法、`size`/`threads` 一致、`etag` 非空、`urlHash` 匹配当前 URL、`progress` 长度等于段数、每段字节数在 `[0, 段长度]` 内、临时文件大小 ≥ 每段 `start + received`；任一不满足则丢弃状态文件并从头开始。
-  - 每段成功后持久化；周期性（≥10 秒）及暂停/失败/关闭时持久化；取消时删除 `.part` 与状态文件。
-- 请求与校验：
-  - 每个待传段请求 `Range: bytes={start+received}-{end}`，若已有 ETag 则带 `If-Range: {etag}`；附加来源自定义头（Civitai UA/Accept、Authorization）。
-  - 响应必须：`Content-Type` 非 HTML/JSON；状态 206；`Content-Range` 精确等于 `bytes {start}-{end}/{expectedSize}`；ETag 非空且非弱 ETag（非 `W/`）；同一任务所有响应 ETag 一致。首个成功响应记录 ETag；不匹配视为 `invalidRange`。
-  - 单段响应体超过请求区间长度 → 立即失败。
-  - 10 秒内无响应/未进入 2xx → 判定不支持分块，回退单连接。
-- 并发与限流：
-  - 起始活动线程数：无画像为 1，有画像可为其保存上限；每 3 秒 +1 直至达到上限（或按请求预算）。
-  - 段失败可重试（最多 3 次）并重新入队；仅重传失败段。
-  - 429/503：停止爬升、将当前主机上限减 1、记录限流画像、退避 `min(8000, 1000 × 2^(min(retries-1,3)))` ms，清空退避后重新爬升。
-  - 服务端返回 200 或无效区间/ETag 变化/不支持 → 回退单连接（删除分块状态与临时文件，标记该行禁用分块，重新入队；状态「服务器不支持分块，改用单连接下载」）。
-  - 成功且无限流：根据本次最大并发请求数更新该主机画像上限（成功时缓慢增/恢复至计算上限；限流时减少）。
-- 主机画像持久化：键为 `downloadHostProfiles/<sha256(lowercase(host))>`，字段 `host`、`rangeLimit`、`rateLimitCount`、`lastNetworkBytesPerSecond`、`lastUpdated`（UTC ISO）。连接实际落到 CDN 主机时，同时更新 CDN 主机与原始下载主机画像。
-- 磁盘写入：
-  - 所有分块通过单线程写盘池顺序写入，同一时刻只有一个网络响应被消费，避免内存膨胀。
-  - Windows 下首次写入前标记稀疏文件（`FSCTL_SET_SPARSE`）并设置 `IoPriorityHintVeryLow`。
-  - 回写批量阈值按平滑写速自适应：< 8 MB/s → 1 MiB；< 40 MB/s → 4 MiB；否则 16 MiB（最大 32 MiB）。
-  - 读缓冲自适应：磁盘写速 < 8 MB/s → 64 KiB；< 40 MB/s → 128 KiB；否则 256 KiB。
-- 暂停：停止调度新段、读缓冲置 1 字节、持久化状态；恢复后继续缺失字节。
-- 关闭：支持非阻塞关闭（持久化状态后退出，避免 UI 卡死）与阻塞等待写入完成两种模式；析构时保存进行中的段进度。
-- 完成：所有段完成后刷新并关闭文件、删除 `.part.chunks.json`，进入大小/HTML 检查 → 校验/落盘。
-- 失败/取消规则：
-  - 永久失败保留临时文件和分块状态供重试（`DownloadCompletionProcessor::processRange` 返回 Failed，不主动删除）；UI 状态显示 `失败：<原因>`，ModelScope 的 HTTP 401/403 映射为令牌/权限提示。
-  - 取消删除临时文件和分块状态。
-  - 大小不一致或 HTML 内容 → 失败并清理。
+- 启用条件：已知总大小且 ≥ 16 MiB、`chunk_threads > 1`，且探测请求 `Range: bytes=0-0` 返回 206、带精确 `Content-Range` 与强 ETag。
+- 分段文件存放在目标文件旁的隐藏目录 `.aicraft`：
+  - 分段：`<文件名>.part.segment-N`
+  - 清单：`<文件名>.part.segments.json`（记录总大小、线程数、ETag 及已完成分段）
+- 分段按总大小均分为 N 段，各段独立请求 `Range: bytes=start-end` + `If-Range`；根据清单与已有分段文件大小续传。
+- 所有分段完成后按顺序流式合并到 `.part`，再执行统一校验与落盘。
+- 任一分段失败、服务器不符条件或合并出错时，清理分段并回退单连接传输。
+- 取消时同时清理分段文件与清单；旧版本遗留在目标目录根下的分段文件也会被清理。
 
-### FR-08 完整性校验与文件落盘（P0）
+**校验与落盘**
 
-- 仅当任务带有期望 SHA-256（来自仓库清单、`lfs.oid`、`x-linked-etag` 或文件名哈希字段）时执行校验：
-  - 在后台线程以 1 MiB 块增量计算；支持取消（取消→删除临时文件与元数据→已取消）。
-  - 文件无法读取 → `失败：无法读取下载文件进行 SHA-256 校验`。
-  - 大小写不敏感比较哈希，不匹配 → `失败：SHA-256 校验不匹配`，清理临时文件与元数据。
-- 无期望哈希时跳过哈希直接进入落盘前 HTML 检测。
-- 落盘：
-  - 先再次检测 HTML 文件头，命中则失败并清理。
-  - 目标不存在：重命名临时文件到目标。
-  - 目标存在且任务标记覆盖：目标先重命名为 `目标.aicraft-backup-<uuid>`；临时文件重命名到目标成功后再删备份；中途失败恢复原目标。
-  - 目标存在且未标记覆盖：`失败：目标冲突或放置失败`。
-  - 成功后删除 `.part.etag`、`.part.chunks.json` 等元数据；清空重试计数；状态「完成」，进度/已下载显示满额；写日志；更新历史。
-- 禁止把 HTML/JSON 响应或大小不符的文件标记为完成。
+1. 校验文件大小与声明一致（大小不符报“文件大小校验失败”）。
+2. 拒绝网页/JSON 内容（按 Content-Type 与内容开头检测）。
+3. 若任务带 SHA-256，流式计算校验，失败报“SHA-256 校验失败，请重新下载”。
+4. 原子落盘：先写入临时文件，再替换目标；若目标已存在则先改名为 `<目标>.aicraft-backup-<时间戳>`，替换失败时恢复原文件并提示备份位置；替换成功后删除备份。
 
-### FR-09 任务历史持久化与恢复（P0）
+#### 4.2.4 下载任务页 UI
 
-- 持久化时机：进度更新时防抖（5 秒）、状态变化、任务增删、解除暂停、关闭程序。
-- 每条记录字段：`name`、`source`、`progress`、`state`、`destination`、`transferred`、`speed`、`addedAt`，以及可选任务数据 `jobSource`、`path`、`repository`、`revision`、`sha256`、`size`、`overwrite`、`url`。
-- URL 持久化安全规则：仅当 URL 合法、无 userinfo、且 query 参数名（小写）不含 `token`、`key`、`secret`、`sig`、`auth`、`password`、`credential` 任一子串时保存；否则不保存（恢复后无法自动继续，但保留记录）。
-- 启动恢复：
-  - 读取历史并重建任务表；只有 URL 为 http/https、路径安全、目标非空时才恢复 `DownloadJob`。
-  - 加载时状态为「下载中/校验中/取消中/已暂停/排队中」统一改为「上次运行中断（未自动恢复）」，`progress` 置为 `transferred`。
-  - **不自动恢复下载**；用户可手动继续/重试。
-  - 继续被中断任务时重新生成链接（见下）并检查目标是否已有活动任务。
-- 链接刷新（继续/重试前）：
-  - HF：取任务 URL 的协议+主机作为端点，重建 `{endpoint}/{repo}/resolve/{rev}/{path}?download=true`。
-  - ModelScope：重建 `https://www.modelscope.cn/models/{repo}/resolve/{rev}/{path}`。
-  - Civitai：从 `repository` 的第二段（versionId）重建 `https://{原URL主机}/api/download/models/{versionId}`。
-  - 直链：保持原 URL。
-- 退出时：将仍处于下载中/校验中/取消中/已暂停/排队中/等待重试的任务标为「上次运行中断（未自动恢复）」，进度列更新为实际已下载量，保存历史；优雅关闭并持久化分块状态，避免卡死 UI。
+- 顶部工具栏：全部暂停、全部继续、取消全部（二次确认，提示“取消全部将清理未完成任务的临时文件。”）、清除已完成。
+- 查找文件输入框；筛选下拉：全部任务、下载中、排队中、已暂停、已完成、失败 / 中断、已取消。
+- 选择与批量操作：全选可见、清除选择、暂停所选、继续所选、删除所选记录；支持表格空白区框选。
+- 任务表格可排序（文件名、已下载大小、总大小、状态、进度、速度等，点击表头切换方向）；列宽可拖动并随设置保存（`task_columns`）；支持表格式/卡片式视图偏好（默认表格式）。
+- 行内操作：暂停、继续/重试、取消、删除记录、打开文件所在目录；行右键菜单提供相同操作。
+- 删除记录弹窗选项：
+  - 默认仅删除任务记录（已下载的本地文件保留）；
+  - 可选“同时删除本地文件”；
+  - 可选“同时清理下载临时文件”。
+  删除完成后若部分本地文件删除失败会列出失败项。
+- 任务进度显示已下载/总大小、百分比、速度与剩余时间（`HH:MM:SS`）。
 
-### FR-10 ComfyUI 插件管理（P0）
+#### 4.2.5 历史持久化与恢复
 
-#### 10.1 搜索与安装
+- 历史文件：`%LOCALAPPDATA%\AICraft\tasks.json`，任务状态变化时保存。
+- 持久化字段：`id`、`name`、`url`、`target`、`state`、`received`、`total`、`sha256`、`overwrite`、`chunk_threads`、`error`（速度等运行时字段不保存）。
+- 启动时修正无效/重复任务 ID；未完成状态统一改为“已中断”，等待用户手动点击“继续/重试”。
+- 应用退出时通知下载线程停止并保存历史。
 
-- 搜索框占位：搜索关键词，或粘贴 GitHub / GitLab 仓库地址或 `git clone` 命令。
-- 输入判定：
-  - 空白 → 提示输入插件名称或关键词。
-  - 以 `git clone `（不区分大小写）或 `https://` 开头 → 直接按仓库 URL 安装。
-  - 其他 → 关键词搜索。
-- 搜索接口：
-  - GitHub：`GET https://api.github.com/search/repositories?q={关键词 + " ComfyUI"}&per_page=20`，`Accept: application/vnd.github+json`、`User-Agent: AICraft`；结果取 `items`：`full_name`、`html_url`、`description`（追加 `  ★ {stargazers_count}`）。
-  - GitLab：`GET https://gitlab.com/api/v4/projects?simple=true&visibility=public&per_page=20&search={关键词 + " ComfyUI"}`；结果取 `path_with_namespace`、`web_url`、`description`。
-  - 结果表列：仓库、简介、操作（安装按钮）；每个平台完成后在状态栏显示找到数量或失败原因。
-- 仓库 URL 校验：
-  - 去掉 `git clone ` 前缀；必须为 `https`；主机必须为 `github.com` 或 `gitlab.com`；路径至少两段；不允许 userinfo、query、fragment、`..`。
-  - 名称取路径末段并去掉 `.git`，经安全文件名清洗且非空；克隆地址去除 query/fragment。
-- 安装前置：
-  - ComfyUI 根目录需存在 `main.py` 或 `ComfyUI/main.py`。
-  - 目标目录 `<root>/custom_nodes/<name>` 已存在 → 提示已存在，不覆盖。
-  - 若启用「自动安装依赖」，在克隆前校验 Python 路径有效；无效则弹窗提示并跳转设置页，不开始克隆。
-- 克隆：
-  - 执行 `git [ -c http.proxy=<proxyUrl> ] clone --depth 1 --progress -- <cloneUrl> <destination>`。
-  - 解析 stderr 中最后出现的 `NN%` 作为安装进度，并显示最后一行消息（截断 64 字符）。
-  - 失败（含找不到 `git`）时递归删除目标目录并显示原因；找不到 Git 提示安装 Git for Windows 并加入 PATH。
-  - 成功后刷新已安装列表；未启用自动依赖时弹出“是否打开插件目录”；启用时进入依赖安装并在成功后弹出打开目录对话框。
-- 已安装列表：
-  - 扫描 `<root>/custom_nodes` 下的子目录（不递归）；行数据：名称、路径、修改时间 `yyyy-MM-dd HH:mm:ss`、是否有 requirements 文件、是否为 Git 仓库（目录下存在 `.git`）、是否更新中、是否依赖安装中。
-  - 列：名称、修改时间、操作（打开目录、更新、依赖、卸载）；支持按名称/修改时间升序/降序；打开「已安装插件」标签时重新加载。
-  - 「更新」仅 Git 仓库且当前未更新时可用，执行 `git [ -c http.proxy=... ] -C <path> pull --ff-only`；同一插件防止并发更新；实时记录输出（stdout+stderr），结果通过操作日志展示。
-  - 「依赖」仅在存在 `requirements.txt` 或 `requirements*.txt` 且当前未运行时可用；否则禁用并提示原因。
-  - 「卸载」二次确认（提示不可撤销、依赖不自动移除）；递归删除插件目录；失败提示文件占用或权限。
+### FR-03 ComfyUI 插件管理（P0）
 
-#### 10.2 依赖安装
+#### 4.3.1 页面与搜索
 
-- requirements 查找：插件根目录下文件名匹配 `requirements.txt` 与 `requirements*.txt` 的文件，按名称排序。
-- 命令：`<pythonPath> -m pip --disable-pip-version-check --no-input install -r <requirementPath>...`，工作目录为插件目录；Windows 隐藏控制台窗口（`CREATE_NO_WINDOW`）。
-- Python 路径：去空白后必须指向存在的文件。
-- 安装前置状态：无插件目录/名称非法、该插件已在安装中、无 requirements（提示无需安装）、缺少 Python（弹窗并跳转设置）、准备就绪。
-- 子进程管理：
-  - 按插件名跟踪进程，允许不同插件并行安装；同一插件不可重入。
-  - 实时采集 stdout/stderr，去除 ANSI 转义序列；每插件保留最近 16 KiB 输出。
-  - 取消：向所有进程发送终止，1.5 秒后仍未退出则强杀；状态显示已取消。
-  - 启动失败/崩溃/非零退出均判失败；退出前确保最终输出已读取且完成事件只触发一次。
-- 失败归类（根据输出关键字）：
-  - 缺少 pip（`no module named pip`）→ 提示修复 pip。
-  - 版本不兼容/包源无版本（`no matching distribution found`、`could not find a version that satisfies`、`requires-python`）。
-  - 网络/代理/证书（`proxyerror`、DNS 失败、超时、`connectionerror`、`sslerror`、连接重置等）。
-  - 权限不足（`winerror 5`、`permissionerror`、`access is denied` 等）。
-  - 本地构建失败（`failed building wheel`、`subprocess-exited-with-error`、`本地编译工具缺失`）。
-  - 默认提示查看 pip 输出与指定 Python 环境。
-- 结果摘要：
-  - 进行中显示插件名、已就绪依赖数或“正在检查或安装依赖…”。
-  - 成功解析 `Requirement already satisfied: pkg (ver)` 与 `Successfully installed pkg-ver ...`，列出最多 14 项依赖及版本，超出说明“另有 N 项”；无输出时提示所需依赖均已满足。
-  - 失败展示失败原因及最后 5 条 ERROR/failed 行（每行截断 180 字符）。
-  - 取消展示已取消。
-  - 插件页底部固定结果面板：标题「安装结果 · 插件名」或「插件操作 · 插件名」，只读文本，最多 20 个块，高度约 132px；顶部有「取消依赖安装 / 取消全部依赖安装」按钮（仅在安装中显示），有多个安装进行时提示「另有 N 项依赖安装仍在运行」。
-  - 仓库安装结果与依赖结果在同一面板中叠加显示（仓库结果在前）。
-- Git 代理：
-  - 仅当开关启用且代理地址为带主机名的 `http`/`https` URL 时，在 Git 子命令前加 `-c http.proxy=<url>`（去掉尾斜杠）。
-  - 绝不修改全局 Git 配置；关闭时参数原样传递。
+- 页面分两个标签：“搜索插件”“已安装插件”。
+- 搜索输入提示“关键词或 GitHub / GitLab 仓库地址”，右侧“搜索”按钮。
+- 输入 GitHub/GitLab HTTPS 仓库地址或 `git clone <url>` 时，不请求搜索接口，直接生成一条“手动输入的仓库”结果。
+- 关键词搜索：并发请求 GitHub `GET https://api.github.com/search/repositories?q=<q> ComfyUI&per_page=20` 与 GitLab `GET https://gitlab.com/api/v4/projects?search=<q>&simple=true&per_page=20`，合并结果，单个来源失败以“；”合并报错。
+- 结果表格列：仓库（含简介）、操作；每行提供“安装插件”与“打开链接”（浏览器打开仓库页）。
+- 搜索进行中隐藏底部“插件任务日志”面板，结果列表填满剩余高度；搜索结束显示“找到 N 个仓库”。
 
-### FR-11 设置与凭据（P0）
+#### 4.3.2 仓库地址校验
 
-设置页按分区展示（左侧标题+说明，右侧卡片）：
+- 仅允许 `https` 且主机为 `github.com` 或 `gitlab.com`；
+- 不允许用户名/密码、查询参数、片段；
+- 路径至少 2 段，不允许 `.`、`..`、包含 `%` 的段；
+- 插件名取最后一段并去掉后缀 `.git`，仅允许字母数字与 `-_.`，为空或含其他字符拒绝。
 
-| 分区 | 配置项 | 默认值/约束 | 是否持久化 |
-| --- | --- | --- | --- |
-| 文件保存与来源 | 默认保存目录 | 系统下载目录（为空或落在系统临时目录内时回退默认） | 是 |
-| 文件保存与来源 | Hugging Face 下载源 | `Hugging Face 官网`（`https://huggingface.co`）/`hf-mirror.com`（`https://hf-mirror.com`） | 是；解析 HF 仓库时保存当前选择 |
-| ComfyUI 环境 | ComfyUI 根目录 | 空；需包含 `main.py` 或 `ComfyUI/main.py` | 是 |
-| ComfyUI 环境 | ComfyUI Python | 空；例如 `ComfyUI\python_embeded\python.exe` | 是 |
-| ComfyUI 环境 | 安装插件后自动安装 requirements 依赖 | 否 | 是 |
-| ComfyUI 环境 | Git 代理开关 / 代理地址 | 否 / `http://127.0.0.1:7897` | 是 |
-| 下载并发 | 同时下载文件数 | 1..8，默认 3 | 是 |
-| 下载并发 | 单文件分块线程数 | 1..8，默认 4 | 是 |
-| 访问凭据 | Hugging Face Token | 空，密码框，仅本次运行有效 | 否 |
-| 访问凭据 | ModelScope Access Token | 空，密码框，仅本次运行有效 | 否 |
-| 访问凭据 | Civitai API Key | 空，密码框，仅本次运行有效 | 否 |
-| 界面与日志 | 浅色/深色主题切换按钮 | 浅色 | 是 |
-| 界面与日志 | 日志路径展示 + 打开日志目录按钮 | 应用数据目录 `logs/aicraft.log` | — |
+#### 4.3.3 安装、更新、依赖与卸载
 
-- 凭据绑定规则：
-  - HF Token 仅作为 Bearer 发送到当前 HF 端点主机（含镜像域名），不发给其他域名；与 URL 不符时不附加。
-  - Civitai API Key 仅作为 Bearer 发送到 Civitai 域名（`civitai.com`/`civitai.red` 及其子域）。
-  - ModelScope Token 作为 `m_session_id` 安全 Cookie 作用域 `.modelscope.cn`，切换清空令牌时删除旧 Cookie；不得写入日志、错误信息或任务历史。
-  - 任何凭据含 CR/LF 时拒绝构造请求头/Cookie（Cookie 还拒绝 `;`）。
-- 设置页在修改时即时生效并保存（目录文本、并发数、Python 路径、Git 代理等）。
-- 下载网络请求使用系统代理（系统环境配置），不提供手动 HTTP 代理控件。
+- **单任务约束**：同一时刻只允许一个插件操作（搜索/安装/更新/卸载/依赖），操作期间相关按钮禁用；可取消的操作显示“取消操作”。
+- **安装**：`git clone --depth 1 --progress -- <url> <ComfyUI>/custom_nodes/<name>`；目标目录已存在时拒绝（提示“插件目录已存在”）；安装前需找到 ComfyUI 根目录（`<root>/main.py` 或 `<root>/ComfyUI/main.py`）。
+- **依赖**：设置中开启“自动安装 ComfyUI 依赖”且配置了 Python 时，克隆成功后若目标目录存在 `requirements.txt`，自动执行：
+  `<python> -m pip --disable-pip-version-check --no-input install -r <requirements.txt>`。
+  手动为插件安装依赖时也只使用 `requirements.txt`，未找到时提示“未找到 requirements.txt”。
+- **更新**：对 Git 插件执行 `git -C <插件目录> pull --ff-only`。
+- **卸载**：弹出确认框，确认后删除插件目录及其文件。
+- **取消**：取消标志置位后终止 Git/pip 子进程树（Windows 使用 `taskkill /PID <pid> /T /F`）；取消后不会继续启动后续 pip。
+- **Git 代理**：设置中启用 Git 代理时，通过环境变量传给 git 子进程：
+  `GIT_CONFIG_COUNT=1`、`GIT_CONFIG_KEY_0=http.proxy`、`GIT_CONFIG_VALUE_0=<代理地址>`（不修改全局 git 配置）。
+- **输出与反馈**：
+  - 输出区保留最近约 16 KiB 的 Git/pip 输出（“安装输出”折叠面板）；
+  - 进度条从输出中解析百分比；
+  - 成功/失败/取消会显示结果弹窗与日志面板提示；失败原因由 `git_failure` / `pip_failure` 归纳（如无法连接、认证失败、缺少 pip、网络代理错误等），并保留原始输出供展开查看。
+  - 安装、更新、卸载、依赖安装等操作会写入应用日志。
 
-### FR-12 日志与诊断（P1）
+#### 4.3.4 已安装插件
 
-- 日志文件路径：应用本地数据目录下 `logs/aicraft.log`，目录不存在自动创建。
-- 行格式：`{ISO8601 带毫秒本地时间} [{event}] {details}\n`；details 中 CR/LF 替换为空格，保证单行。
-- 记录事件至少包括：任务入队（`queued`：来源 + 文件名）、下载结束/完成/取消（`download`：来源 + 文件名 + 状态）。
-- 设置页展示日志路径并可打开日志所在目录。
-- 日志不得包含令牌、API Key 或带凭据 URL。
+- 扫描 `<ComfyUI>/custom_nodes`，跳过隐藏目录、`__pycache__` 和不符合插件目录条件的项；识别是否为 Git 仓库（存在 `.git`）、修改时间、`requirements*.txt`。
+- 表格列：名称、修改时间、操作（打开目录、更新、依赖、卸载）；支持按列排序与拖动列宽（`installed_widths` 持久化）。
+- “更新”仅对 Git 插件启用；“依赖”在未配置有效 Python 时提示配置路径；无 `requirements.txt` 时提示未找到。
+- 卸载需确认，完成后刷新列表；插件操作结束后自动刷新已安装列表。
 
-### FR-13 错误与状态反馈（P0）
+### FR-04 设置与凭据（P0）
 
-必须对以下场景提供可理解的中文提示，不静默失败、不把错误页面当文件：
+#### 4.4.1 设置卡片与字段
 
-- 输入为空、格式错误、仅支持 HTTP(S)、无文件名直链、非受支持网页。
-- 仓库不存在/无权访问（401/403 提示填写 Token 或检查权限）、限流（429）、超时/断连（包含操作、主机、HTTP 状态与原因）。
-- ModelScope 清单不完整/超接口上限/单目录超限且无子目录。
-- Civitai 认证失败、模型名/版本结构无法识别。
-- 磁盘空间不足（含还需字节数）、保存目录不可写、临时文件创建失败、写入失败、落盘冲突。
-- Range 不匹配/ETag 变化/服务器不支持分块/连接 10 秒无响应 → 回退或明确失败。
-- 大小校验不一致、HTML/JSON 响应、SHA-256 不可读或不匹配。
-- 缺少 Git、仓库地址非法、插件已存在、非 Git 插件无法更新、删除目录失败。
-- 缺少 ComfyUI 目录/Python 路径（引导到设置）、无 requirements、pip 常见失败归类。
-- 长时间操作（解析清单、Git 克隆、依赖安装）持续显示进度文本/百分比/日志。
+页面以卡片组织：文件保存与来源、搜索平台、ComfyUI 环境、下载并发、访问凭据、界面外观、日志；底部有“恢复默认设置”与“应用并保存”。
 
----
-
-## 4. 关键规则与常量速查
-
-### 4.1 网络请求
-
-| 项 | 规则 |
-| --- | --- |
-| HTTP/2 | 禁用 |
-| 默认重定向 | `NoLessSafeRedirectPolicy`（不降级 HTTPS、拒绝 userinfo） |
-| 带鉴权重定向 | 手动处理：仅 3xx，最多 5 跳，目标须为合法 HTTP(S) 且不降级 |
-| 超时 | 60 秒传输不活动超时 |
-| User-Agent | `AICraft`（搜索）/ `AICraft/0.1`（Civitai 解析与下载） |
-| 代理 | 下载/搜索走系统代理；Git 可选独立 `-c http.proxy=` |
-| 清单大小上限 | 单响应 128 MiB、单页 100000 条 |
-| HF 清单 | 最多 1000 页；翻页重试 2 次（350ms×n）；同源校验 |
-| ModelScope 清单 | 单目录 3000 条触发拆分；最多 5000 次请求；重试 3 次 |
-| 认证头绑定 | HF Token 仅 HF 端点主机；Civitai Key 仅 Civitai 域名 |
-
-### 4.2 路径与文件名安全
-
-- 相对路径：非空、不以 `/` 或 `\` 开头、不含 NUL、第二字符不是 `:`（拒绝盘符）；按 `/` 分段后每段必须是合法叶子名；拒绝空段（不允许 `..`、`.` 或重复分隔）。
-- 叶子名清洗（`safeLeafName`）：
-  - 拒绝 `[A-Za-z]:` 开头；取最后一个路径组件；`<>:"|?*` 替换为 `_`；去掉末尾空格和 `.`；
-  - 拒绝空、`.`、`..`；拒绝 Windows 保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`，按第一个 `.` 前的主干大写判断，带扩展名如 `CON.txt` 也拒绝）。
-- 目标路径：`downloadDir / 仓库名 / 相对路径`；仓库名/相对路径任一不安全则拒绝。搜索结果使用已构造的唯一展示路径。
-- 删除任务后清理空父目录：仅当目录位于下载根目录前缀内、为空时逐级删除，不越过下载根目录（大小写不敏感比较）。
-- 界面展示的完整路径在比较时按 Windows 规则大小写不敏感（`/` 与 `\` 等价）。
-
-### 4.3 格式化
-
-- 文件大小：未知 → `未知`；≥ 1 GiB → `X.XX GB`；否则 `X.XX MB`。
-- 传输进度：`已下载 / 总大小`；单位 `B`（整数）、`KB`/`MB`/`GB`（2 位小数）。
-- 速度：`B/s`（整数）、`KB/s`/`MB/s`/`GB/s`（1 位小数）。
-- 剩余时间：≥1 天 `X天Y小时`；≥1 小时 `X小时Y分`；≥1 分钟 `X分Y秒`；否则 `X秒`；未知显示 `—`。
-- 文件类型：扩展名大写；无扩展名显示 `—`。
-- 时间列格式：`yyyy-MM-dd HH:mm:ss`。
-
-### 4.4 资源与性能策略
-
-| 常量/公式 | 值 |
-| --- | --- |
-| 默认同时下载文件数 | 3（范围 1..8） |
-| 默认分块线程数 | 4（范围 1..8） |
-| 请求预算 | `clamp(逻辑核数 - 2, 1, 6)`，核数 ≤ 0 时为 2 |
-| 同时下载上限 | `min(fileConcurrency, 请求预算)` |
-| 分块启用阈值 | `1 MiB` |
-| 分块段上限 | `1 GiB` |
-| 文件大小线程上限 | `< 1 GiB` 为 2；否则 6 |
-| 分块线程数 | `min(大小上限, 配置线程数, max(1, 预算 / 同时文件数))` |
-| 分块起始并发 | 无主机画像为 1；有画像可为保存上限 |
-| 并发爬升 | 每 3 秒 +1 至上限 |
-| 响应超时回退 | 10 秒 |
-| 速度平滑权重 | 0.35（新样本） |
-| 读缓冲 | 256 KiB；按磁盘写速降为 128/64 KiB |
-| 回写批量 | 1 / 4 / 16 MiB 三档（按写速 8 / 40 MB/s 分界） |
-| 进度节流 | 250ms 起，随活动请求/预算线性增至 1000ms |
-| 任务历史防抖 | 5 秒 |
-| 列宽防抖 | 350ms |
-| 单连接自动重试 | 最多 3 次，延迟 `500ms × n` |
-| 分块段重试 | 最多 3 次；429/503 退避 `min(8000, 1000×2^(min(retries-1,3)))` ms |
-| 主机画像恢复 | 成功时上限最多 +1 至计算上限；限流时 -1 |
-
-### 4.5 本地文件布局
-
-| 文件 | 说明 |
-| --- | --- |
-| `<目标>` | 最终落盘文件 |
-| `<目标>.part` | 下载临时文件（单连接/分块共用） |
-| `<目标>.part.etag` | 单连接续传 ETag |
-| `<目标>.part.chunks.json` | 分块续传状态 |
-| `<目标>.aicraft-backup-<uuid>` | 覆盖落盘时的临时备份（成功后删除，失败恢复） |
-| `%LOCALAPPDATA%/.../AICraft/Downloader/logs/aicraft.log` | 应用日志 |
-
-### 4.6 持久化数据项（字段命名建议）
-
-| 键 | 说明 |
-| --- | --- |
-| `downloadDirectory` | 默认保存目录 |
-| `hfEndpoint` | HF 端点（官网或镜像） |
-| `fileConcurrency` | 同时下载文件数 |
-| `chunkThreads` | 单文件分块线程数 |
-| `comfyUiRoot` / `comfyPythonPath` | ComfyUI 路径 |
-| `autoInstallComfyDependencies` | 克隆后自动装依赖 |
-| `gitProxyEnabled` / `gitProxyUrl` | Git 代理 |
-| `darkTheme` | 主题 |
-| `downloadTasks`（数组） | 任务历史 |
-| `downloadHostProfiles` | 主机分块上限画像 |
-| `fileTableLayout` | 文件表列宽 |
-| `downloadTableLayout` | 任务表列宽、可见性与顺序 |
-
----
-
-## 5. Rust 技术路线与工程建议
-
-### 5.1 推荐分层
-
-1. **领域模型层**：`ModelLink`、`RemoteFile`、`DownloadJob`、`DownloadTaskState`、`ModelSearchResult`、`InstalledComfyPlugin`、`HostProfile` 等不可变/值类型，先于 UI 定义。
-2. **来源适配器接口**（每个平台一个实现）：
-   - `parseLink(input) -> ModelLink`
-   - `listRepository(repo, rev, credentials, progress, cancel) -> FileListing{fils, complete, status, versions}`
-   - `resolveDownloadUrl(job) -> Url`
-   - `authHeaderFor(url) / cookieFor(url)`
-   - `search(query, limit) -> SearchResult[]`
-   这样新增平台只需实现接口，不牵动下载器和 UI。
-3. **传输引擎**（与平台无关）：
-   - 调度器：并发槽位、暂停/继续覆盖、重试计数。
-   - 单连接会话：断点续传、响应分类。
-   - 分块会话：分段状态机、按主机限流画像、磁盘写入队列。
-   - 完成管线：响应校验 → 可选哈希 → 原子落盘 → 事件/日志。
-   - 所有 IO 异步化；哈希与磁盘写入交给工作线程/线程池；UI 只接收合并后的进度事件。
-4. **插件服务层**：仓库校验/搜索适配、Git 进程封装、pip 进程封装、输出解析与失败归类；与 UI 解耦便于单元测试。
-5. **持久化层**：统一配置存储（建议 JSON，需原子写且支持缺失字段默认值）、任务历史、主机画像、列布局；凭据永不落盘。
-6. **UI 层**：四页导航 + 三个可复用组件（文件浏览器、任务表、安装结果面板）。主题通过集中令牌/样式表实现。
-
-### 5.2 必须优先保证的工程属性
-
-- **可测试性**：解析函数、匹配率、路径安全、响应分类、重试判定、资源策略、主机画像、任务行重映射、pip 输出摘要都应是无 IO 的纯函数；网络/进程可注入替身。以第 7 节场景作为验收清单。
-- **取消语义**：所有长操作（解析、搜索、单连接/分块下载、哈希校验、git clone、pip install）都可取消且无泄漏（清理临时文件/子进程/回调）。
-- **背压**：分块下载不能无限制缓冲；磁盘写入需批量刷盘并自适应；进度更新需节流。
-- **跨重启一致性**：分块状态文件可校验；失败/中断后可安全续传；删除任务清理干净；退出时不丢进度。
-- **安全默认值**：路径穿越防护、HTTPS 端点与同源分页、重定向不降级、凭据按主机绑定、历史 URL 脱敏、不把 HTML 当模型、不执行插件代码。
-
-### 5.3 Rust 重写目标与待确认项
-
-**已确定**
-
-- 使用 Rust 编写，使用 rustc 编译。使用 Cargo 管理依赖、构建和测试，构建由 Cargo 调用 rustc。
-- 首版面向 Windows 10/11 x64，中文桌面界面。保留第 3 节功能和第 7 节验收场景。
-- 使用项目根目录的 `aiji.png` 作为应用图标源文件，用于窗口与应用品牌展示。Windows 可执行文件需从该图生成并嵌入多尺寸 ICO，保留原 PNG。
-- 本阶段仅确认需求文档，确认前不编写应用代码。
-
-**建议方案，待确认**
-
-| 事项 | 建议 | 验收或取舍 |
+| 字段 | 默认值 | 规则/校验 |
 | --- | --- | --- |
-| GUI | 使用 egui/eframe | 纯 Rust 桌面 UI，需验证中文字体、表格交互和主题可读性 |
-| 异步与网络 | Tokio + reqwest | 网络与长任务在后台运行，UI 接收进度事件 |
-| 存储 | 应用本地数据目录下的 JSON | 设置、任务历史和主机画像原子写入，缺失字段使用默认值 |
-| 旧版兼容 | 优先兼容下载临时状态，旧版设置导入列为 P2 | 需取得旧版样本验证格式，否则不承诺直接续传 |
-| 重启行为 | 保持任务中断后由用户手动继续 | 不自动发起下载 |
-| Civitai 域名 | 搜索默认使用 civitai.com，输入链接保留 com/red | 实现时验证接口可用性 |
-| 多语言 | 首版仅中文 | 后续按需扩展 |
+| `search_huggingface` | true | 搜索页显示平台 |
+| `search_modelscope` | true | 同上 |
+| `search_civitai` | true | 同上 |
+| `search_priority` | 0 | 0–2，对应优先平台 |
+| `directory` | `%USERPROFILE%\Downloads` | 必须为绝对路径；保存时去除首尾空白 |
+| `concurrency` | 3 | 1–8 |
+| `chunk_threads` | 4 | 1–32 |
+| `hf_mirror` | false | 开启后将 `https://huggingface.co` 下载地址改写为 `https://hf-mirror.com` |
+| `dark` | false | 亮/暗主题 |
+| `comfy_root` | 空 | 非空时必须存在 `main.py` 或 `ComfyUI/main.py` |
+| `comfy_python` | 空 | 非空时必须指向存在的文件 |
+| `auto_install_comfy_dependencies` | false | 开启时要求已配置 `comfy_python` |
+| `git_proxy_enabled` | false | 开启时必须为合法 URL 且协议为 http/https/socks4/socks5、含主机 |
+| `git_proxy` | 空 | 序列化时跳过，实际以 DPAPI 加密保存于凭据文件；旧明文配置启动时自动迁移 |
+| `task_columns` | 见表下 | 排序索引、方向、表格视图、列显示、列顺序、列宽（归一化范围） |
+| `installed_widths` | [340,190,480] | 每列 64–1000 |
 
-GUI、存储与兼容策略均为建议，需在进入实现前确认。依赖版本在建立工程时依据可用版本锁定。
+- `task_columns` 默认：`sort=0`、`descending=false`、`table_view=true`、`size/speed/remaining=true`、`order=[0,1,2]`、`widths=[320,100,120]`、`main_widths=[280,110,260]`；主表列宽范围 48–900，其余列宽 60–600；兼容旧版含选择列的宽度数组与 `location` 别名。
+- 保存方式：校验并归一化后写入 `settings.tmp` 再原子重命名为 `settings.json`；读取时对越界值归一化，非法下载目录回退默认值。
+- “恢复默认设置”仅把表单恢复为默认值并提示“已恢复默认值，请应用并保存以生效”；“应用并保存”校验通过后保存设置，并把当前凭据与 Git 代理一并写入加密凭据文件（凭据写入失败时提示“设置已保存，但 Git 代理凭据保存失败”，设置本身仍已保存），随后同步下载并发、目录、镜像、列偏好等运行状态；校验失败时显示错误信息，不覆盖磁盘上的有效配置。
+- 输入框中的凭据和 Git 代理在点击“保存凭据”或“应用并保存”前只驻留内存。
 
-### 5.4 Rust 工程与验证
+#### 4.4.2 访问凭据存储
 
-- 优先使用简单模块划分，覆盖模型来源、下载、插件、存储和 UI。纯逻辑尽量独立于 UI。
-- 使用 `cargo test` 验证单元与集成测试，使用 `cargo check` 验证编译，使用 `cargo build --release` 验证发布构建。
-- 网络、下载与外部进程测试优先使用本地测试替身，真实服务冒烟测试单独运行。
-- 发布产物在 Windows x64 上验证启动、中文显示、图标和运行时依赖，确保可复制分发。
-- 每次实现改动同步更新相关测试，验证通过后创建对应 Git commit。
+- 文件：`%LOCALAPPDATA%\AICraft\credentials.bin`；内容为 `StoredSecrets { credentials{huggingface, modelscope, civitai}, git_proxy }` 的 JSON 经 Windows DPAPI 加密后的二进制。
+- 格式版本：
+  - v2（当前写入）：魔数 `AICRAFT-CREDENTIALS\0\x02` + DPAPI 密文；DPAPI 使用当前用户作用域、`CRYPTPROTECT_UI_FORBIDDEN`，并绑定应用级附加熵 `AICraft.DPAPI.Credentials.v2`。
+  - v1（历史读取）：魔数 `AICRAFT-CREDENTIALS\0\x01`；读取后自动升级为 v2 并回写。
+- 读取失败（其他 Windows 账户、文件损坏、系统错误）时显示明确错误并提示确认在已登录的桌面用户下运行；加载失败时不会用空数据覆盖原文件。
+- 全部凭据与 Git 代理清空后，凭据文件会被删除。
+- 写入采用临时文件 + 重命名原子替换；单元测试通过 `Crypto` 后端抽象使用模拟加密验证（真实 DPAPI 另有一项探测式测试）。
+- Git 代理旧配置迁移：如果加密存储中 Git 代理为空而旧 `settings.json` 含明文 `git_proxy`，启动时加密写入凭据文件并从设置中移除明文。
+
+#### 4.4.3 凭据校验与状态
+
+- 设置页三个密码输入框（可切换显示明文）：Hugging Face Token、魔塔 Token、Civitai API Key；输入变化后状态变为“修改后需重新验证”。
+- 保存凭据：写入 DPAPI 凭据文件后立即在后台校验（包含当前 Git 代理值一并加密保存）。
+- 校验端点（超时 12 秒，浏览器 UA，Bearer 认证）：
+  - Hugging Face：`GET https://huggingface.co/api/whoami-v2`
+  - 魔塔：`GET https://www.modelscope.cn/api/v1/user/info`
+  - Civitai：`GET https://civitai.red/api/v1/me`
+- 状态标签：未设置、正在验证…、修改后需重新验证、凭据有效、凭据无效、过期或权限不足、暂时无法验证（网络/服务异常）。
+- 启动时加载非空凭据并自动校验；“重新验证”按钮可手动触发校验。
+- 应用使用凭据的方式：搜索/文件清单与下载请求按平台携带；Civitai 令牌用于搜索查询参数与下载 URL 的 `token` 参数（同时支持 Bearer 校验接口）。
+
+#### 4.4.4 日志与诊断
+
+- 日志文件：`%LOCALAPPDATA%\AICraft\logs\aicraft.log`，每行格式 `[Unix 秒] 消息`，只追加不覆盖。
+- 设置页显示日志路径，提供“打开日志目录”和“查看最近日志”（读取文件末尾最多 64 KiB）。
+- 日志记录关键动作（启动、插件安装/更新/下载等），不写入令牌、密码等敏感信息。
+
+---
+
+## 5. 关键规则与常量速查
+
+### 5.1 网络请求
+
+| 项 | 值 |
+| --- | --- |
+| User-Agent | `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36` |
+| HF 搜索 | `https://huggingface.co/api/models`（search, limit=20, sort=downloads, direction=-1） |
+| 魔塔搜索 | `https://modelscope.cn/openapi/v1/models`（search, page_size=20, page_number=1, sort=downloads） |
+| Civitai 搜索 | `https://civitai.com/api/v1/models`（query, limit=20, sort=Most Downloaded, nsfw=false, token 可选） |
+| HF 文件清单 | `https://huggingface.co/api/models/{owner}/{repo}/tree/main?recursive=true` |
+| 魔塔文件清单 | `https://www.modelscope.cn/api/v1/models/{owner}/{repo}/repo/files?Revision=...&Recursive=true` |
+| 魔塔下载 | `https://modelscope.cn/api/v1/models/{owner}/{repo}/repo?Revision=...&FilePath=...` |
+| Civitai 下载 | 主机改写为 `civitai.red` / `www.civitai.red`，可附 `token` |
+| HF 镜像 | 开启 `hf_mirror` 时 `huggingface.co` → `hf-mirror.com` |
+| 校验请求 | 超时 12 秒，见 4.4.3 |
+| 下载 | 走系统代理；Git 代理仅作用于 git 子进程 |
+
+### 5.2 路径与文件名安全
+
+- 文件名去除路径分隔符与 Windows 非法字符，过滤保留设备名（CON、PRN、AUX、NUL、COM1–9、LPT1–9），空名/非法名拒绝。
+- 仓库解析时拒绝路径段 `.`、`..` 与包含 `%` 的段（插件仓库校验同样适用）。
+- 魔塔目录树遍历拒绝包含 `..` 的路径。
+- 目标路径通过原子重命名替换，失败时回滚到备份文件。
+- 分段数据统一放在目标旁的 `.aicraft` 目录，避免污染下载目录。
+
+### 5.3 格式化
+
+- 大小：B / KiB / MiB / GiB，非字节单位保留 1 位小数（1024 进制）。
+- 剩余时间：`HH:MM:SS`。
+- 匹配率：0–100 的整数百分比。
+- 任务进度与速度显示在任务表格/详情中。
+
+### 5.4 本地文件布局
+
+| 路径 | 内容 |
+| --- | --- |
+| `%LOCALAPPDATA%\AICraft\settings.json` | 设置（含界面列宽/排序偏好） |
+| `%LOCALAPPDATA%\AICraft\tasks.json` | 下载任务历史 |
+| `%LOCALAPPDATA%\AICraft\credentials.bin` | DPAPI 加密的访问凭据与 Git 代理 |
+| `%LOCALAPPDATA%\AICraft\logs\aicraft.log` | 运行日志（追加） |
+| `<保存目录>\<文件名>` | 下载完成的模型文件 |
+| `<目标>.part` / `<目标>.part.etag` | 单连接临时文件与续传标签 |
+| `<保存目录>\.aicraft\<文件名>.part.segment-N` | 分块临时分段 |
+| `<保存目录>\.aicraft\<文件名>.part.segments.json` | 分块清单 |
+| `<目标>.aicraft-backup-<时间戳>` | 覆盖落盘时的临时备份（成功后删除） |
+
+### 5.5 持久化数据项
+
+- `Settings`：`search_huggingface`、`search_modelscope`、`search_civitai`、`search_priority`、`task_columns`、`installed_widths`、`directory`、`concurrency`、`chunk_threads`、`hf_mirror`、`dark`、`comfy_root`、`comfy_python`、`auto_install_comfy_dependencies`、`git_proxy_enabled`（`git_proxy` 解密后仅驻留内存，不写入 JSON）。
+- `Task`：见 4.2.5。
+- `StoredSecrets`：`credentials`（三个平台令牌）与 `git_proxy`，整体 DPAPI 加密。
+- 缺失字段用默认值补齐；旧字段自动兼容迁移（如任务列宽、`location` 别名、旧版明文 Git 代理、v1 凭据）。
+
+---
 
 ## 6. 非功能需求
 
 | 类别 | 要求 |
 | --- | --- |
-| 平台 | Windows 10/11 x64；路径比较大小写不敏感；支持中文路径/文件名与长路径（实现需注意 Windows 260 字符限制）。 |
-| 响应性 | 解析/搜索/下载/哈希/磁盘写入/子进程不得阻塞 UI；窗口关闭时能在合理时间内退出并保存状态。 |
-| 性能 | 单文件分块可充分利用带宽；大量文件清单（数万文件）目录切换与筛选操作流畅（可按目录缓存索引）；进度刷新有节流。 |
-| 资源 | 每个网络响应有界缓冲；分块写入顺序化避免内存峰值；大文件稀疏分配且低 IO 优先级（Windows）。 |
-| 可靠性 | 下载失败不产生“完成”假象；临时/元数据文件可清理；覆盖落盘失败可回滚；崩溃/退出后状态文件可恢复或安全丢弃。 |
-| 安全 | 见 4.2 路径安全、4.1 网络规则；凭据不落盘/不写日志/只发往对应平台；插件仅 HTTPS GitHub/GitLab；不执行插件脚本。 |
-| 可维护性 | 平台适配器、传输引擎、插件服务、UI 分层；关键策略为纯函数并有自动化测试。 |
-| 测试 | 单元测试覆盖链接解析/清单解析/路径安全/资源策略/响应分类/重试/任务控制器/主机画像/插件工具/依赖输出摘要；UI 测试可在无头环境运行。 |
-| 分发 | 输出目录自包含运行时依赖，可直接复制分发。 |
+| 平台 | Windows 10/11 x64；支持中文路径与文件名；窗口最小 900×600。 |
+| 响应性 | 搜索、清单解析、下载、校验、哈希、子进程均在后台线程运行，不阻塞 UI；大文件分段合并使用多线程流式复制。 |
+| 性能 | 搜索清单 5 并发；大文件（≥16 MiB 且满足条件）分块并行最多 32 连接；任务页进度刷新有节流（egui 重绘按需）。 |
+| 资源 | 网络响应流式读写，不在内存中缓存整个模型；插件输出保留约 16 KiB；日志与凭据文件读写有界。 |
+| 可靠性 | 下载失败不产生“完成”假象；临时/分段文件可清理；覆盖失败回滚；崩溃/退出后任务历史可恢复为“已中断”；设置与凭据原子写入。 |
+| 安全 | 凭据与 Git 代理以当前用户 DPAPI 加密，绑定应用熵；日志/历史不写敏感信息；仅允许 HTTPS GitHub/GitLab 插件仓库；不执行插件脚本；仅 pip 安装 `requirements.txt`。 |
+| 可维护性 | 搜索、下载、插件、设置、凭据分层；关键规则为纯函数并配有自动化测试。 |
+| 测试 | `cargo test`、`cargo clippy --all-targets`、`cargo fmt -- --check` 通过；真实网络测试默认忽略，发布前人工验收。 |
 
 ---
 
-## 7. 验收标准与测试矩阵
+## 7. 测试与验收
 
-### 7.1 自动化测试范围
+### 7.1 自动化测试分布（当前 124 项通过，2 项忽略）
 
-| 类别 | 覆盖重点 |
-| --- | --- |
-| 解析（PARSING） | 链接识别（HF/ModelScope/Civitai/直链/非法输入）、HF 分页/字段/编码/错误载荷、ModelScope 树解析/拆分/重试/部分清单/路径防护、Civitai 版本与文件名、令牌 Cookie 作用域、路径安全与格式化、匹配率。 |
-| 下载（DOWNLOADS） | 控制器可用性/删除计划/行重映射/重试、单连接续传/重定向/暂停/取消/回退、分块组装/校验/续传/爬升/限流退避/ETag 变化/回退/取消/关闭、类型化进度节流、主机画像恢复、磁盘检查/资源策略、写回批量、稀疏文件、哈希校验、落盘覆盖回滚、HTML 响应拒绝、历史恢复与 URL 脱敏、真实 HF 端点冒烟测试。 |
-| 界面（UI） | 页面/导航结构、共用的搜索/解析按钮、搜索结果内联与每批 10 条、合并文件来源、文件表列与隐藏列、目录浏览与缓存、悬停/点击选择、全选与过滤、右键动作、任务表列/排序/筛选/多选拖拽/右键菜单、暂停继续取消重试删除、全局操作、历史保存、主题文字对比度、列布局持久化、设置页分区与控件。 |
-| 插件（PLUGINS） | 仓库 URL 与 `git clone` 解析、Git 代理参数、requirements 发现、GitHub/GitLab 搜索解析、已安装列表渲染与动作信号、安装/更新/卸载/依赖流程、缺少 ComfyUI/Python 引导、pip 命令构造、输出摘要、失败归类、取消。 |
+| 模块 | 测试数 | 覆盖重点 |
+| --- | --- | --- |
+| `search.rs` | 8（2 项联网测试忽略） | 链接识别、直链探测、仓库清单/分页、匹配率与排序、Civitai 链接 |
+| `search_ui.rs` | 11 | 平台过滤、选择/复制、浏览目录、结果展示规则 |
+| `download.rs` | 40 | 状态/重试、单连接续传、分段与合并、校验、落盘回滚、冲突、历史恢复、筛选/排序/框选、URL 改写、UA |
+| `plugins.rs` | 13 | 仓库校验、搜索地址、安装/更新命令、取消、代理、输出与失败归纳、已安装扫描 |
+| `credentials.rs` | 8 | v2 往返与篡改检测、v1 升级、Git 代理迁移、清除文件、校验端点与状态标签、DPAPI 探测测试 |
+| `settings.rs` | 11 | 默认值、校验、列宽迁移、Git 代理校验、日志追加 |
+| `lib.rs` | 30 | 页面、凭据交互、插件页状态、设置卡片、日志查看等 |
+| `window.rs` | 4 | 工作区居中与边界钳制 |
+| `theme.rs` | 1 | 亮暗主题表面区分 |
 
-### 7.2 核心验收场景
+### 7.2 发布流程
 
-1. 粘贴 HF 仓库页/文件页/裸标识，能展示完整或部分清单、筛选、勾选并下载到正确相对目录。
-2. ModelScope 大目录触发拆分遍历且能看到进度；不完整清单禁用全选但可手动选择下载。
-3. Civitai 模型/版本页展示版本文件，多版本可筛选；直链能通过响应头得到文件名与大小。
-4. 搜索关键词跨三平台返回结果并按匹配率排序；分批展示并自动解析每个仓库的最佳匹配文件；可继续显示更多。
-5. 大于 1 MiB 且配置线程 > 1 的文件使用分块；断网/暂停/重启后能基于校验通过的分块继续；服务器不支持 Range 或返回异常时自动回退单连接。
-6. 单连接断点续传仅在 ETag/If-Range 匹配时续写；服务器忽略 Range 返回 200 时从头覆盖而非拼接。
-7. 磁盘不足在开始前失败并显示所需空间；大小不符、HTML/JSON 响应、SHA-256 不匹配均不得标记完成。
-8. 覆盖已有文件失败时原文件不被破坏；取消/删除任务清理临时文件且仅删除下载根目录内空目录。
-9. 重启后历史任务显示为中断，不自动开始；继续/重试能刷新下载链接并续传。
-10. 全局暂停/继续、单任务覆盖、开始全部、取消全部、清除已完成（保留失败）、删除并可选删除本地文件均按语义生效。
-11. Git 代理仅在启用时作用于应用发起的 Git 命令；自动依赖安装前校验 Python；依赖输出、取消、失败归类正确。
-12. 凭据不出现在日志、历史与错误信息中；敏感 query 的 URL 不被持久化。
+1. 运行 `cargo fmt -- --check`、`cargo test`、`cargo clippy --all-targets`，全部通过。
+2. 运行 `scripts/package-windows.ps1 -Version 0.1.0`：
+   - 执行 `cargo build --release --locked --target x86_64-pc-windows-msvc`；
+   - 生成 `target\packages\AICraft-0.1.0-windows-x64.zip`，包含 `aicraft.exe` 与 `使用说明.txt`；
+   - 若目标 ZIP 已存在则脚本报错，要求更换版本号或清理旧包。
+3. 解压 ZIP 到独立临时目录，启动 `aicraft.exe`，确认进程存活且响应正常后关闭。
+
+### 7.3 验收记录
+
+- 每轮发布的验收结果记录在 `Windows验收记录.md`。
+- 开发机启动检查不能替代干净 Windows 10/11 x64 机器上的独立运行、中文字体/图标/主题检查和真实下载/插件人工验收。
+
+### 7.4 已知边界
+
+- 魔塔公开下载需使用浏览器 UA 与 SDK 接口（已在下载前自动改写）；若平台接口策略变化，需重新验证。
+- Civitai 部分模型需要 API Key（401/403 时按提示在设置中填写并保存后重试）。
+- Hugging Face 私有/受限仓库需有效令牌；下载走系统代理。
+- 重启后未完成任务不会自动续传，需用户手动继续。
+- 插件依赖仅支持 `requirements.txt`，不识别其他依赖清单。
 
 ---
 
-## 8. 首版范围与确认清单
+## 8. 变更摘要（相对 v1.1 草案）
 
-### 8.1 首版范围建议
-
-- P0 功能全部纳入首版，包括四页界面、模型解析与搜索、任务管理、续传与校验、插件管理和设置。
-- P1 功能纳入首版验收计划，开发时优先完成 P0；如需缩减首版，需单独确认延期项目。
-- P2 功能暂缓，旧版配置导入按兼容需求另行评估。
-
-### 8.2 需要确认
-
-1. 是否采用第 5.3 节建议的 egui/eframe、Tokio、reqwest 和 JSON 方案？
-2. 是否接受 Windows 10/11 x64、仅中文及上述首版范围？
-3. 是否需要兼容旧版下载进度和设置？建议优先验证下载进度兼容，旧设置导入暂缓。
-
-确认后冻结需求，再创建 Cargo 工程。确认前不进入应用实现。
-
-### 8.3 行为决策建议
-
-- 裸仓库标识自动模式优先尝试 ModelScope，根请求 404 时回退 HF。
-- 搜索批次仅收录匹配率大于零的文件，未命中的仓库仍显示在搜索结果中。
-- 下载失败建议保留可验证的续传状态，取消或删除时按任务操作语义清理。
-- 重启不自动下载；Civitai 搜索建议统一使用 civitai.com，输入链接兼容 com 和 red。
-
-## 9. 已确认的模型文件搜索范围
-
-- 当前迭代支持 Hugging Face、魔塔和 Civitai 关键词搜索。
-- 搜索直接展示文件，匹配依据包含模型名称、仓库名称和文件名。
-- 仓库名称匹配时，文件名未命中的权重文件也可展示。
-- 默认仅展示权重文件，隐藏配置、图片和 README 等辅助文件。
-- 结果按综合匹配度降序排列，同分时按下载量降序排列。
-- 后台可读取仓库文件清单以生成结果，用户主动输入仓库链接的解析功能暂缓。
-- 单个平台失败时保留其他平台的结果，并显示失败提示。
-- 搜索页面采用桌面文件管理器式列表，展示文件名、模型或仓库、来源、大小和匹配度。
-- 搜索阶段不自动下载文件，下载任务功能在后续迭代实现。
-
-## 10. 单连接下载迭代
-
-- 搜索结果支持多选并手动加入下载队列。
-- 下载页可设置绝对保存目录，默认使用用户的 Downloads 目录。
-- 同时运行最多三个文件下载，显示进度、速度和预计剩余时间。
-- 支持暂停、继续、取消和失败重试。
-- 使用临时文件与 ETag 记录支持续传，服务器忽略续传请求时从头下载。
-- 下载结束检查已知文件大小，完成后将临时文件改为目标文件名。
-- 任务历史保存在应用本地数据目录，重启后未完成任务标记为中断并由用户手动继续。
-- 单文件多连接分块下载留待后续迭代。
+- 删除“待确认/草案”状态，文档与当前已实现行为对齐。
+- 明确凭据与 Git 代理以 Windows DPAPI v2 加密持久化（含应用熵、v1 自动升级、旧明文迁移）；删除“凭据仅内存、仅本次运行有效”的旧描述。
+- 更新平台接口与下载地址规则：魔塔 SDK 接口与浏览器 UA、Civitai 镜像域改写与 `token` 参数、Hugging Face 镜像开关。
+- 更新搜索行为：三平台并发搜索、每平台前 20 个仓库、5 并发读取、匹配率算法与权重扩展名、`owner/repo` 浏览模式。
+- 更新下载引擎：16 MiB 分块阈值、最多 32 连接、`.aicraft` 分段目录与清单、失败回退单连接、重试策略、备份回滚与冲突处理。
+- 更新插件管理：仅支持 `requirements.txt`、单任务约束、取消终止进程树、Git 代理环境变量注入、结果弹窗与失败归纳。
+- 更新设置字段默认值/校验规则、本地文件布局与测试矩阵。
+- 记录“待办事项”两项（魔塔 403、Civitai 401）已解决并移除该文件。
