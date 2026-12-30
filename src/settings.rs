@@ -128,7 +128,9 @@ pub struct Settings {
     pub auto_install_comfy_dependencies: bool,
     #[serde(default)]
     pub git_proxy_enabled: bool,
-    #[serde(default)]
+    /// 解密后的 Git 代理地址，仅在内存中使用；写入磁盘时由 credentials 模块用 Windows DPAPI 加密。
+    /// skip_serializing 保证 settings.json 不再出现明文，旧配置里的该字段仍可被读取并迁移。
+    #[serde(default, skip_serializing)]
     pub git_proxy: String,
 }
 
@@ -456,8 +458,24 @@ mod tests {
         assert!(restored.dark && restored.auto_install_comfy_dependencies);
         assert_eq!(restored.comfy_python, settings.comfy_python);
         assert!(restored.git_proxy_enabled);
-        assert_eq!(restored.git_proxy, "http://127.0.0.1:7897");
+        assert!(
+            restored.git_proxy.is_empty(),
+            "git proxy must not be persisted in settings.json"
+        );
         assert_eq!(restored.installed_widths, [420, 210, 500]);
+        let json = String::from_utf8(serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(!json.contains("\"git_proxy\":"));
+        assert!(!json.contains("7897"));
+
+        let legacy: Settings = serde_json::from_str(
+            r#"{"git_proxy_enabled":true,"git_proxy":"http://user:pass@127.0.0.1:7897"}"#,
+        )
+        .unwrap();
+        assert!(legacy.git_proxy_enabled);
+        assert_eq!(legacy.git_proxy, "http://user:pass@127.0.0.1:7897");
+        let rewritten = String::from_utf8(serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(!rewritten.contains("\"git_proxy\":"));
+        assert!(!rewritten.contains("pass@"));
     }
 
     #[test]

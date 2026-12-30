@@ -1272,10 +1272,32 @@ impl Default for App {
         downloads.credentials = search::Credentials::default();
         downloads.columns = settings.task_columns.clone();
         downloads.restore_sort();
-        let (session_credentials, credential_message) = match credentials::load() {
-            Ok(credentials) => (credentials, None),
-            Err(error) => (search::Credentials::default(), Some(error)),
+        let legacy_git_proxy = settings.git_proxy.trim().to_owned();
+        let (mut stored_secrets, load_error) = match credentials::load_secrets() {
+            Ok(secrets) => (secrets, None),
+            Err(error) => (credentials::StoredSecrets::default(), Some(error)),
         };
+        let load_failed = load_error.is_some();
+        let mut credential_message = load_error;
+        if !load_failed
+            && credentials::merge_legacy_git_proxy(&mut stored_secrets, &legacy_git_proxy)
+        {
+            match credentials::save_secrets(&stored_secrets) {
+                Ok(()) => {
+                    if let Err(error) = settings.save() {
+                        credential_message =
+                            Some(format!("移除设置中的明文 Git 代理失败：{error}"));
+                    }
+                }
+                Err(error) => {
+                    credential_message = Some(format!("加密保存 Git 代理失败：{error}"));
+                }
+            }
+        }
+        if !load_failed {
+            settings.git_proxy = stored_secrets.git_proxy.clone();
+        }
+        let session_credentials = stored_secrets.credentials;
         let credential_status = [
             if session_credentials.huggingface.is_empty() {
                 credentials::CredentialStatus::NotSet
@@ -1886,6 +1908,12 @@ impl eframe::App for App {
                                         ui.add(egui::TextEdit::singleline(&mut self.settings.git_proxy)
                                             .hint_text("http://127.0.0.1:7897")
                                             .desired_width(f32::INFINITY));
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "代理地址可能包含账号密码，将使用 Windows DPAPI 加密保存，不写入 settings.json。",
+                                            )
+                                            .weak(),
+                                        );
                                     });
                                 },
                             );
@@ -1913,7 +1941,7 @@ impl eframe::App for App {
                             settings_card(
                                 ui,
                                 "访问凭据",
-                                "凭据以 Windows 当前用户加密后保存在本机。启动时自动加载并检查有效性。",
+                                "凭据与 Git 代理账号密码以 Windows 当前用户 DPAPI 加密后保存在本机。启动时自动加载并检查有效性。",
                                 |ui| {
                                     ui.columns(2, |columns| {
                                         columns[0].label(egui::RichText::new("Hugging Face Token").strong());
@@ -1939,9 +1967,13 @@ impl eframe::App for App {
                                     ui.add_space(10.0);
                                     ui.horizontal_wrapped(|ui| {
                                         if ui.button("保存凭据").clicked() {
-                                            match credentials::save(&self.session_credentials) {
+                                            let secrets = credentials::StoredSecrets {
+                                                credentials: self.session_credentials.clone(),
+                                                git_proxy: self.settings.git_proxy.trim().to_owned(),
+                                            };
+                                            match credentials::save_secrets(&secrets) {
                                                 Ok(()) => {
-                                                    self.credential_message = Some(if self.session_credentials.huggingface.is_empty() && self.session_credentials.modelscope.is_empty() && self.session_credentials.civitai.is_empty() { "凭据已清除".into() } else { "凭据已加密保存".into() });
+                                                    self.credential_message = Some(if secrets.is_empty() { "凭据已清除".into() } else { "凭据已加密保存".into() });
                                                     self.credential_status = [
                                                         if self.session_credentials.huggingface.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
                                                         if self.session_credentials.modelscope.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
@@ -2052,6 +2084,16 @@ impl eframe::App for App {
                                 Err(error) => self.settings_message = Some(error),
                                 Ok(settings) => match settings.save() {
                                     Ok(()) => {
+                                        let mut message = "设置已保存".to_owned();
+                                        let secrets = credentials::StoredSecrets {
+                                            credentials: self.session_credentials.clone(),
+                                            git_proxy: settings.git_proxy.trim().to_owned(),
+                                        };
+                                        if let Err(error) = credentials::save_secrets(&secrets) {
+                                            message = format!(
+                                                "设置已保存，但 Git 代理凭据保存失败：{error}"
+                                            );
+                                        }
                                         settings::log("设置已保存");
                                         self.settings = settings;
                                         self.installed_widths =
@@ -2064,7 +2106,7 @@ impl eframe::App for App {
                                         self.downloads.hf_mirror = self.settings.hf_mirror;
                                         self.downloads.columns = self.settings.task_columns.clone();
                                         self.initialized = false;
-                                        self.settings_message = Some("设置已保存".into());
+                                        self.settings_message = Some(message);
                                     }
                                     Err(error) => {
                                         self.settings_message = Some(format!("保存失败：{error}"))

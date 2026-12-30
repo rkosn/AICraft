@@ -15,7 +15,7 @@ pub enum Source {
     Direct,
 }
 
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Credentials {
     pub huggingface: String,
     pub modelscope: String,
