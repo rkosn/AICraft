@@ -468,13 +468,7 @@ impl SearchUi {
                     }
                     ui.horizontal(|ui| {
                         let name = display_file_name(&file.path);
-                        ui.add_sized(
-                            Vec2::new(widths[0], 32.0),
-                            egui::Label::new(RichText::new(name).strong())
-                                .truncate()
-                                .selectable(false),
-                        )
-                        .on_hover_text(&file.path);
+                        left_cell(ui, widths[0], name).on_hover_text(&file.path);
                         let model = if file.repository == file.model {
                             file.model.clone()
                         } else {
@@ -584,6 +578,22 @@ fn build_directory_cache(files: &[ModelFile]) -> BTreeMap<String, (Vec<usize>, B
 
 fn display_file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn left_cell(ui: &mut egui::Ui, width: f32, text: &str) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 32.0),
+        Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add_space(12.0);
+            ui.add(
+                egui::Label::new(RichText::new(text).strong())
+                    .truncate()
+                    .selectable(false),
+            );
+        },
+    )
+    .response
 }
 
 fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
@@ -864,6 +874,58 @@ mod tests {
         output.shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::epaint::Shape::Rect(rect) if rect.fill == color)
         })
+    }
+
+    #[test]
+    fn search_filename_cells_are_left_aligned() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut settings = crate::settings::Settings::default();
+        let credentials = crate::search::Credentials::default();
+        let mut search = SearchUi {
+            submitted: "qwen".into(),
+            files: vec![sample_search_file("a.safetensors")],
+            ..Default::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    search.show(ui, &mut settings, &credentials);
+                });
+            },
+        );
+        let name = output
+            .shapes
+            .iter()
+            .find_map(|clipped| {
+                if let egui::epaint::Shape::Text(shape) = &clipped.shape {
+                    (shape.galley.text() == "a.safetensors").then_some(shape.pos.x)
+                } else {
+                    None
+                }
+            })
+            .expect("filename cell should render");
+        let header_center = output
+            .shapes
+            .iter()
+            .find_map(|clipped| {
+                if let egui::epaint::Shape::Text(shape) = &clipped.shape {
+                    (shape.galley.text() == "文件名")
+                        .then(|| shape.pos.x + shape.galley.size().x / 2.0)
+                } else {
+                    None
+                }
+            })
+            .expect("filename header should render");
+        assert!(
+            name < 60.0 && name < header_center - 80.0,
+            "filename cell should hug the left edge, got x={name}, header center={header_center}"
+        );
     }
 
     #[test]

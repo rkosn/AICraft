@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
+pub(crate) const MAX_SEGMENT_THREADS: usize = 32;
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum State {
     Queued,
@@ -1088,7 +1090,7 @@ impl Downloads {
                 total: file.size,
                 sha256: file.sha256,
                 overwrite: false,
-                chunk_threads: self.chunk_threads.clamp(1, 8),
+                chunk_threads: self.chunk_threads.clamp(1, MAX_SEGMENT_THREADS),
                 error: None,
                 speed: 0.0,
             };
@@ -1920,10 +1922,109 @@ struct SegmentManifest {
 }
 
 fn cleanup_segments(target: &Path) {
-    for i in 0..8 {
+    for i in 0..MAX_SEGMENT_THREADS {
         let _ = fs::remove_file(segment_path(target, i));
     }
     let _ = fs::remove_file(segment_manifest(target));
+}
+
+fn merge_segments(target: &Path, total: u64, threads: usize) -> std::io::Result<()> {
+    use std::io::Read;
+    use std::sync::atomic::AtomicUsize;
+    const BUFFER: usize = 2 * 1024 * 1024;
+    let output = fs::File::create(partial(target))?;
+    output.set_len(total)?;
+    let ranges: Vec<(usize, u64, u64)> = (0..threads)
+        .map(|i| {
+            (
+                i,
+                total * i as u64 / threads as u64,
+                total * (i as u64 + 1) / threads as u64,
+            )
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    let copy_threads = threads.clamp(1, 8).min(ranges.len().max(1));
+    std::thread::scope(|scope| -> std::io::Result<()> {
+        let mut handles = Vec::new();
+        for _ in 0..copy_threads {
+            let output = &output;
+            let ranges = &ranges;
+            let next = &next;
+            handles.push(scope.spawn(move || -> std::io::Result<()> {
+                let mut buffer = vec![0u8; BUFFER];
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(segment, start, end)) = ranges.get(index) else {
+                        break;
+                    };
+                    let mut input = fs::File::open(segment_path(target, segment))?;
+                    let mut offset = start;
+                    while offset < end {
+                        let want = (end - offset).min(BUFFER as u64) as usize;
+                        let mut filled = 0;
+                        while filled < want {
+                            let read = input.read(&mut buffer[filled..want])?;
+                            if read == 0 {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::UnexpectedEof,
+                                    "segment file is shorter than expected",
+                                ));
+                            }
+                            filled += read;
+                        }
+                        write_all_at(output, &buffer[..want], offset)?;
+                        offset += want as u64;
+                    }
+                }
+                Ok(())
+            }));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(result) => result?,
+                Err(_) => {
+                    return Err(std::io::Error::other("segment merge thread panicked"));
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn write_all_at(file: &fs::File, mut bytes: &[u8], mut offset: u64) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let written = positional_write(file, bytes, offset)?;
+        if written == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "failed to write file contents at offset",
+            ));
+        }
+        bytes = &bytes[written..];
+        offset += written as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn positional_write(file: &fs::File, bytes: &[u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_write(bytes, offset)
+}
+
+#[cfg(unix)]
+fn positional_write(file: &fs::File, bytes: &[u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.write_at(bytes, offset)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn positional_write(file: &fs::File, bytes: &[u8], offset: u64) -> std::io::Result<usize> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = file.try_clone()?;
+    file.seek(SeekFrom::Start(offset))?;
+    file.write(bytes)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1939,7 +2040,7 @@ async fn segmented(
 ) -> SegmentResult {
     use std::sync::atomic::AtomicU64;
     use std::time::Duration;
-    let threads = task.chunk_threads.clamp(1, 8);
+    let threads = task.chunk_threads.clamp(1, MAX_SEGMENT_THREADS);
     if threads == 1 {
         return SegmentResult::Fallback;
     }
@@ -2066,11 +2167,12 @@ async fn segmented(
             {
                 return Err(());
             }
-            let mut file = OpenOptions::new()
+            let file = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
                 .map_err(|_| ())?;
+            let mut file = std::io::BufWriter::with_capacity(512 * 1024, file);
             let mut count = 0u64;
             while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
                 count += chunk.len() as u64;
@@ -2083,6 +2185,7 @@ async fn segmented(
             if count != end - start + 1 {
                 return Err(());
             }
+            file.flush().map_err(|_| ())?;
             Ok(())
         });
     }
@@ -2113,16 +2216,7 @@ async fn segmented(
     }
     workers.shutdown().await;
     if matches!(result, SegmentResult::Complete) {
-        let merge = (|| -> std::io::Result<()> {
-            let mut output = fs::File::create(partial(&task.target))?;
-            for i in 0..threads {
-                std::io::copy(
-                    &mut fs::File::open(segment_path(&task.target, i))?,
-                    &mut output,
-                )?;
-            }
-            output.flush()
-        })();
+        let merge = merge_segments(&task.target, total, threads);
         if merge.is_err() {
             result = SegmentResult::Fallback;
         } else {
@@ -2908,6 +3002,71 @@ mod tests {
         server.join().unwrap();
         fs::remove_file(task.target).unwrap();
         fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn merge_segments_assembles_32_segments_in_parallel() {
+        let threads = MAX_SEGMENT_THREADS;
+        assert_eq!(threads, 32);
+        // Uneven segment sizes slightly above the 2 MB copy buffer to exercise
+        // multiple buffered reads per segment.
+        let total = threads as u64 * 2_100_000 + 7;
+        let directory = std::env::temp_dir().join(format!(
+            "aicraft-merge-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("model.bin");
+        for segment in 0..threads {
+            let start = total * segment as u64 / threads as u64;
+            let end = total * (segment as u64 + 1) / threads as u64;
+            let bytes: Vec<u8> = (start..end).map(|offset| (offset % 251) as u8).collect();
+            fs::write(segment_path(&target, segment), bytes).unwrap();
+        }
+        merge_segments(&target, total, threads).unwrap();
+        let merged = fs::read(partial(&target)).unwrap();
+        assert_eq!(merged.len() as u64, total);
+        for (offset, byte) in merged.iter().enumerate() {
+            assert_eq!(
+                *byte,
+                (offset as u64 % 251) as u8,
+                "byte mismatch at offset {offset}"
+            );
+        }
+        cleanup_segments(&target);
+        fs::remove_file(partial(&target)).unwrap();
+        fs::remove_dir(&directory).unwrap();
+    }
+
+    #[test]
+    fn cleanup_segments_removes_high_index_segments_and_manifest() {
+        let directory = std::env::temp_dir().join(format!(
+            "aicraft-cleanup-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("model.bin");
+        for segment in [0usize, 7, 8, 16, MAX_SEGMENT_THREADS - 1] {
+            fs::write(segment_path(&target, segment), b"x").unwrap();
+        }
+        fs::write(segment_manifest(&target), b"{}").unwrap();
+        cleanup_segments(&target);
+        for segment in 0..MAX_SEGMENT_THREADS {
+            assert!(
+                !segment_path(&target, segment).exists(),
+                "segment {segment} should be removed"
+            );
+        }
+        assert!(!segment_manifest(&target).exists());
+        fs::remove_dir(&directory).unwrap();
     }
 
     #[test]

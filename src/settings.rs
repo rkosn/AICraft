@@ -272,7 +272,9 @@ impl Settings {
             }
         }
         settings.concurrency = settings.concurrency.clamp(1, 8);
-        settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
+        settings.chunk_threads = settings
+            .chunk_threads
+            .clamp(1, crate::download::MAX_SEGMENT_THREADS);
         settings.search_priority = settings.search_priority.min(2);
         settings.task_columns.normalize();
         normalize_installed_widths(&mut settings.installed_widths);
@@ -294,7 +296,9 @@ impl Settings {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         settings.concurrency = settings.concurrency.clamp(1, 8);
-        settings.chunk_threads = settings.chunk_threads.clamp(1, 8);
+        settings.chunk_threads = settings
+            .chunk_threads
+            .clamp(1, crate::download::MAX_SEGMENT_THREADS);
         settings.search_priority = settings.search_priority.min(2);
         settings.task_columns.normalize();
         normalize_installed_widths(&mut settings.installed_widths);
@@ -404,6 +408,25 @@ mod tests {
         let settings: Settings =
             serde_json::from_str(r#"{"task_columns":{"location":false}}"#).unwrap();
         assert!(!settings.task_columns.size);
+    }
+
+    #[test]
+    fn chunk_threads_allow_up_to_32_connections() {
+        let settings = Settings {
+            chunk_threads: 32,
+            ..Default::default()
+        };
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(restored.chunk_threads, 32);
+        let too_many = Settings {
+            chunk_threads: 99,
+            ..Default::default()
+        };
+        assert_eq!(
+            too_many.validated().unwrap().chunk_threads,
+            crate::download::MAX_SEGMENT_THREADS
+        );
     }
 
     #[test]

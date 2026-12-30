@@ -1520,11 +1520,11 @@ impl eframe::App for App {
                                         columns[0].label("控制并行下载的文件数量。");
                                         columns[1].label(egui::RichText::new("单文件分块线程数").strong());
                                         let right_width = columns[1].available_width();
-                                        columns[1].add_sized([right_width, 42.0], egui::DragValue::new(&mut self.settings.chunk_threads).range(1..=8).speed(0.1));
+                                        columns[1].add_sized([right_width, 42.0], egui::DragValue::new(&mut self.settings.chunk_threads).range(1..=crate::download::MAX_SEGMENT_THREADS).speed(0.1));
                                         columns[1].label("仅对支持 Range 的大文件生效。");
                                     });
                                     ui.add_space(8.0);
-                                    ui.label(egui::RichText::new("文件达到 1 MB 后启用分块；HTTP 请求数按处理器和并发文件数自动限制，超大文件最多使用 2 个分块。每个网络回复最多缓冲 256 KB。").weak());
+                                    ui.label(egui::RichText::new("达到 16 MB 且支持 Range 与 ETag 的文件会按单文件分块线程数并行下载，最多 32 个连接。分段写入带缓冲，下载完成后多线程合并，界面保持响应。").weak());
                                 },
                             );
                             ui.add_space(12.0);
@@ -2119,7 +2119,7 @@ mod tests {
                                                     columns[1].add_sized(
                                                         [right, 42.0],
                                                         egui::DragValue::new(&mut chunk_threads)
-                                                            .range(1..=8),
+                                                            .range(1..=crate::download::MAX_SEGMENT_THREADS),
                                                     );
                                                 });
                                             },
