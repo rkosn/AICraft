@@ -258,18 +258,23 @@ impl SearchUi {
                             .size(12.0)
                             .color(crate::theme::text3(dark)),
                     );
-                    egui::ComboBox::from_id_salt("search_platform_priority")
-                        .width(118.0)
-                        .selected_text(Source::ALL[settings.search_priority.min(2)].label())
-                        .show_ui(ui, |ui| {
-                            for (index, source) in Source::ALL.iter().enumerate() {
-                                ui.selectable_value(
-                                    &mut settings.search_priority,
-                                    index,
-                                    source.label(),
-                                );
-                            }
-                        });
+                    ui.scope(|ui| {
+                        // 与平台胶囊同高，保证下拉框在筛选条中垂直居中。
+                        ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
+                        ui.spacing_mut().interact_size.y = 26.0;
+                        egui::ComboBox::from_id_salt("search_platform_priority")
+                            .width(118.0)
+                            .selected_text(Source::ALL[settings.search_priority.min(2)].label())
+                            .show_ui(ui, |ui| {
+                                for (index, source) in Source::ALL.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut settings.search_priority,
+                                        index,
+                                        source.label(),
+                                    );
+                                }
+                            });
+                    });
                 });
             });
         if submit {
@@ -759,6 +764,82 @@ mod tests {
         );
         assert_eq!(classify_query("Qwen/Qwen4-35B-A3B"), QueryKind::Repository);
         assert_eq!(classify_query("Qwen4-35B-A3B GGUF"), QueryKind::Keyword);
+    }
+
+    #[test]
+    fn priority_combo_is_vertically_centered_with_platform_chips() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut settings = crate::settings::Settings {
+            search_priority: 2,
+            ..Default::default()
+        };
+        let credentials = crate::search::Credentials::default();
+        let mut search = SearchUi::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 500.0));
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    search.show(ui, &mut settings, &credentials);
+                });
+            },
+        );
+        let texts: Vec<(&str, egui::Rect)> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(shape) => Some((
+                    shape.galley.text(),
+                    egui::Rect::from_min_size(shape.pos, shape.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect();
+        let chip_text = texts
+            .iter()
+            .find(|(text, _)| *text == "Hugging Face")
+            .map(|(_, rect)| *rect)
+            .expect("platform chip text should render");
+        let combo_text = texts
+            .iter()
+            .filter(|(text, _)| *text == "Civitai")
+            .map(|(_, rect)| *rect)
+            .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+            .expect("priority combo text should render");
+        let frames: Vec<egui::Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        let enclosing = |text: egui::Rect| -> egui::Rect {
+            frames
+                .iter()
+                .copied()
+                .filter(|frame| frame.contains_rect(text))
+                .min_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+                .expect("text should sit inside a stroked frame")
+        };
+        let chip = enclosing(chip_text);
+        let combo = enclosing(combo_text);
+        assert!(
+            (chip.height() - combo.height()).abs() <= 2.0,
+            "combo height {} should match chip height {}",
+            combo.height(),
+            chip.height()
+        );
+        assert!(
+            (chip.center().y - combo.center().y).abs() <= 1.0,
+            "combo center y {} should align with chip center y {}",
+            combo.center().y,
+            chip.center().y
+        );
     }
 
     #[test]
