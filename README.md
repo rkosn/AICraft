@@ -38,7 +38,6 @@ cargo build --release
 ## 文档
 
 - [需求文档](AICraft-重写需求文档.md)
-- [Windows 验收记录](Windows验收记录.md)
 
 ## 目录结构
 
