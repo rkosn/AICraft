@@ -6,44 +6,24 @@ use eframe::egui::{self, Color32, Layout, RichText, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum SearchMode {
+const SEARCH_PLACEHOLDER: &str = "搜索模型名称、仓库、文件名，或粘贴模型链接";
+const SEARCH_HELPER: &str =
+    "自动识别模型链接、仓库地址或关键词，支持 Hugging Face、魔塔与 Civitai。";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueryKind {
+    Repository,
     Link,
-    #[default]
     Keyword,
-    Browse,
 }
 
-impl SearchMode {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Link => "链接解析",
-            Self::Keyword => "关键词搜索",
-            Self::Browse => "仓库浏览",
-        }
-    }
-
-    fn action_label(self) -> &'static str {
-        match self {
-            Self::Link | Self::Browse => "解析",
-            Self::Keyword => "搜索",
-        }
-    }
-
-    fn placeholder(self) -> &'static str {
-        match self {
-            Self::Link => "粘贴模型直链或 Hugging Face / 魔塔文件链接",
-            Self::Keyword => "搜索模型名称、仓库或文件名",
-            Self::Browse => "输入 org/repo 或 GitHub / GitLab 仓库地址",
-        }
-    }
-
-    fn helper(self) -> &'static str {
-        match self {
-            Self::Link => "解析直链后列出可用权重文件，支持 Hugging Face、魔塔与 Civitai。",
-            Self::Keyword => "按关键词同时搜索已启用的平台，结果按匹配度排序。",
-            Self::Browse => "浏览仓库目录结构，可切换显示辅助文件并逐级进入子目录。",
-        }
+fn classify_query(query: &str) -> QueryKind {
+    if bare_repository(query) {
+        QueryKind::Repository
+    } else if query.starts_with("https://") || query.starts_with("http://") {
+        QueryKind::Link
+    } else {
+        QueryKind::Keyword
     }
 }
 
@@ -102,7 +82,6 @@ fn encode_path(path: &str) -> String {
 
 #[derive(Default)]
 pub struct SearchUi {
-    mode: SearchMode,
     query: String,
     submitted: String,
     handle: Option<SearchHandle>,
@@ -129,16 +108,10 @@ impl SearchUi {
         if query.is_empty() {
             return;
         }
-        let is_repository = bare_repository(&query);
-        let is_url = query.starts_with("https://") || query.starts_with("http://");
+        let kind = classify_query(&query);
+        let is_repository = kind == QueryKind::Repository;
+        let is_url = kind == QueryKind::Link;
         self.browse_mode = is_repository || is_url;
-        self.mode = if is_repository {
-            SearchMode::Browse
-        } else if is_url {
-            SearchMode::Link
-        } else {
-            SearchMode::Keyword
-        };
         let repository_sources = enabled_repository_sources(settings);
         self.expected = if is_repository {
             repository_sources.len().max(1)
@@ -243,7 +216,7 @@ impl SearchUi {
                                     egui::TextEdit::singleline(&mut self.query)
                                         .frame(false)
                                         .vertical_align(egui::Align::Center)
-                                        .hint_text(self.mode.placeholder())
+                                        .hint_text(SEARCH_PLACEHOLDER)
                                         .text_color(crate::theme::text(dark)),
                                 );
                                 submit = input.lost_focus()
@@ -253,12 +226,8 @@ impl SearchUi {
                     if ui
                         .add_sized(
                             [button_width, 38.0],
-                            egui::Button::new(
-                                RichText::new(self.mode.action_label())
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(crate::theme::accent_for(dark)),
+                            egui::Button::new(RichText::new("搜索").strong().color(Color32::WHITE))
+                                .fill(crate::theme::accent_for(dark)),
                         )
                         .clicked()
                     {
@@ -267,7 +236,7 @@ impl SearchUi {
                 });
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new(self.mode.helper())
+                    RichText::new(SEARCH_HELPER)
                         .size(11.5)
                         .color(crate::theme::text3(dark)),
                 );
@@ -306,31 +275,7 @@ impl SearchUi {
         if submit {
             self.submit(settings, credentials);
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for mode in [SearchMode::Link, SearchMode::Keyword, SearchMode::Browse] {
-                if crate::underline_tab(ui, mode.label(), self.mode == mode).clicked() {
-                    self.mode = mode;
-                }
-            }
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                let meta = if self.handle.is_some() {
-                    format!("已完成 {}/{} 个来源", self.completed, self.expected)
-                } else if !self.submitted.is_empty() {
-                    format!("{} 个文件", self.files.len())
-                } else {
-                    String::new()
-                };
-                if !meta.is_empty() {
-                    ui.label(
-                        RichText::new(meta)
-                            .size(12.0)
-                            .color(crate::theme::text3(dark)),
-                    );
-                }
-            });
-        });
+        ui.add_space(10.0);
         crate::hairline(ui);
         ui.add_space(10.0);
         let mut enqueue = false;
@@ -438,7 +383,7 @@ impl SearchUi {
             let message = if self.handle.is_some() {
                 "正在搜索模型文件…"
             } else if self.submitted.is_empty() {
-                "输入关键词开始搜索"
+                "输入关键词或粘贴模型链接开始搜索"
             } else {
                 "没有找到匹配的权重文件"
             };
@@ -805,6 +750,16 @@ fn format_size(size: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_search_box_classifies_queries() {
+        assert_eq!(
+            classify_query("https://huggingface.co/Qwen/Qwen4-35B-A3B"),
+            QueryKind::Link
+        );
+        assert_eq!(classify_query("Qwen/Qwen4-35B-A3B"), QueryKind::Repository);
+        assert_eq!(classify_query("Qwen4-35B-A3B GGUF"), QueryKind::Keyword);
+    }
 
     #[test]
     fn platform_preferences_filter_results() {
