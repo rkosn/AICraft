@@ -3129,7 +3129,9 @@ impl Downloads {
         if let Some(control) = self.controls.get(&id) {
             control.store(2, Ordering::Relaxed);
         } else {
+            let root = PathBuf::from(self.directory.trim());
             cleanup(&self.tasks[index].target);
+            prune_empty_dirs(&self.tasks[index].target, &root);
             self.tasks[index].state = State::Cancelled;
             self.save();
         }
@@ -3172,7 +3174,9 @@ impl Downloads {
             if let Some(control) = self.controls.get(&task.id) {
                 control.store(2, Ordering::Relaxed);
             } else if !matches!(task.state, State::Complete | State::Cancelled) {
+                let root = PathBuf::from(self.directory.trim());
                 cleanup(&task.target);
+                prune_empty_dirs(&task.target, &root);
                 task.state = State::Cancelled;
                 task.speed = 0.0;
             }
@@ -3204,6 +3208,7 @@ impl Downloads {
                 return;
             }
             let tx = self.tx.clone();
+            let root = PathBuf::from(self.directory.trim());
             self.deleting = true;
             std::thread::spawn(move || {
                 let results = tasks
@@ -3211,14 +3216,19 @@ impl Downloads {
                     .map(|task| {
                         let result = if task.state == State::Complete {
                             match fs::remove_file(&task.target) {
-                                Ok(()) => Ok(()),
+                                Ok(()) => {
+                                    prune_empty_dirs(&task.target, &root);
+                                    Ok(())
+                                }
                                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                    prune_empty_dirs(&task.target, &root);
                                     Ok(())
                                 }
                                 Err(error) => Err(error.to_string()),
                             }
                         } else {
                             cleanup(&task.target);
+                            prune_empty_dirs(&task.target, &root);
                             Ok(())
                         };
                         (task.id, task.name, result)
@@ -3250,16 +3260,24 @@ impl Downloads {
         }
         let task = self.tasks[index].clone();
         let tx = self.tx.clone();
+        let root = PathBuf::from(self.directory.trim());
         self.deleting = true;
         std::thread::spawn(move || {
             let result = if task.state == State::Complete {
                 match fs::remove_file(&task.target) {
-                    Ok(()) => Ok(()),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Ok(()) => {
+                        prune_empty_dirs(&task.target, &root);
+                        Ok(())
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        prune_empty_dirs(&task.target, &root);
+                        Ok(())
+                    }
                     Err(error) => Err(error.to_string()),
                 }
             } else {
                 cleanup(&task.target);
+                prune_empty_dirs(&task.target, &root);
                 Ok(())
             };
             let _ = tx.send(Event::Deleted(task.id, result));
@@ -3495,6 +3513,38 @@ fn cleanup(target: &Path) {
     let _ = fs::remove_file(partial(target));
     let _ = fs::remove_file(tag_file(target));
     cleanup_segments(target);
+}
+
+/// 判断路径是否位于保存根目录之下（不包含根目录本身）。
+fn path_within(path: &Path, root: &Path) -> bool {
+    let path_parts: Vec<_> = path.components().collect();
+    let root_parts: Vec<_> = root.components().collect();
+    if root_parts.is_empty() || path_parts.len() <= root_parts.len() {
+        return false;
+    }
+    root_parts.iter().zip(&path_parts).all(|(left, right)| {
+        if cfg!(windows) {
+            left.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
+        } else {
+            left == right
+        }
+    })
+}
+
+/// 删除任务文件后，自下而上清理保存根目录内变空的仓库/子目录，且不会删除根目录。
+fn prune_empty_dirs(target: &Path, root: &Path) {
+    let mut current = target.parent();
+    while let Some(dir) = current {
+        if !path_within(dir, root) {
+            break;
+        }
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        current = dir.parent();
+    }
 }
 
 fn required_space(total: u64, reusable: u64) -> u64 {
@@ -4774,6 +4824,97 @@ mod tests {
         assert!(!target.exists());
         assert!(downloads.tasks.is_empty());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_paused_repository_task_removes_empty_repository_folder() {
+        let root = temp_root("prune-paused");
+        let repo = root.join("Qwen2.5B");
+        let nested = repo.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        let target = nested.join("model.safetensors");
+        ensure_data_dir(&target).unwrap();
+        fs::write(partial(&target), b"partial").unwrap();
+        fs::write(tag_file(&target), b"tag").unwrap();
+        fs::write(segment_manifest(&target), b"{}").unwrap();
+        let mut downloads = test_downloads(&root);
+        downloads.deleting = false;
+        downloads
+            .tasks
+            .push(test_task("model.safetensors", target, State::Paused, None));
+        downloads.delete_task(0, true);
+        let event = downloads
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        downloads.tx.send(event).unwrap();
+        downloads.poll(&eframe::egui::Context::default());
+        assert!(downloads.tasks.is_empty());
+        assert!(
+            !repo.exists(),
+            "empty repository folder should be removed after deleting paused task"
+        );
+        assert!(root.exists(), "save root must be preserved");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn deleting_completed_repository_file_keeps_non_empty_repository_folder() {
+        let root = temp_root("prune-complete");
+        let repo = root.join("Qwen2.5B");
+        fs::create_dir_all(&repo).unwrap();
+        let target = repo.join("config.json");
+        fs::write(&target, b"{}").unwrap();
+        fs::write(repo.join("model.safetensors"), b"model").unwrap();
+        let mut downloads = test_downloads(&root);
+        downloads.deleting = false;
+        downloads.tasks.push(test_task(
+            "config.json",
+            target.clone(),
+            State::Complete,
+            None,
+        ));
+        downloads.delete_task(0, true);
+        let event = downloads
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        downloads.tx.send(event).unwrap();
+        downloads.poll(&eframe::egui::Context::default());
+        assert!(!target.exists());
+        assert!(
+            repo.exists(),
+            "repository folder with remaining files must be kept"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn deleting_completed_repository_file_removes_empty_repository_folder() {
+        let root = temp_root("prune-complete-empty");
+        let repo = root.join("Qwen2.5B");
+        fs::create_dir_all(&repo).unwrap();
+        let target = repo.join("config.json");
+        fs::write(&target, b"{}").unwrap();
+        let mut downloads = test_downloads(&root);
+        downloads.deleting = false;
+        downloads.tasks.push(test_task(
+            "config.json",
+            target.clone(),
+            State::Complete,
+            None,
+        ));
+        downloads.delete_task(0, true);
+        let event = downloads
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        downloads.tx.send(event).unwrap();
+        downloads.poll(&eframe::egui::Context::default());
+        assert!(!target.exists());
+        assert!(!repo.exists());
+        assert!(root.exists(), "save root must be preserved");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
