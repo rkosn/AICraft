@@ -1,0 +1,7 @@
+AICraft · AI 工具箱
+
+适用平台为 Windows 10/11 x64。
+解压后运行 Aicraft.exe。
+在设置页选择下载目录。使用插件管理前，请配置 ComfyUI 目录及 Python 路径。
+插件安装需要系统可运行 Git。Python 依赖安装使用所配置的 Python。
+设置、下载历史和日志保存在当前用户的 LocalAppData\AICraft 目录。
