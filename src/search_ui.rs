@@ -46,6 +46,20 @@ fn enabled_repository_sources(settings: &crate::settings::Settings) -> Vec<Sourc
     .collect()
 }
 
+/// 仓库浏览只抓取优先平台对应的仓库；优先平台不可用时回退到第一个已启用仓库平台。
+fn preferred_repository_source(settings: &crate::settings::Settings) -> Option<Source> {
+    let enabled = enabled_repository_sources(settings);
+    if enabled.is_empty() {
+        return None;
+    }
+    let preferred = Source::ALL[settings.search_priority.min(2)];
+    if enabled.contains(&preferred) {
+        Some(preferred)
+    } else {
+        Some(enabled[0])
+    }
+}
+
 fn files_for_context_download(
     files: &[ModelFile],
     selected: &HashSet<usize>,
@@ -96,6 +110,7 @@ pub struct SearchUi {
     selected: HashSet<usize>,
     column_widths: Option<[f32; 5]>,
     column_view_width: f32,
+    filter_snapshot: Option<(usize, bool, bool, bool)>,
 }
 
 impl SearchUi {
@@ -105,6 +120,15 @@ impl SearchUi {
         credentials: &crate::search::Credentials,
     ) {
         let query = self.query.trim().to_owned();
+        self.submit_query(query, settings, credentials);
+    }
+
+    fn submit_query(
+        &mut self,
+        query: String,
+        settings: &crate::settings::Settings,
+        credentials: &crate::search::Credentials,
+    ) {
         if query.is_empty() {
             return;
         }
@@ -112,7 +136,8 @@ impl SearchUi {
         let is_repository = kind == QueryKind::Repository;
         let is_url = kind == QueryKind::Link;
         self.browse_mode = is_repository || is_url;
-        let repository_sources = enabled_repository_sources(settings);
+        let repository_sources: Vec<Source> =
+            preferred_repository_source(settings).into_iter().collect();
         self.expected = if is_repository {
             repository_sources.len().max(1)
         } else if is_url {
@@ -175,6 +200,16 @@ impl SearchUi {
         self.poll(ui.ctx());
         let dark = ui.visuals().dark_mode;
         let mut submit = false;
+        let filter_state = (
+            settings.search_priority,
+            settings.search_huggingface,
+            settings.search_modelscope,
+            settings.search_civitai,
+        );
+        let filters_changed = self
+            .filter_snapshot
+            .is_some_and(|previous| previous != filter_state);
+        self.filter_snapshot = Some(filter_state);
         egui::Frame::new()
             .fill(crate::theme::surface(dark))
             .corner_radius(10.0)
@@ -243,42 +278,49 @@ impl SearchUi {
                 ui.add_space(8.0);
                 crate::hairline(ui);
                 ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("显示平台")
-                            .size(12.0)
-                            .color(crate::theme::text3(dark)),
-                    );
-                    crate::platform_chip(ui, "Hugging Face", &mut settings.search_huggingface);
-                    crate::platform_chip(ui, "魔塔", &mut settings.search_modelscope);
-                    crate::platform_chip(ui, "Civitai", &mut settings.search_civitai);
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("优先平台")
-                            .size(12.0)
-                            .color(crate::theme::text3(dark)),
-                    );
-                    ui.scope(|ui| {
-                        // 与平台胶囊同高，保证下拉框在筛选条中垂直居中。
-                        ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
-                        ui.spacing_mut().interact_size.y = 26.0;
-                        egui::ComboBox::from_id_salt("search_platform_priority")
-                            .width(118.0)
-                            .selected_text(Source::ALL[settings.search_priority.min(2)].label())
-                            .show_ui(ui, |ui| {
-                                for (index, source) in Source::ALL.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut settings.search_priority,
-                                        index,
-                                        source.label(),
-                                    );
-                                }
-                            });
+                ui.scope(|ui| {
+                    // 换行布局按初始行高排列，先统一为胶囊高度，文字与控件才会垂直居中。
+                    ui.spacing_mut().interact_size.y = 26.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("显示平台")
+                                .size(12.0)
+                                .color(crate::theme::text3(dark)),
+                        );
+                        crate::platform_chip(ui, "Hugging Face", &mut settings.search_huggingface);
+                        crate::platform_chip(ui, "魔塔", &mut settings.search_modelscope);
+                        crate::platform_chip(ui, "Civitai", &mut settings.search_civitai);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("优先平台")
+                                .size(12.0)
+                                .color(crate::theme::text3(dark)),
+                        );
+                        ui.scope(|ui| {
+                            // 与平台胶囊同高，保证下拉框在筛选条中垂直居中。
+                            ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
+                            egui::ComboBox::from_id_salt("search_platform_priority")
+                                .width(118.0)
+                                .selected_text(Source::ALL[settings.search_priority.min(2)].label())
+                                .show_ui(ui, |ui| {
+                                    for (index, source) in Source::ALL.iter().enumerate() {
+                                        ui.selectable_value(
+                                            &mut settings.search_priority,
+                                            index,
+                                            source.label(),
+                                        );
+                                    }
+                                });
+                        });
                     });
                 });
             });
         if submit {
             self.submit(settings, credentials);
+        } else if filters_changed && classify_query(&self.submitted) == QueryKind::Repository {
+            // 仓库浏览依赖优先平台，切换平台或开关后自动刷新当前仓库。
+            let query = self.submitted.clone();
+            self.submit_query(query, settings, credentials);
         }
         ui.add_space(10.0);
         crate::hairline(ui);
@@ -757,6 +799,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repository_source_follows_priority_and_falls_back() {
+        let mut settings = crate::settings::Settings {
+            search_priority: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            preferred_repository_source(&settings),
+            Some(Source::HuggingFace)
+        );
+        settings.search_priority = 1;
+        assert_eq!(
+            preferred_repository_source(&settings),
+            Some(Source::ModelScope)
+        );
+        settings.search_priority = 2;
+        assert_eq!(
+            preferred_repository_source(&settings),
+            Some(Source::HuggingFace)
+        );
+        settings.search_priority = 1;
+        settings.search_modelscope = false;
+        assert_eq!(
+            preferred_repository_source(&settings),
+            Some(Source::HuggingFace)
+        );
+        settings.search_huggingface = false;
+        assert_eq!(preferred_repository_source(&settings), None);
+    }
+
+    #[test]
     fn single_search_box_classifies_queries() {
         assert_eq!(
             classify_query("https://huggingface.co/Qwen/Qwen4-35B-A3B"),
@@ -839,6 +911,24 @@ mod tests {
             "combo center y {} should align with chip center y {}",
             combo.center().y,
             chip.center().y
+        );
+        for label_text in ["显示平台", "优先平台"] {
+            let (_, rect) = texts
+                .iter()
+                .find(|(text, _)| *text == label_text)
+                .expect("filter label should render");
+            assert!(
+                (rect.center().y - chip.center().y).abs() <= 1.0,
+                "{label_text} center y {} should align with chip center y {}",
+                rect.center().y,
+                chip.center().y
+            );
+        }
+        assert!(
+            (combo_text.center().y - chip_text.center().y).abs() <= 1.0,
+            "combo text center y {} should align with chip text center y {}",
+            combo_text.center().y,
+            chip_text.center().y
         );
     }
 
