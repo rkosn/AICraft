@@ -27,4 +27,10 @@ fn windows_release_uses_capitalized_aicraft_name() {
     assert!(!usage.contains("aicraft.exe"));
     let version = manifest_version(&manifest);
     assert!(script.contains(&format!("param([string]$Version = \"{version}\")")));
+    let requirements = project_file("AICraft-重写需求文档.md");
+    assert!(requirements.contains("Aicraft.exe"));
+    assert!(requirements.contains(&format!("Aicraft-{version}-windows-x64.zip")));
+    assert!(!requirements.contains("`aicraft.exe`"));
+    let readme = project_file("README.md");
+    assert!(readme.contains("Aicraft.exe"));
 }

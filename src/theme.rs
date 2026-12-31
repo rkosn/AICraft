@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32, Stroke};
 
-// 暗色主题色板（对齐 design-mock/styles.css 中的 data-theme="dark"）。
+// 暗色主题色板。
 const DARK_CANVAS: Color32 = Color32::from_rgb(15, 22, 35); // #0f1623
 const DARK_CANVAS_DEEP: Color32 = Color32::from_rgb(10, 16, 25); // #0a1019
 const DARK_SIDEBAR: Color32 = Color32::from_rgb(11, 17, 27); // #0b111b
