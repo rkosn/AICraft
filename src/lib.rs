@@ -461,6 +461,16 @@ fn hairline(ui: &mut egui::Ui) {
 }
 
 fn page_heading(ui: &mut egui::Ui, page: Page, settings: &settings::Settings) {
+    page_heading_with(ui, page, settings, None);
+}
+
+/// 页头；`actions` 在右侧布局中按“从右到左”的顺序添加控件。
+fn page_heading_with(
+    ui: &mut egui::Ui,
+    page: Page,
+    settings: &settings::Settings,
+    actions: Option<&mut dyn FnMut(&mut egui::Ui)>,
+) {
     let dark = ui.visuals().dark_mode;
     ui.add_space(2.0);
     ui.horizontal(|ui| {
@@ -479,12 +489,15 @@ fn page_heading(ui: &mut egui::Ui, page: Page, settings: &settings::Settings) {
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(actions) = actions {
+                actions(ui);
+                return;
+            }
             let hint = match page {
-                Page::Models | Page::Downloads => {
-                    format!("保存到 {}", display_path(&settings.directory))
-                }
+                Page::Models => format!("保存到 {}", display_path(&settings.directory)),
                 Page::Plugins => format!("节点目录 {}", display_path(&settings.comfy_root)),
                 Page::Settings => "配置保存在本机".to_owned(),
+                Page::Downloads => String::new(),
             };
             egui::Frame::new()
                 .fill(theme::surface(dark))
@@ -2020,7 +2033,13 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
-                page_heading(ui, self.page, &self.settings);
+                if self.page == Page::Downloads {
+                    page_heading_with(ui, self.page, &self.settings, Some(&mut |ui| {
+                        self.downloads.header_actions(ui);
+                    }));
+                } else {
+                    page_heading(ui, self.page, &self.settings);
+                }
                 if self.page == Page::Models {
                     let old_platforms = (
                         self.settings.search_huggingface,

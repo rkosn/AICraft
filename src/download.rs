@@ -153,8 +153,376 @@ fn state_background(state: State, dark: bool) -> eframe::egui::Color32 {
     }
 }
 
-fn show_state(ui: &mut eframe::egui::Ui, state: State) {
-    use eframe::egui::{Margin, RichText};
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Icon {
+    Download,
+    List,
+    Check,
+    X,
+    Pause,
+    Play,
+    Trash,
+    Search,
+    File,
+    Folder,
+    Refresh,
+    Grid,
+}
+
+fn paint_icon(
+    painter: &eframe::egui::Painter,
+    rect: eframe::egui::Rect,
+    icon: Icon,
+    color: eframe::egui::Color32,
+) {
+    use eframe::egui::{pos2, Pos2, Rect, Shape, Stroke, StrokeKind};
+    let stroke = Stroke::new(1.5_f32, color);
+    let w = rect.width();
+    let h = rect.height();
+    let p = |x: f32, y: f32| -> Pos2 { pos2(rect.left() + w * x, rect.top() + h * y) };
+    match icon {
+        Icon::Search => {
+            painter.circle_stroke(p(0.42, 0.42), w * 0.27, stroke);
+            painter.line_segment([p(0.63, 0.63), p(0.86, 0.86)], Stroke::new(1.6_f32, color));
+        }
+        Icon::Download => {
+            painter.line_segment([p(0.5, 0.14), p(0.5, 0.62)], stroke);
+            painter.line_segment([p(0.5, 0.62), p(0.3, 0.42)], stroke);
+            painter.line_segment([p(0.5, 0.62), p(0.7, 0.42)], stroke);
+            painter.line_segment([p(0.18, 0.7), p(0.18, 0.86)], stroke);
+            painter.line_segment([p(0.18, 0.86), p(0.82, 0.86)], stroke);
+            painter.line_segment([p(0.82, 0.86), p(0.82, 0.7)], stroke);
+        }
+        Icon::List => {
+            for y in [0.25_f32, 0.5, 0.75] {
+                painter.circle_filled(p(0.18, y), w * 0.07, color);
+                painter.line_segment([p(0.38, y), p(0.84, y)], stroke);
+            }
+        }
+        Icon::Check => {
+            painter.line_segment([p(0.16, 0.52), p(0.41, 0.77)], Stroke::new(1.8_f32, color));
+            painter.line_segment([p(0.41, 0.77), p(0.85, 0.25)], Stroke::new(1.8_f32, color));
+        }
+        Icon::X => {
+            painter.line_segment([p(0.22, 0.22), p(0.78, 0.78)], Stroke::new(1.7_f32, color));
+            painter.line_segment([p(0.78, 0.22), p(0.22, 0.78)], Stroke::new(1.7_f32, color));
+        }
+        Icon::Pause => {
+            for x in [0.36_f32, 0.64] {
+                let bar = Rect::from_min_max(p(x - 0.09, 0.2), p(x + 0.09, 0.8));
+                painter.rect_filled(bar, 1.0, color);
+            }
+        }
+        Icon::Play => {
+            painter.add(Shape::convex_polygon(
+                vec![p(0.3, 0.18), p(0.84, 0.5), p(0.3, 0.82)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Trash => {
+            painter.line_segment([p(0.16, 0.26), p(0.84, 0.26)], stroke);
+            painter.line_segment([p(0.38, 0.26), p(0.42, 0.14)], stroke);
+            painter.line_segment([p(0.42, 0.14), p(0.58, 0.14)], stroke);
+            painter.line_segment([p(0.58, 0.14), p(0.62, 0.26)], stroke);
+            let body = vec![p(0.24, 0.3), p(0.3, 0.86), p(0.7, 0.86), p(0.76, 0.3)];
+            painter.add(Shape::line(body, stroke));
+            painter.line_segment([p(0.42, 0.42), p(0.44, 0.72)], Stroke::new(1.2_f32, color));
+            painter.line_segment([p(0.58, 0.42), p(0.56, 0.72)], Stroke::new(1.2_f32, color));
+        }
+        Icon::File => {
+            let outline = vec![
+                p(0.26, 0.12),
+                p(0.58, 0.12),
+                p(0.76, 0.3),
+                p(0.76, 0.88),
+                p(0.26, 0.88),
+                p(0.26, 0.12),
+            ];
+            painter.add(Shape::line(outline, stroke));
+            painter.line_segment([p(0.58, 0.12), p(0.58, 0.3)], Stroke::new(1.3_f32, color));
+            painter.line_segment([p(0.58, 0.3), p(0.76, 0.3)], Stroke::new(1.3_f32, color));
+        }
+        Icon::Folder => {
+            let outline = vec![
+                p(0.14, 0.28),
+                p(0.4, 0.28),
+                p(0.48, 0.38),
+                p(0.86, 0.38),
+                p(0.86, 0.84),
+                p(0.14, 0.84),
+                p(0.14, 0.28),
+            ];
+            painter.add(Shape::line(outline, stroke));
+        }
+        Icon::Refresh => {
+            let radius = w * 0.3;
+            let center = rect.center();
+            let start = -0.55_f32;
+            let end = 4.25_f32;
+            let mut points = Vec::with_capacity(19);
+            for i in 0..=18 {
+                let t = start + (end - start) * i as f32 / 18.0;
+                points.push(pos2(
+                    center.x + radius * t.cos(),
+                    center.y + radius * t.sin(),
+                ));
+            }
+            painter.add(Shape::line(points, stroke));
+            let tip = pos2(center.x + radius * end.cos(), center.y + radius * end.sin());
+            let tangent = eframe::egui::vec2(-end.sin(), end.cos());
+            let normal = eframe::egui::vec2(end.cos(), end.sin());
+            let head_tip = tip + tangent * (w * 0.13);
+            let left = tip - tangent * (w * 0.14) + normal * (w * 0.17);
+            let right = tip - tangent * (w * 0.14) - normal * (w * 0.17);
+            painter.add(Shape::convex_polygon(
+                vec![head_tip, left, right],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Grid => {
+            for (x, y) in [
+                (0.16_f32, 0.16_f32),
+                (0.56, 0.16),
+                (0.16, 0.56),
+                (0.56, 0.56),
+            ] {
+                let cell = Rect::from_min_max(p(x, y), p(x + 0.28, y + 0.28));
+                painter.rect_stroke(cell, 1.5, Stroke::new(1.4_f32, color), StrokeKind::Inside);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BtnKind {
+    Ghost,
+    Subtle,
+    Segment,
+}
+
+fn icon_text_button(
+    ui: &mut eframe::egui::Ui,
+    label: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    active: bool,
+    enabled: bool,
+    danger: bool,
+) -> eframe::egui::Response {
+    use eframe::egui::{pos2, Align2, CursorIcon, FontId, Rect, Sense, Stroke, StrokeKind, Vec2};
+    let dark = ui.visuals().dark_mode;
+    let (height, pad_x, font_size, gap, icon_size) = match kind {
+        BtnKind::Ghost => (30.0, 11.0, 12.5, 6.0, 14.0),
+        BtnKind::Subtle => (28.0, 9.0, 12.0, 5.0, 13.0),
+        BtnKind::Segment => (27.0, 9.0, 12.0, 5.0, 13.0),
+    };
+    let font = FontId::proportional(font_size);
+    let measure_color = crate::theme::text(dark);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), measure_color)
+        .size()
+        .x;
+    let width = pad_x * 2.0 + text_width + icon.map_or(0.0, |_| icon_size + gap);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    if enabled {
+        response = response.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = enabled && response.hovered();
+    let fg = if !enabled {
+        crate::theme::text3(dark).gamma_multiply(0.8)
+    } else if danger {
+        crate::theme::danger(dark)
+    } else if kind == BtnKind::Segment && !active {
+        crate::theme::text2(dark)
+    } else {
+        crate::theme::text(dark)
+    };
+    match kind {
+        BtnKind::Ghost => {
+            let bg = if hovered && danger {
+                crate::theme::danger_soft(dark)
+            } else if hovered {
+                crate::theme::surface2(dark)
+            } else {
+                crate::theme::surface(dark)
+            };
+            let border = if !enabled {
+                crate::theme::border(dark)
+            } else {
+                crate::theme::border_strong(dark)
+            };
+            ui.painter().rect_filled(rect, 8.0, bg);
+            ui.painter()
+                .rect_stroke(rect, 8.0, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+        }
+        BtnKind::Subtle => {
+            if hovered {
+                ui.painter().rect_filled(
+                    rect,
+                    7.0,
+                    if danger {
+                        crate::theme::danger_soft(dark)
+                    } else {
+                        crate::theme::surface3(dark)
+                    },
+                );
+            }
+        }
+        BtnKind::Segment => {
+            if active {
+                ui.painter()
+                    .rect_filled(rect, 6.0, crate::theme::surface(dark));
+                ui.painter().rect_stroke(
+                    rect,
+                    6.0,
+                    Stroke::new(1.0_f32, crate::theme::border(dark)),
+                    StrokeKind::Inside,
+                );
+            } else if hovered {
+                ui.painter()
+                    .rect_filled(rect, 6.0, crate::theme::surface3(dark));
+            }
+        }
+    }
+    let mut x = rect.left() + pad_x;
+    if let Some(icon) = icon {
+        let icon_rect = Rect::from_min_size(
+            pos2(x, rect.center().y - icon_size / 2.0),
+            Vec2::splat(icon_size),
+        );
+        paint_icon(ui.painter(), icon_rect, icon, fg);
+        x += icon_size + gap;
+    }
+    ui.painter().text(
+        pos2(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        fg,
+    );
+    response
+}
+
+fn icon_only_button(
+    ui: &mut eframe::egui::Ui,
+    icon: Icon,
+    tooltip: &str,
+    danger: bool,
+    enabled: bool,
+) -> eframe::egui::Response {
+    use eframe::egui::{pos2, CursorIcon, Rect, Sense, Stroke, StrokeKind, Vec2};
+    let dark = ui.visuals().dark_mode;
+    let size = 28.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::splat(size), sense);
+    if enabled {
+        response = response.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    response = response.on_hover_text(tooltip);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = enabled && response.hovered();
+    let fg = if !enabled {
+        crate::theme::text3(dark).gamma_multiply(0.7)
+    } else if danger {
+        crate::theme::danger(dark)
+    } else {
+        crate::theme::text2(dark)
+    };
+    if hovered {
+        ui.painter().rect_filled(
+            rect,
+            7.0,
+            if danger {
+                crate::theme::danger_soft(dark)
+            } else {
+                crate::theme::surface3(dark)
+            },
+        );
+        if danger {
+            ui.painter().rect_stroke(
+                rect,
+                7.0,
+                Stroke::new(1.0_f32, crate::theme::danger_soft(dark)),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    let icon_rect =
+        Rect::from_center_size(pos2(rect.center().x, rect.center().y), Vec2::splat(14.0));
+    paint_icon(ui.painter(), icon_rect, icon, fg);
+    response
+}
+
+fn select_checkbox(
+    ui: &mut eframe::egui::Ui,
+    checked: bool,
+    tooltip: Option<&str>,
+) -> eframe::egui::Response {
+    use eframe::egui::{pos2, CursorIcon, Sense, Stroke, StrokeKind, Vec2};
+    let dark = ui.visuals().dark_mode;
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::click());
+    response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if let Some(tooltip) = tooltip {
+        response = response.on_hover_text(tooltip);
+    }
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    if checked {
+        let fill = crate::theme::accent_for(dark);
+        ui.painter().rect_filled(rect, 4.0, fill);
+        let check = Stroke::new(1.7_f32, eframe::egui::Color32::WHITE);
+        ui.painter().line_segment(
+            [
+                pos2(rect.left() + 3.2, rect.center().y),
+                pos2(rect.left() + 6.4, rect.bottom() - 3.4),
+            ],
+            check,
+        );
+        ui.painter().line_segment(
+            [
+                pos2(rect.left() + 6.4, rect.bottom() - 3.4),
+                pos2(rect.right() - 3.0, rect.top() + 3.6),
+            ],
+            check,
+        );
+    } else {
+        let stroke_color = if response.hovered() {
+            crate::theme::text2(dark)
+        } else {
+            crate::theme::border_strong(dark)
+        };
+        ui.painter()
+            .rect_filled(rect, 4.0, crate::theme::input_bg(dark));
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0_f32, stroke_color),
+            StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+fn state_badge(ui: &mut eframe::egui::Ui, state: State) -> eframe::egui::Response {
+    use eframe::egui::{pos2, Align2, FontId, Sense, Vec2};
     let dark = ui.visuals().dark_mode;
     let color = state_color(state, dark);
     let background = state_background(state, dark);
@@ -162,103 +530,975 @@ fn show_state(ui: &mut eframe::egui::Ui, state: State) {
         State::Retrying(n) => format!("等待自动重试（{n}/3）"),
         _ => state.label().to_owned(),
     };
+    let font = FontId::proportional(11.5);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.clone(), font.clone(), color)
+        .size()
+        .x;
+    let width = 8.0 + 6.0 + 5.0 + text_width + 8.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, 11.0, background);
+        ui.painter()
+            .circle_filled(pos2(rect.left() + 8.0 + 3.0, rect.center().y), 3.0, color);
+        ui.painter().text(
+            pos2(rect.left() + 8.0 + 6.0 + 5.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            color,
+        );
+    }
+    response
+}
+
+fn segmented_toggle_width(ui: &mut eframe::egui::Ui) -> f32 {
+    let dark = ui.visuals().dark_mode;
+    let font = eframe::egui::FontId::proportional(12.0);
+    let color = crate::theme::text(dark);
+    let width = |label: &str| {
+        18.0 + 13.0
+            + 5.0
+            + ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), color)
+                .size()
+                .x
+    };
+    4.0 + 2.0 + width("表格") + 2.0 + width("卡片") + 2.0
+}
+
+fn segmented_toggle(ui: &mut eframe::egui::Ui, table_view: &mut bool) {
+    let dark = ui.visuals().dark_mode;
     eframe::egui::Frame::new()
-        .fill(background)
-        .corner_radius(9.0)
-        .inner_margin(Margin::symmetric(8, 3))
+        .fill(crate::theme::surface2(dark))
+        .stroke(eframe::egui::Stroke::new(
+            1.0_f32,
+            crate::theme::border(dark),
+        ))
+        .corner_radius(8.0)
+        .inner_margin(eframe::egui::Margin::same(2))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
             ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(
-                    eframe::egui::vec2(8.0, 14.0),
-                    eframe::egui::Sense::hover(),
-                );
-                ui.painter().circle_filled(rect.center(), 3.0, color);
-                ui.label(RichText::new(label).size(11.5).color(color));
+                if icon_text_button(
+                    ui,
+                    "表格",
+                    Some(Icon::List),
+                    BtnKind::Segment,
+                    *table_view,
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    *table_view = true;
+                }
+                if icon_text_button(
+                    ui,
+                    "卡片",
+                    Some(Icon::Grid),
+                    BtnKind::Segment,
+                    !*table_view,
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    *table_view = false;
+                }
             });
         });
 }
 
-fn show_resizable_header(ui: &mut eframe::egui::Ui, title: &str, width: &mut u16, id: &str) {
-    use eframe::egui::{Align2, Sense, Stroke};
+fn state_badge_width(ui: &mut eframe::egui::Ui, state: State) -> f32 {
     let dark = ui.visuals().dark_mode;
-    let size = eframe::egui::vec2(*width as f32, 42.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::table_header(dark));
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        title,
-        eframe::egui::FontId::proportional(13.5),
-        crate::theme::table_header_text(dark),
-    );
-    ui.painter().line_segment(
-        [rect.right_bottom(), rect.right_top()],
-        Stroke::new(1.0_f32, crate::theme::row_divider(dark)),
-    );
-    let grip = eframe::egui::Rect::from_min_max(
-        eframe::egui::pos2(rect.right() - 5.0, rect.top()),
-        rect.right_bottom(),
-    );
-    let response = ui.interact(grip, ui.id().with(("column_resize", id)), Sense::drag());
-    if response.hovered() || response.dragged() {
-        ui.ctx()
-            .set_cursor_icon(eframe::egui::CursorIcon::ResizeColumn);
+    let label = match state {
+        State::Retrying(n) => format!("等待自动重试（{n}/3）"),
+        _ => state.label().to_owned(),
+    };
+    let width = ui
+        .painter()
+        .layout_no_wrap(
+            label,
+            eframe::egui::FontId::proportional(11.5),
+            crate::theme::text(dark),
+        )
+        .size()
+        .x;
+    8.0 + 6.0 + 5.0 + width + 8.0
+}
+
+fn format_speed(speed: f64) -> String {
+    if !speed.is_finite() || speed <= 0.0 {
+        return "0 MB/s".to_owned();
     }
-    if response.dragged() {
-        let delta = ui.input(|input| input.pointer.delta().x);
-        *width = ((*width as f32 + delta).round() as u16).clamp(48, 900);
+    let mb = speed / 1_048_576.0;
+    if mb >= 10.0 {
+        format!("{mb:.1} MB/s")
+    } else {
+        format!("{mb:.2} MB/s")
     }
 }
 
-fn show_progress(ui: &mut eframe::egui::Ui, task: &Task) {
-    ui.add(
-        eframe::egui::ProgressBar::new(task_fraction(task) as f32)
-            .fill(state_color(task.state, ui.visuals().dark_mode))
-            .show_percentage(),
-    );
+fn format_total(total: Option<u64>) -> String {
+    total.map(format_size).unwrap_or_else(|| "—".to_owned())
 }
 
-fn show_table_progress(ui: &mut eframe::egui::Ui, task: &Task) {
-    use eframe::egui::{Align2, Color32, FontId};
-    let bounds = ui.max_rect();
-    let width = (bounds.width() - 24.0).clamp(32.0, 360.0);
-    let bar = eframe::egui::Rect::from_min_size(
-        eframe::egui::pos2(bounds.center().x - width / 2.0, bounds.center().y - 10.0),
-        eframe::egui::vec2(width, 20.0),
-    );
+fn progress_meta(task: &Task) -> String {
+    match task.state {
+        State::Downloading => {
+            let speed = format_speed(task.speed);
+            let remaining = task
+                .total
+                .and_then(|total| format_remaining(total, task.received, task.speed))
+                .unwrap_or_else(|| "--:--:--".to_owned());
+            if task.chunk_threads > 1 {
+                format!("{speed} · 剩余 {remaining} · {} 线程", task.chunk_threads)
+            } else {
+                format!("{speed} · 剩余 {remaining}")
+            }
+        }
+        State::Complete => "大小校验通过 · 已原子落盘".to_owned(),
+        State::Paused => format!("已保留临时文件 · 已下载 {}", format_size(task.received)),
+        State::Queued => format!("等待调度 · 分块线程 {}", task.chunk_threads),
+        State::Retrying(n) => format!("等待自动重试（{n}/3）"),
+        State::Failed => task.error.clone().unwrap_or_else(|| "下载失败".to_owned()),
+        State::Interrupted => task
+            .error
+            .clone()
+            .unwrap_or_else(|| "上次退出时未完成，点击继续可断点续传".to_owned()),
+        State::Cancelled => "已取消并清理临时文件".to_owned(),
+    }
+}
+
+fn task_repo(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let segments: Vec<&str> = parsed
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    match host {
+        "huggingface.co" | "hf-mirror.com" | "hf.co" => {
+            (segments.len() >= 2).then(|| format!("{}/{}", segments[0], segments[1]))
+        }
+        "modelscope.cn" | "www.modelscope.cn" => {
+            if segments.len() >= 3 && segments[0] == "models" {
+                Some(format!("{}/{}", segments[1], segments[2]))
+            } else {
+                None
+            }
+        }
+        "civitai.com" | "www.civitai.com" | "civitai.red" | "www.civitai.red" => {
+            if segments.len() >= 4 && segments[0] == "api" && segments[2] == "models" {
+                Some(format!("models/{}", segments[3]))
+            } else {
+                segments.first().map(|segment| (*segment).to_owned())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn task_subtitle(task: &Task) -> String {
+    let repo = task_repo(&task.url).unwrap_or_else(|| "—".to_owned());
+    let platform = task_source(&task.url).label();
+    format!("{repo} · {platform}")
+}
+
+fn progress_block(
+    ui: &mut eframe::egui::Ui,
+    task: &Task,
+    width: f32,
+    height: f32,
+    line_y: f32,
+    meta_y: f32,
+) {
+    use eframe::egui::{pos2, Align2, FontId, Rect, Sense, Vec2};
     let dark = ui.visuals().dark_mode;
-    let background = crate::theme::surface3(dark);
-    ui.painter().rect_filled(bar, 10.0, background);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let fraction = task_fraction(task) as f32;
+    let pct = (fraction * 100.0).round() as i32;
+    let pct_width = 38.0;
+    let gap = 8.0;
+    let track_width = (width - pct_width - gap).max(40.0);
+    let track = Rect::from_min_size(
+        pos2(rect.left(), rect.top() + line_y - 3.0),
+        Vec2::new(track_width, 6.0),
+    );
+    ui.painter()
+        .rect_filled(track, 3.0, crate::theme::surface3(dark));
     if fraction > 0.0 {
+        let fill_color = match task.state {
+            State::Complete => crate::theme::success(dark),
+            State::Failed | State::Interrupted => crate::theme::danger(dark),
+            State::Paused | State::Queued | State::Cancelled | State::Retrying(_) => {
+                crate::theme::warning(dark)
+            }
+            _ => crate::theme::accent_for(dark),
+        };
+        let fill_width = (track_width * fraction).clamp(0.0, track_width);
         ui.painter().rect_filled(
-            eframe::egui::Rect::from_min_size(
-                bar.min,
-                eframe::egui::vec2(bar.width() * fraction, bar.height()),
-            ),
-            10.0,
-            state_color(task.state, dark),
+            Rect::from_min_size(track.min, Vec2::new(fill_width, 6.0)),
+            3.0,
+            fill_color,
         );
     }
-    let percent_color = if dark {
-        Color32::WHITE
-    } else {
-        crate::theme::text(false)
-    };
     ui.painter().text(
-        bar.center(),
-        Align2::CENTER_CENTER,
-        format!("{:.0}%", fraction * 100.0),
-        FontId::proportional(13.0),
-        percent_color,
+        pos2(rect.right(), rect.top() + line_y),
+        Align2::RIGHT_CENTER,
+        format!("{pct}%"),
+        FontId::proportional(12.0),
+        crate::theme::text(dark),
     );
+    let meta = progress_meta(task);
+    let error = matches!(task.state, State::Failed | State::Interrupted);
+    let meta_color = if error {
+        crate::theme::danger(dark)
+    } else {
+        crate::theme::text3(dark)
+    };
+    let meta_rect = Rect::from_min_max(
+        pos2(rect.left(), rect.top() + meta_y - 9.0),
+        pos2(rect.right(), rect.top() + meta_y + 9.0),
+    );
+    ui.painter().with_clip_rect(meta_rect).text(
+        pos2(rect.left(), rect.top() + meta_y),
+        Align2::LEFT_CENTER,
+        meta,
+        FontId::proportional(11.5),
+        meta_color,
+    );
+}
+
+fn row_action_buttons(state: State) -> Vec<(u8, Icon, &'static str, bool)> {
+    match state {
+        State::Downloading | State::Queued | State::Retrying(_) => vec![
+            (0, Icon::Pause, "暂停", false),
+            (2, Icon::X, "取消", false),
+            (3, Icon::Trash, "删除记录", true),
+        ],
+        State::Paused => vec![
+            (1, Icon::Play, "继续", false),
+            (2, Icon::X, "取消", false),
+            (3, Icon::Trash, "删除记录", true),
+        ],
+        State::Complete => vec![
+            (4, Icon::Folder, "打开文件所在目录", false),
+            (3, Icon::Trash, "删除记录", true),
+        ],
+        State::Failed | State::Interrupted => vec![
+            (
+                1,
+                Icon::Refresh,
+                if state == State::Interrupted {
+                    "继续"
+                } else {
+                    "重试"
+                },
+                false,
+            ),
+            (3, Icon::Trash, "删除记录", true),
+        ],
+        State::Cancelled => vec![
+            (1, Icon::Refresh, "重试", false),
+            (3, Icon::Trash, "删除记录", true),
+        ],
+    }
+}
+
+fn card_action_buttons(state: State) -> Vec<(u8, Icon, &'static str, bool)> {
+    match state {
+        State::Downloading | State::Queued | State::Retrying(_) => vec![
+            (0, Icon::Pause, "暂停", false),
+            (2, Icon::X, "取消", false),
+            (3, Icon::Trash, "删除", true),
+        ],
+        State::Paused => vec![
+            (1, Icon::Play, "继续", false),
+            (2, Icon::X, "取消", false),
+            (3, Icon::Trash, "删除", true),
+        ],
+        State::Complete => vec![
+            (4, Icon::Folder, "打开目录", false),
+            (3, Icon::Trash, "删除", true),
+        ],
+        State::Failed | State::Interrupted => vec![
+            (
+                1,
+                Icon::Refresh,
+                if state == State::Interrupted {
+                    "继续"
+                } else {
+                    "重试"
+                },
+                false,
+            ),
+            (3, Icon::Trash, "删除", true),
+        ],
+        State::Cancelled => vec![
+            (1, Icon::Refresh, "重试", false),
+            (3, Icon::Trash, "删除", true),
+        ],
+    }
+}
+
+fn table_cell_text(
+    ui: &mut eframe::egui::Ui,
+    width: f32,
+    height: f32,
+    text: &str,
+    align_right: bool,
+    size: f32,
+    color: eframe::egui::Color32,
+) {
+    use eframe::egui::{Align, Label, Layout, RichText, Vec2};
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_min_size(Vec2::new(width, height));
+            ui.add_space(12.0);
+            let label = Label::new(RichText::new(text).size(size).color(color))
+                .truncate()
+                .selectable(false);
+            let label = if align_right {
+                label.halign(Align::RIGHT)
+            } else {
+                label
+            };
+            ui.add_sized([(width - 24.0).max(10.0), height], label)
+                .on_hover_text(text);
+        },
+    );
+}
+
+const TABLE_ROW_H: f32 = 54.0;
+const TABLE_HEADER_H: f32 = 34.0;
+
+fn sortable_header_cell(
+    ui: &mut eframe::egui::Ui,
+    width: f32,
+    title: &str,
+    numeric: bool,
+    sorted: bool,
+    descending: bool,
+) -> eframe::egui::Response {
+    use eframe::egui::{pos2, Align2, CursorIcon, FontId, Sense, Shape, Stroke, Vec2};
+    let dark = ui.visuals().dark_mode;
+    let (rect, mut response) =
+        ui.allocate_exact_size(Vec2::new(width, TABLE_HEADER_H), Sense::click());
+    response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = response.hovered();
+    let color = if sorted || hovered {
+        crate::theme::text(dark)
+    } else {
+        crate::theme::table_header_text(dark)
+    };
+    let font = FontId::proportional(12.0);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font.clone(), color)
+        .size()
+        .x;
+    let indicator_width = 9.0;
+    let gap = 4.0;
+    let group = text_width + gap + indicator_width;
+    let start_x = if numeric {
+        rect.right() - 12.0 - group
+    } else {
+        rect.left() + 12.0
+    };
+    let cy = rect.center().y;
+    ui.painter()
+        .text(pos2(start_x, cy), Align2::LEFT_CENTER, title, font, color);
+    let ind_x = start_x + text_width + gap + indicator_width / 2.0;
+    let ind_color = if sorted {
+        crate::theme::accent_for(dark)
+    } else {
+        crate::theme::text3(dark).gamma_multiply(0.8)
+    };
+    if sorted {
+        let (top, bottom, tip_y) = if descending {
+            (cy - 2.0, cy - 2.0, cy + 3.0)
+        } else {
+            (cy + 2.0, cy + 2.0, cy - 3.0)
+        };
+        ui.painter().add(Shape::convex_polygon(
+            vec![
+                pos2(ind_x - 3.5, top),
+                pos2(ind_x + 3.5, bottom),
+                pos2(ind_x, tip_y),
+            ],
+            ind_color,
+            Stroke::NONE,
+        ));
+    } else {
+        ui.painter().add(Shape::convex_polygon(
+            vec![
+                pos2(ind_x - 3.0, cy - 0.8),
+                pos2(ind_x + 3.0, cy - 0.8),
+                pos2(ind_x, cy - 4.2),
+            ],
+            ind_color,
+            Stroke::NONE,
+        ));
+        ui.painter().add(Shape::convex_polygon(
+            vec![
+                pos2(ind_x - 3.0, cy + 0.8),
+                pos2(ind_x + 3.0, cy + 0.8),
+                pos2(ind_x, cy + 4.2),
+            ],
+            ind_color,
+            Stroke::NONE,
+        ));
+    }
+    response
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_download_table(
+    ui: &mut eframe::egui::Ui,
+    tasks: &[Task],
+    visible: &[usize],
+    view: &mut TaskView,
+    deleting: bool,
+    busy: &HashSet<u64>,
+    row_rects: &mut Vec<(usize, eframe::egui::Rect)>,
+    header_rect: &mut Option<eframe::egui::Rect>,
+    action: &mut Option<(usize, u8)>,
+) {
+    use eframe::egui::{
+        pos2, Align, Align2, Color32, Direction, FontId, Label, Layout, Rect, RichText, Sense,
+        Stroke, Vec2,
+    };
+    let dark = ui.visuals().dark_mode;
+    eframe::egui::ScrollArea::both()
+        .id_salt("download_table")
+        .auto_shrink([false, false])
+        .max_height((ui.available_height() - 36.0).max(100.0))
+        .show(ui, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let check_w = 40.0;
+            let received_w = 92.0;
+            let total_w = 92.0;
+            let state_w = 112.0;
+            let progress_w = 232.0;
+            let actions_w = 116.0;
+            let fixed = check_w + received_w + total_w + state_w + progress_w + actions_w;
+            let available = ui.available_width();
+            let name_w = (available - fixed).max(220.0);
+            let full_width = name_w + fixed;
+            ui.set_min_width(full_width.max(available));
+            let header_top = ui.cursor().min;
+            let header = Rect::from_min_size(header_top, Vec2::new(full_width, TABLE_HEADER_H));
+            ui.painter()
+                .rect_filled(header, 0.0, crate::theme::surface2(dark));
+            ui.painter().line_segment(
+                [header.left_bottom(), header.right_bottom()],
+                Stroke::new(1.0_f32, crate::theme::border(dark)),
+            );
+            *header_rect = Some(header);
+            let all_selected =
+                !visible.is_empty() && visible.iter().all(|index| view.selected.contains(index));
+            let mut toggle_all = false;
+            let mut sort_clicked: Option<usize> = None;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(check_w, TABLE_HEADER_H),
+                    Layout::centered_and_justified(Direction::LeftToRight),
+                    |ui| {
+                        if select_checkbox(ui, all_selected, Some("全选可见任务")).clicked() {
+                            toggle_all = true;
+                        }
+                    },
+                );
+                let mut column = |ui: &mut eframe::egui::Ui,
+                                  width: f32,
+                                  title: &str,
+                                  sort: usize,
+                                  numeric: bool| {
+                    let clicked = sortable_header_cell(
+                        ui,
+                        width,
+                        title,
+                        numeric,
+                        view.sort == sort,
+                        view.descending,
+                    )
+                    .clicked();
+                    if clicked {
+                        sort_clicked = Some(sort);
+                    }
+                };
+                column(ui, name_w, "文件名", 0, false);
+                column(ui, received_w, "已下载", 1, true);
+                column(ui, total_w, "总大小", 2, true);
+                column(ui, state_w, "状态", 3, false);
+                column(ui, progress_w, "进度", 4, false);
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(actions_w, TABLE_HEADER_H), Sense::hover());
+                ui.painter().text(
+                    pos2(rect.right() - 12.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    "操作",
+                    FontId::proportional(12.0),
+                    crate::theme::table_header_text(dark),
+                );
+            });
+            if toggle_all {
+                if all_selected {
+                    for index in visible {
+                        view.selected.remove(index);
+                    }
+                } else {
+                    view.selected.extend(visible.iter().copied());
+                }
+            }
+            if let Some(column) = sort_clicked {
+                view.sort_by_column(column);
+            }
+            let last_row = visible.len().saturating_sub(1);
+            for (position, &index) in visible.iter().enumerate() {
+                let task = &tasks[index];
+                let row_start = ui.cursor().min;
+                let row_rect = Rect::from_min_size(row_start, Vec2::new(full_width, TABLE_ROW_H));
+                row_rects.push((index, row_rect));
+                let row_response = ui.interact(
+                    row_rect,
+                    ui.id().with(("download_row", index)),
+                    Sense::click(),
+                );
+                let selected = view.selected.contains(&index);
+                let fill = if selected {
+                    crate::theme::table_selected(dark)
+                } else if row_response.hovered() {
+                    crate::theme::table_hover(dark)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(row_rect, 0.0, fill);
+                if position != last_row {
+                    ui.painter().line_segment(
+                        [row_rect.left_bottom(), row_rect.right_bottom()],
+                        Stroke::new(1.0_f32, crate::theme::row_divider(dark)),
+                    );
+                }
+                let mut checkbox_clicked = false;
+                let mut row_action: Option<u8> = None;
+                let can_delete = !deleting && !busy.contains(&task.id);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(check_w, TABLE_ROW_H),
+                        Layout::centered_and_justified(Direction::LeftToRight),
+                        |ui| {
+                            if select_checkbox(ui, selected, None).clicked() {
+                                checkbox_clicked = true;
+                            }
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(name_w, TABLE_ROW_H),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_size(Vec2::new(name_w, TABLE_ROW_H));
+                            ui.spacing_mut().item_spacing.x = 9.0;
+                            ui.add_space(12.0);
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                            let (icon, icon_color) = if task.state == State::Complete {
+                                (Icon::Check, crate::theme::success(dark))
+                            } else {
+                                (Icon::File, crate::theme::text3(dark))
+                            };
+                            paint_icon(ui.painter(), icon_rect, icon, icon_color);
+                            let text_width = (name_w - 12.0 - 15.0 - 9.0 - 12.0).max(40.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.add_sized(
+                                    [text_width, 18.0],
+                                    Label::new(
+                                        RichText::new(&task.name)
+                                            .size(13.0)
+                                            .strong()
+                                            .color(crate::theme::text(dark)),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                )
+                                .on_hover_text(&task.name);
+                                let subtitle = task_subtitle(task);
+                                ui.add_sized(
+                                    [text_width, 15.0],
+                                    Label::new(
+                                        RichText::new(&subtitle)
+                                            .size(11.5)
+                                            .color(crate::theme::text3(dark)),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                )
+                                .on_hover_text(task.target.display().to_string());
+                            });
+                        },
+                    );
+                    table_cell_text(
+                        ui,
+                        received_w,
+                        TABLE_ROW_H,
+                        &format_size(task.received),
+                        true,
+                        12.5,
+                        crate::theme::text(dark),
+                    );
+                    table_cell_text(
+                        ui,
+                        total_w,
+                        TABLE_ROW_H,
+                        &format_total(task.total),
+                        true,
+                        12.5,
+                        crate::theme::text2(dark),
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(state_w, TABLE_ROW_H),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_size(Vec2::new(state_w, TABLE_ROW_H));
+                            ui.add_space(10.0);
+                            state_badge(ui, task.state);
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(progress_w, TABLE_ROW_H),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_size(Vec2::new(progress_w, TABLE_ROW_H));
+                            ui.add_space(10.0);
+                            progress_block(ui, task, progress_w - 20.0, TABLE_ROW_H, 18.0, 37.0);
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(actions_w, TABLE_ROW_H),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.set_min_size(Vec2::new(actions_w, TABLE_ROW_H));
+                            ui.add_space(8.0);
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (op, icon, tooltip, danger) in
+                                row_action_buttons(task.state).into_iter().rev()
+                            {
+                                let enabled = match op {
+                                    3 => can_delete,
+                                    4 => true,
+                                    _ => !deleting,
+                                };
+                                if icon_only_button(ui, icon, tooltip, danger, enabled).clicked() {
+                                    row_action = Some(op);
+                                }
+                            }
+                        },
+                    );
+                });
+                if let Some(op) = row_action {
+                    *action = Some((index, op));
+                }
+                let toggled = checkbox_clicked || (row_action.is_none() && row_response.clicked());
+                if toggled && !view.selected.remove(&index) {
+                    view.selected.insert(index);
+                }
+                row_response.context_menu(|ui| {
+                    if matches!(
+                        task.state,
+                        State::Queued | State::Downloading | State::Retrying(_)
+                    ) && ui.button("暂停").clicked()
+                    {
+                        *action = Some((index, 0));
+                        ui.close_menu();
+                    }
+                    if matches!(
+                        task.state,
+                        State::Paused | State::Interrupted | State::Failed | State::Cancelled
+                    ) && ui.button("继续").clicked()
+                    {
+                        *action = Some((index, 1));
+                        ui.close_menu();
+                    }
+                    if ui.button("打开文件所在目录").clicked() {
+                        *action = Some((index, 4));
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(can_delete, eframe::egui::Button::new("删除记录"))
+                        .clicked()
+                    {
+                        *action = Some((index, 3));
+                        ui.close_menu();
+                    }
+                });
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_download_cards(
+    ui: &mut eframe::egui::Ui,
+    tasks: &[Task],
+    visible: &[usize],
+    view: &mut TaskView,
+    deleting: bool,
+    busy: &HashSet<u64>,
+    row_rects: &mut Vec<(usize, eframe::egui::Rect)>,
+    action: &mut Option<(usize, u8)>,
+) {
+    let dark = ui.visuals().dark_mode;
+    eframe::egui::ScrollArea::vertical()
+        .id_salt("download_cards")
+        .auto_shrink([false, false])
+        .max_height((ui.available_height() - 36.0).max(100.0))
+        .show(ui, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            let pad = 12.0_f32;
+            let gap = 10.0_f32;
+            let inner_width = (ui.available_width() - pad * 2.0).max(220.0);
+            let column_count = (((inner_width + gap) / (330.0 + gap)).floor() as usize).max(1);
+            let card_width = ((inner_width - gap * (column_count.saturating_sub(1) as f32))
+                / column_count as f32)
+                .max(220.0);
+            ui.add_space(pad);
+            for chunk in visible.chunks(column_count) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.add_space(pad);
+                    for &index in chunk {
+                        let task = &tasks[index];
+                        let selected = view.selected.contains(&index);
+                        let can_delete = !deleting && !busy.contains(&task.id);
+                        let mut toggle = false;
+                        let mut card_action: Option<u8> = None;
+                        let response = eframe::egui::Frame::new()
+                            .fill(if selected {
+                                crate::theme::table_selected(dark)
+                            } else {
+                                crate::theme::surface2(dark)
+                            })
+                            .stroke(eframe::egui::Stroke::new(
+                                1.0_f32,
+                                if selected {
+                                    crate::theme::accent_border(dark)
+                                } else {
+                                    crate::theme::border(dark)
+                                },
+                            ))
+                            .corner_radius(10.0)
+                            .inner_margin(eframe::egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(card_width - 26.0);
+                                ui.set_min_height(146.0);
+                                ui.spacing_mut().item_spacing.y = 9.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if select_checkbox(ui, selected, None).clicked() {
+                                        toggle = true;
+                                    }
+                                    let badge_width = state_badge_width(ui, task.state);
+                                    let text_width =
+                                        (ui.available_width() - badge_width - 8.0).max(60.0);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        let name = ui.add_sized(
+                                            [text_width, 18.0],
+                                            eframe::egui::Label::new(
+                                                eframe::egui::RichText::new(&task.name)
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(crate::theme::text(dark)),
+                                            )
+                                            .truncate()
+                                            .selectable(false)
+                                            .sense(eframe::egui::Sense::click()),
+                                        );
+                                        let name = name.on_hover_text(&task.name);
+                                        if name.clicked() {
+                                            toggle = true;
+                                        }
+                                        ui.add_sized(
+                                            [text_width, 15.0],
+                                            eframe::egui::Label::new(
+                                                eframe::egui::RichText::new(task_subtitle(task))
+                                                    .size(11.5)
+                                                    .color(crate::theme::text3(dark)),
+                                            )
+                                            .truncate()
+                                            .selectable(false),
+                                        )
+                                        .on_hover_text(task.target.display().to_string());
+                                    });
+                                    state_badge(ui, task.state);
+                                });
+                                progress_block(ui, task, card_width - 26.0, 34.0, 8.0, 25.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        eframe::egui::Label::new(
+                                            eframe::egui::RichText::new(format!(
+                                                "已下载 {} / {}",
+                                                format_size(task.received),
+                                                format_total(task.total)
+                                            ))
+                                            .size(12.0)
+                                            .color(crate::theme::text3(dark)),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    ui.with_layout(
+                                        eframe::egui::Layout::right_to_left(
+                                            eframe::egui::Align::Center,
+                                        ),
+                                        |ui| {
+                                            ui.add(
+                                                eframe::egui::Label::new(
+                                                    eframe::egui::RichText::new(format!(
+                                                        "{} 线程",
+                                                        task.chunk_threads
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(crate::theme::text3(dark)),
+                                                )
+                                                .selectable(false),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                let (line, _) = ui.allocate_exact_size(
+                                    eframe::egui::vec2(ui.available_width(), 1.0),
+                                    eframe::egui::Sense::hover(),
+                                );
+                                ui.painter()
+                                    .rect_filled(line, 0.0, crate::theme::border(dark));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    for (op, icon, label, danger) in card_action_buttons(task.state)
+                                    {
+                                        let enabled = match op {
+                                            3 => can_delete,
+                                            4 => true,
+                                            _ => !deleting,
+                                        };
+                                        if icon_text_button(
+                                            ui,
+                                            label,
+                                            Some(icon),
+                                            BtnKind::Subtle,
+                                            false,
+                                            enabled,
+                                            danger,
+                                        )
+                                        .clicked()
+                                        {
+                                            card_action = Some(op);
+                                        }
+                                    }
+                                });
+                            });
+                        row_rects.push((index, response.response.rect));
+                        if let Some(op) = card_action {
+                            *action = Some((index, op));
+                        }
+                        if toggle && !view.selected.remove(&index) {
+                            view.selected.insert(index);
+                        }
+                    }
+                });
+            }
+            ui.add_space(pad);
+        });
+}
+
+fn downloads_empty_state(ui: &mut eframe::egui::Ui, filtered: bool, clear_filters: &mut bool) {
+    use eframe::egui::{Align, Label, RichText, Stroke, StrokeKind, Vec2};
+    let dark = ui.visuals().dark_mode;
+    ui.add_space(24.0);
+    ui.vertical_centered(|ui| {
+        let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), eframe::egui::Sense::hover());
+        ui.painter()
+            .rect_filled(tile, 12.0, crate::theme::surface2(dark));
+        ui.painter().rect_stroke(
+            tile,
+            12.0,
+            Stroke::new(1.0_f32, crate::theme::border(dark)),
+            StrokeKind::Inside,
+        );
+        paint_icon(
+            ui.painter(),
+            eframe::egui::Rect::from_center_size(tile.center(), Vec2::splat(20.0)),
+            Icon::Download,
+            crate::theme::text2(dark),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(if filtered {
+                "没有符合条件的下载任务"
+            } else {
+                "暂无下载任务"
+            })
+            .size(13.5)
+            .strong()
+            .color(crate::theme::text(dark)),
+        );
+        ui.add_space(2.0);
+        let body = if filtered {
+            "当前筛选或搜索条件下没有任务，可调整条件或清除筛选。"
+        } else {
+            "在“模型解析”页勾选模型文件并加入下载队列后，任务会显示在这里。"
+        };
+        ui.add_sized(
+            [440.0, 20.0],
+            Label::new(
+                RichText::new(body)
+                    .size(12.5)
+                    .color(crate::theme::text3(dark)),
+            )
+            .halign(Align::Center)
+            .selectable(false),
+        );
+        if filtered {
+            ui.add_space(6.0);
+            if icon_text_button(ui, "清除筛选条件", None, BtnKind::Ghost, false, true, false)
+                .clicked()
+            {
+                *clear_filters = true;
+            }
+        }
+    });
+    ui.add_space(24.0);
 }
 
 fn download_stat_cards(ui: &mut eframe::egui::Ui, tasks: &[Task]) {
     use eframe::egui::{Margin, RichText, Stroke};
     let dark = ui.visuals().dark_mode;
+    let failed = tasks
+        .iter()
+        .filter(|task| matches!(task.state, State::Failed | State::Interrupted))
+        .count();
+    let (failed_fg, failed_bg) = if failed > 0 {
+        (
+            crate::theme::warning(dark),
+            crate::theme::warning_soft(dark),
+        )
+    } else {
+        (crate::theme::text2(dark), crate::theme::surface3(dark))
+    };
     let cards = [
         (
             "下载中",
@@ -266,6 +1506,7 @@ fn download_stat_cards(ui: &mut eframe::egui::Ui, tasks: &[Task]) {
                 .iter()
                 .filter(|task| task.state == State::Downloading)
                 .count(),
+            Icon::Download,
             crate::theme::accent_for(dark),
             crate::theme::accent_soft(dark),
         ),
@@ -275,6 +1516,7 @@ fn download_stat_cards(ui: &mut eframe::egui::Ui, tasks: &[Task]) {
                 .iter()
                 .filter(|task| matches!(task.state, State::Queued | State::Retrying(_)))
                 .count(),
+            Icon::List,
             crate::theme::text2(dark),
             crate::theme::surface3(dark),
         ),
@@ -284,24 +1526,17 @@ fn download_stat_cards(ui: &mut eframe::egui::Ui, tasks: &[Task]) {
                 .iter()
                 .filter(|task| task.state == State::Complete)
                 .count(),
+            Icon::Check,
             crate::theme::success(dark),
             crate::theme::success_soft(dark),
         ),
-        (
-            "失败 / 已中断",
-            tasks
-                .iter()
-                .filter(|task| matches!(task.state, State::Failed | State::Interrupted))
-                .count(),
-            crate::theme::danger(dark),
-            crate::theme::danger_soft(dark),
-        ),
+        ("失败 / 已中断", failed, Icon::X, failed_fg, failed_bg),
     ];
     let gap = 10.0;
     let outer_width = ((ui.available_width() - gap * 3.0) / 4.0 - 2.0).max(120.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        for (label, value, fg, bg) in cards {
+        for (label, value, icon, fg, bg) in cards {
             eframe::egui::Frame::new()
                 .fill(crate::theme::surface(dark))
                 .stroke(Stroke::new(1.0_f32, crate::theme::border(dark)))
@@ -310,12 +1545,21 @@ fn download_stat_cards(ui: &mut eframe::egui::Ui, tasks: &[Task]) {
                 .show(ui, |ui| {
                     ui.set_width((outer_width - 26.0).max(40.0));
                     ui.horizontal(|ui| {
-                        let (icon, _) = ui.allocate_exact_size(
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (tile, _) = ui.allocate_exact_size(
                             eframe::egui::vec2(32.0, 32.0),
                             eframe::egui::Sense::hover(),
                         );
-                        ui.painter().rect_filled(icon, 8.0, bg);
-                        ui.painter().circle_filled(icon.center(), 4.0, fg);
+                        ui.painter().rect_filled(tile, 8.0, bg);
+                        paint_icon(
+                            ui.painter(),
+                            eframe::egui::Rect::from_center_size(
+                                tile.center(),
+                                eframe::egui::vec2(16.0, 16.0),
+                            ),
+                            icon,
+                            fg,
+                        );
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
                             ui.label(
@@ -336,6 +1580,7 @@ fn download_stat_cards(ui: &mut eframe::egui::Ui, tasks: &[Task]) {
     });
 }
 
+#[cfg(test)]
 fn centered_cell_label(
     ui: &mut eframe::egui::Ui,
     text: &str,
@@ -386,7 +1631,6 @@ fn task_fraction(task: &Task) -> f64 {
 }
 
 impl TaskView {
-    #[cfg(test)]
     fn sort_by_column(&mut self, column: usize) {
         if self.sort == column {
             self.descending = !self.descending;
@@ -512,6 +1756,86 @@ impl Default for Downloads {
 }
 
 impl Downloads {
+    pub fn header_actions(&mut self, ui: &mut eframe::egui::Ui) {
+        let has_active = self.tasks.iter().any(|task| {
+            matches!(
+                task.state,
+                State::Downloading | State::Queued | State::Retrying(_)
+            )
+        });
+        let has_resumable = self
+            .tasks
+            .iter()
+            .any(|task| matches!(task.state, State::Paused | State::Interrupted));
+        let has_unfinished = self.tasks.iter().any(|task| {
+            matches!(
+                task.state,
+                State::Downloading
+                    | State::Queued
+                    | State::Retrying(_)
+                    | State::Paused
+                    | State::Interrupted
+            )
+        });
+        let has_completed = self.tasks.iter().any(|task| task.state == State::Complete);
+        let enabled = !self.deleting;
+        // Right-to-left layout: visual order matches the mock
+        // (全部暂停 / 全部继续 / 取消全部 / 清除已完成).
+        if icon_text_button(
+            ui,
+            "清除已完成",
+            Some(Icon::Trash),
+            BtnKind::Ghost,
+            false,
+            enabled && has_completed,
+            false,
+        )
+        .clicked()
+        {
+            self.pending_delete = None;
+            self.clear_completed();
+        }
+        if icon_text_button(
+            ui,
+            "取消全部",
+            Some(Icon::X),
+            BtnKind::Ghost,
+            false,
+            enabled && has_unfinished,
+            true,
+        )
+        .clicked()
+        {
+            self.confirm_cancel_all = true;
+        }
+        if icon_text_button(
+            ui,
+            "全部继续",
+            Some(Icon::Play),
+            BtnKind::Ghost,
+            false,
+            enabled && has_resumable,
+            false,
+        )
+        .clicked()
+        {
+            self.resume_all();
+        }
+        if icon_text_button(
+            ui,
+            "全部暂停",
+            Some(Icon::Pause),
+            BtnKind::Ghost,
+            false,
+            enabled && has_active,
+            false,
+        )
+        .clicked()
+        {
+            self.pause_all();
+        }
+    }
+
     pub fn set_concurrency(&mut self, count: usize) {
         self.concurrency = count.clamp(1, 8);
         self.schedule();
@@ -611,33 +1935,6 @@ impl Downloads {
         }
         download_stat_cards(ui, &self.tasks);
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!self.deleting, eframe::egui::Button::new("全部暂停"))
-                .clicked()
-            {
-                self.pause_all();
-            }
-            if ui
-                .add_enabled(!self.deleting, eframe::egui::Button::new("全部继续"))
-                .clicked()
-            {
-                self.resume_all();
-            }
-            if ui
-                .add_enabled(!self.deleting, eframe::egui::Button::new("取消全部"))
-                .clicked()
-            {
-                self.confirm_cancel_all = true;
-            }
-            if ui
-                .add_enabled(!self.deleting, eframe::egui::Button::new("清除已完成"))
-                .clicked()
-            {
-                self.pending_delete = None;
-                self.clear_completed();
-            }
-        });
         if self.confirm_cancel_all {
             ui.label("取消全部将清理未完成任务的临时文件。");
             ui.horizontal(|ui| {
@@ -653,149 +1950,101 @@ impl Downloads {
         if let Some(message) = &self.message {
             ui.colored_label(crate::theme::danger(ui.visuals().dark_mode), message);
         }
-        ui.add_space(8.0);
-        crate::hairline(ui);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                eframe::egui::vec2(70.0, 36.0),
-                eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
-                |ui| {
-                    ui.label(eframe::egui::RichText::new("查找文件").strong());
-                },
-            );
-            eframe::egui::Frame::new()
-                .fill(crate::theme::input_bg(dark))
-                .stroke(eframe::egui::Stroke::new(
-                    1.0_f32,
-                    crate::theme::border_strong(dark),
-                ))
-                .corner_radius(8.0)
-                .inner_margin(eframe::egui::Margin::symmetric(10, 0))
-                .show(ui, |ui| {
-                    ui.set_height(36.0);
-                    ui.set_width(338.0);
-                    ui.horizontal_centered(|ui| {
-                        let (icon, _) = ui.allocate_exact_size(
-                            eframe::egui::vec2(16.0, 16.0),
-                            eframe::egui::Sense::hover(),
-                        );
-                        let icon_color = crate::theme::text3(dark);
-                        ui.painter().circle_stroke(
-                            icon.center() - eframe::egui::vec2(1.2, 1.2),
-                            4.8,
-                            eframe::egui::Stroke::new(1.5_f32, icon_color),
-                        );
-                        ui.painter().line_segment(
-                            [
-                                icon.center() + eframe::egui::vec2(2.2, 2.2),
-                                icon.center() + eframe::egui::vec2(6.0, 6.0),
-                            ],
-                            eframe::egui::Stroke::new(1.5_f32, icon_color),
-                        );
-                        ui.add_sized(
-                            [ui.available_width(), 36.0],
-                            eframe::egui::TextEdit::singleline(&mut self.view.query)
-                                .hint_text("按文件名筛选")
-                                .vertical_align(eframe::egui::Align::Center)
-                                .frame(false)
-                                .text_color(crate::theme::text(dark)),
-                        )
-                        .on_hover_text("按文件名搜索，忽略大小写");
+        ui.add_space(2.0);
+        eframe::egui::Frame::new()
+            .fill(crate::theme::surface(dark))
+            .stroke(eframe::egui::Stroke::new(
+                1.0_f32,
+                crate::theme::border(dark),
+            ))
+            .corner_radius(12.0)
+            .inner_margin(eframe::egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    eframe::egui::Frame::new()
+                        .fill(crate::theme::input_bg(dark))
+                        .stroke(eframe::egui::Stroke::new(
+                            1.0_f32,
+                            crate::theme::border_strong(dark),
+                        ))
+                        .corner_radius(8.0)
+                        .inner_margin(eframe::egui::Margin::symmetric(10, 0))
+                        .show(ui, |ui| {
+                            ui.set_height(32.0);
+                            ui.set_width(240.0);
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (icon, _) = ui.allocate_exact_size(
+                                    eframe::egui::vec2(15.0, 15.0),
+                                    eframe::egui::Sense::hover(),
+                                );
+                                paint_icon(
+                                    ui.painter(),
+                                    icon,
+                                    Icon::Search,
+                                    crate::theme::text3(dark),
+                                );
+                                ui.add_sized(
+                                    [ui.available_width(), 32.0],
+                                    eframe::egui::TextEdit::singleline(&mut self.view.query)
+                                        .hint_text(
+                                            eframe::egui::RichText::new("查找文件")
+                                                .color(crate::theme::text3(dark)),
+                                        )
+                                        .vertical_align(eframe::egui::Align::Center)
+                                        .frame(false)
+                                        .text_color(crate::theme::text(dark)),
+                                )
+                                .on_hover_text("按文件名搜索，忽略大小写");
+                            });
+                        });
+                    ui.scope(|ui| {
+                        ui.spacing_mut().interact_size.y = 32.0;
+                        ui.spacing_mut().button_padding = eframe::egui::vec2(9.0, 6.0);
+                        eframe::egui::ComboBox::from_id_salt("task_filter")
+                            .width(132.0)
+                            .selected_text(
+                                eframe::egui::RichText::new(
+                                    [
+                                        "全部任务",
+                                        "下载中",
+                                        "排队中",
+                                        "已暂停",
+                                        "已完成",
+                                        "失败 / 中断",
+                                        "已取消",
+                                    ][self.view.filter],
+                                )
+                                .size(12.5)
+                                .color(crate::theme::text(dark)),
+                            )
+                            .show_ui(ui, |ui| {
+                                for (i, label) in [
+                                    "全部任务",
+                                    "下载中",
+                                    "排队中",
+                                    "已暂停",
+                                    "已完成",
+                                    "失败 / 中断",
+                                    "已取消",
+                                ]
+                                .iter()
+                                .enumerate()
+                                {
+                                    ui.selectable_value(&mut self.view.filter, i, *label);
+                                }
+                            });
                     });
+                    let toggle_width = segmented_toggle_width(ui);
+                    let remaining = ui.available_width() - toggle_width;
+                    if remaining > 0.0 {
+                        ui.add_space(remaining);
+                    }
+                    segmented_toggle(ui, &mut self.columns.table_view);
                 });
-            if ui
-                .add_sized([64.0, 36.0], eframe::egui::Button::new("清空"))
-                .clicked()
-            {
-                self.view.query.clear();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            eframe::egui::ComboBox::from_id_salt("task_filter")
-                .selected_text(
-                    [
-                        "全部任务",
-                        "下载中",
-                        "排队中",
-                        "已暂停",
-                        "已完成",
-                        "失败 / 中断",
-                        "已取消",
-                    ][self.view.filter],
-                )
-                .show_ui(ui, |ui| {
-                    for (i, label) in [
-                        "全部任务",
-                        "下载中",
-                        "排队中",
-                        "已暂停",
-                        "已完成",
-                        "失败 / 中断",
-                        "已取消",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        ui.selectable_value(&mut self.view.filter, i, *label);
-                    }
-                });
-            if ui.button("全选可见").clicked() {
-                self.view.selected.extend(self.view.indices(&self.tasks));
-            }
-            if ui.button("清除选择").clicked() {
-                self.view.selected.clear();
-            }
-            ui.label(format!("已选 {} 项", self.view.selected.len()));
-            if ui
-                .add_enabled(!self.deleting, eframe::egui::Button::new("暂停所选"))
-                .clicked()
-            {
-                for i in self.view.selected.clone() {
-                    self.pause(i);
-                }
-            }
-            if ui
-                .add_enabled(!self.deleting, eframe::egui::Button::new("继续所选"))
-                .clicked()
-            {
-                for i in self.view.selected.clone() {
-                    if matches!(
-                        self.tasks[i].state,
-                        State::Paused | State::Interrupted | State::Failed
-                    ) {
-                        self.resume(i);
-                    }
-                }
-            }
-            if ui
-                .add_enabled(
-                    self.can_delete_selected(),
-                    eframe::egui::Button::new("删除所选记录"),
-                )
-                .clicked()
-            {
-                self.confirm_selected_delete = true;
-                self.delete_local = false;
-            }
-            ui.with_layout(
-                eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
-                |ui| {
-                    if ui
-                        .selectable_label(!self.columns.table_view, "卡片")
-                        .clicked()
-                    {
-                        self.columns.table_view = false;
-                    }
-                    if ui
-                        .selectable_label(self.columns.table_view, "表格")
-                        .clicked()
-                    {
-                        self.columns.table_view = true;
-                    }
-                },
-            );
-        });
+            });
         if self
             .pending_delete
             .is_some_and(|index| index >= self.tasks.len())
@@ -916,367 +2165,237 @@ impl Downloads {
                     );
                 });
         }
-        let mut action = None;
+        let mut action: Option<(usize, u8)> = None;
+        let mut clear_filters = false;
         let list_panel = ui.available_rect_before_wrap();
         let mut row_rects: Vec<(usize, eframe::egui::Rect)> = Vec::new();
         let mut header_rect: Option<eframe::egui::Rect> = None;
-        if self.columns.table_view {
-            eframe::egui::ScrollArea::both()
-                .id_salt("download_table")
+        {
+            let dark = ui.visuals().dark_mode;
+            let busy: HashSet<u64> = self.controls.keys().copied().collect();
+            eframe::egui::Frame::new()
+                .fill(crate::theme::surface(dark))
+                .stroke(eframe::egui::Stroke::new(
+                    1.0_f32,
+                    crate::theme::border(dark),
+                ))
+                .corner_radius(12.0)
+                .inner_margin(eframe::egui::Margin::same(1))
                 .show(ui, |ui| {
-                    ui.style_mut().interaction.selectable_labels = false;
-                    let row_width: f32 = self
-                        .columns
-                        .main_widths
-                        .iter()
-                        .map(|width| *width as f32)
-                        .sum::<f32>()
-                        + self
-                            .columns
-                            .order
-                            .iter()
-                            .filter_map(|&column| {
-                                [
-                                    self.columns.size,
-                                    self.columns.speed,
-                                    self.columns.remaining,
-                                ][column]
-                                    .then_some(self.columns.widths[column] as f32)
-                            })
-                            .sum::<f32>();
-                    eframe::egui::Grid::new("download_rows")
-                        .spacing(eframe::egui::vec2(0.0, 2.0))
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    eframe::egui::Frame::new()
+                        .fill(crate::theme::surface2(dark))
+                        .corner_radius(eframe::egui::CornerRadius {
+                            nw: 11,
+                            ne: 11,
+                            sw: 0,
+                            se: 0,
+                        })
+                        .inner_margin(eframe::egui::Margin::symmetric(10, 6))
                         .show(ui, |ui| {
-                            let header_start = ui.cursor().min;
-                            for (index, title) in ["文件名", "状态", "进度"].into_iter().enumerate()
-                            {
-                                show_resizable_header(
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let visible = self.view.indices(&self.tasks);
+                                if icon_text_button(
                                     ui,
-                                    title,
-                                    &mut self.columns.main_widths[index],
-                                    ["name", "state", "progress"][index],
-                                );
-                            }
-                            for column in self.columns.order {
-                                let visible = [
-                                    self.columns.size,
-                                    self.columns.speed,
-                                    self.columns.remaining,
-                                ][column];
-                                if visible {
-                                    show_resizable_header(
-                                        ui,
-                                        ["大小", "下载速度", "剩余时间"][column],
-                                        &mut self.columns.widths[column],
-                                        ["location", "speed", "remaining"][column],
-                                    );
+                                    "全选可见",
+                                    None,
+                                    BtnKind::Subtle,
+                                    false,
+                                    !visible.is_empty(),
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    self.view.selected.extend(visible);
                                 }
-                            }
-                            ui.end_row();
-                            header_rect = Some(eframe::egui::Rect::from_min_max(
-                                header_start,
-                                eframe::egui::pos2(ui.min_rect().right(), ui.cursor().min.y),
-                            ));
-                            for index in self.view.indices(&self.tasks) {
-                                let task = &self.tasks[index];
-                                let row_start = ui.cursor().min;
-                                let row_rect = eframe::egui::Rect::from_min_size(
-                                    row_start,
-                                    eframe::egui::vec2(row_width, 54.0),
-                                );
-                                row_rects.push((index, row_rect));
-                                let row_response = ui.interact(
-                                    row_rect,
-                                    ui.id().with(("download_row", index)),
-                                    eframe::egui::Sense::click(),
-                                );
-                                let selected = self.view.selected.contains(&index);
-                                let fill = if selected {
-                                    crate::theme::table_selected(ui.visuals().dark_mode)
-                                } else if row_response.hovered() {
-                                    crate::theme::table_hover(ui.visuals().dark_mode)
+                                let has_selected = !self.view.selected.is_empty();
+                                if icon_text_button(
+                                    ui,
+                                    "清除选择",
+                                    None,
+                                    BtnKind::Subtle,
+                                    false,
+                                    has_selected,
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    self.view.selected.clear();
+                                }
+                                let count_label = if has_selected {
+                                    format!("已选择 {} 条任务", self.view.selected.len())
                                 } else {
-                                    eframe::egui::Color32::TRANSPARENT
+                                    "未选择任务".to_owned()
                                 };
-                                ui.painter().rect_filled(row_rect, 0.0, fill);
-                                ui.painter().line_segment(
-                                    [row_rect.left_bottom(), row_rect.right_bottom()],
-                                    eframe::egui::Stroke::new(
-                                        1.5_f32,
-                                        crate::theme::row_divider(ui.visuals().dark_mode),
-                                    ),
+                                ui.add_space(2.0);
+                                ui.add(
+                                    eframe::egui::Label::new(
+                                        eframe::egui::RichText::new(count_label)
+                                            .size(12.0)
+                                            .color(crate::theme::text3(dark)),
+                                    )
+                                    .selectable(false),
                                 );
-                                if row_response.clicked() && !self.view.selected.remove(&index) {
-                                    self.view.selected.insert(index);
-                                }
-                                ui.allocate_ui_with_layout(
-                                    eframe::egui::vec2(self.columns.main_widths[0] as f32, 54.0),
-                                    eframe::egui::Layout::centered_and_justified(
-                                        eframe::egui::Direction::LeftToRight,
-                                    ),
-                                    |ui| {
-                                        ui.add(
-                                            eframe::egui::Label::new(
-                                                eframe::egui::RichText::new(&task.name).strong(),
-                                            )
-                                            .truncate()
-                                            .halign(eframe::egui::Align::Center)
-                                            .selectable(false),
-                                        )
-                                        .on_hover_text(&task.name);
-                                    },
-                                );
-                                ui.allocate_ui_with_layout(
-                                    eframe::egui::vec2(self.columns.main_widths[1] as f32, 54.0),
-                                    eframe::egui::Layout::centered_and_justified(
-                                        eframe::egui::Direction::LeftToRight,
-                                    ),
-                                    |ui| show_state(ui, task.state),
-                                );
-                                ui.allocate_ui_with_layout(
-                                    eframe::egui::vec2(self.columns.main_widths[2] as f32, 54.0),
-                                    eframe::egui::Layout::left_to_right(
+                                ui.with_layout(
+                                    eframe::egui::Layout::right_to_left(
                                         eframe::egui::Align::Center,
                                     ),
-                                    |ui| show_table_progress(ui, task),
-                                );
-                                for column in self.columns.order {
-                                    let text = match column {
-                                        0 if self.columns.size => {
-                                            Some(format_size(task.total.unwrap_or(task.received)))
-                                        }
-                                        1 if self.columns.speed => {
-                                            Some(format!("{:.2} MB/s", task.speed / 1_048_576.0))
-                                        }
-                                        2 if self.columns.remaining => Some(
-                                            task.total
-                                                .and_then(|total| {
-                                                    format_remaining(
-                                                        total,
-                                                        task.received,
-                                                        task.speed,
-                                                    )
-                                                })
-                                                .unwrap_or_else(|| "—".into()),
-                                        ),
-                                        _ => None,
-                                    };
-                                    if let Some(text) = text {
-                                        ui.allocate_ui_with_layout(
-                                            eframe::egui::vec2(
-                                                self.columns.widths[column] as f32,
-                                                54.0,
-                                            ),
-                                            eframe::egui::Layout::left_to_right(
-                                                eframe::egui::Align::Center,
-                                            ),
-                                            |ui| {
-                                                centered_cell_label(
-                                                    ui,
-                                                    &text,
-                                                    eframe::egui::vec2(
-                                                        self.columns.widths[column] as f32,
-                                                        54.0,
-                                                    ),
-                                                )
-                                                .on_hover_text(text);
-                                            },
-                                        );
-                                    }
-                                }
-                                row_response.context_menu(|ui| {
-                                    if matches!(
-                                        task.state,
-                                        State::Queued | State::Downloading | State::Retrying(_)
-                                    ) && ui.button("暂停").clicked()
-                                    {
-                                        action = Some((index, 0));
-                                        ui.close_menu();
-                                    }
-                                    if matches!(
-                                        task.state,
-                                        State::Paused | State::Interrupted | State::Failed
-                                    ) && ui.button("继续").clicked()
-                                    {
-                                        action = Some((index, 1));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("打开文件所在目录").clicked() {
-                                        action = Some((index, 4));
-                                        ui.close_menu();
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            self.can_delete_task(index),
-                                            eframe::egui::Button::new("删除记录"),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        let can_delete = self.can_delete_selected();
+                                        if icon_text_button(
+                                            ui,
+                                            "删除所选",
+                                            Some(Icon::Trash),
+                                            BtnKind::Subtle,
+                                            false,
+                                            can_delete,
+                                            true,
                                         )
                                         .clicked()
-                                    {
-                                        action = Some((index, 3));
-                                        ui.close_menu();
-                                    }
-                                });
-                                ui.end_row();
-                            }
+                                        {
+                                            self.confirm_selected_delete = true;
+                                            self.delete_local = false;
+                                        }
+                                        if icon_text_button(
+                                            ui,
+                                            "继续所选",
+                                            Some(Icon::Play),
+                                            BtnKind::Subtle,
+                                            false,
+                                            !self.deleting && has_selected,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            for i in self.view.selected.clone() {
+                                                if matches!(
+                                                    self.tasks[i].state,
+                                                    State::Paused
+                                                        | State::Interrupted
+                                                        | State::Failed
+                                                        | State::Cancelled
+                                                ) {
+                                                    self.resume(i);
+                                                }
+                                            }
+                                        }
+                                        if icon_text_button(
+                                            ui,
+                                            "暂停所选",
+                                            Some(Icon::Pause),
+                                            BtnKind::Subtle,
+                                            false,
+                                            !self.deleting && has_selected,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            for i in self.view.selected.clone() {
+                                                self.pause(i);
+                                            }
+                                        }
+                                    },
+                                );
+                            });
                         });
-                });
-        } else {
-            eframe::egui::ScrollArea::vertical().show(ui, |ui| {
-                for index in self.view.indices(&self.tasks) {
-                    let task = &self.tasks[index];
-                    let selected = self.view.selected.contains(&index);
-                    let block_top = ui.cursor().min.y;
-                    let background_index = ui.painter().add(eframe::egui::Shape::Noop);
-                    let name_response = ui.add_sized(
-                        eframe::egui::vec2(ui.available_width(), 28.0),
-                        eframe::egui::Label::new(eframe::egui::RichText::new(&task.name).strong())
-                            .truncate()
-                            .selectable(false)
-                            .sense(eframe::egui::Sense::click()),
-                    );
-                    let fill = if selected {
-                        crate::theme::table_selected(ui.visuals().dark_mode)
-                    } else if name_response.hovered() {
-                        crate::theme::table_hover(ui.visuals().dark_mode)
-                    } else {
-                        eframe::egui::Color32::TRANSPARENT
-                    };
-                    ui.painter().set(
-                        background_index,
-                        eframe::egui::Shape::rect_filled(name_response.rect, 4.0, fill),
-                    );
-                    if name_response.clicked() && !self.view.selected.remove(&index) {
-                        self.view.selected.insert(index);
-                    }
-                    let can_delete = self.can_delete_task(index);
-                    name_response.on_hover_text(&task.name).context_menu(|ui| {
-                        if ui.button("打开文件所在目录").clicked() {
-                            if let Some(parent) = task.target.parent() {
-                                if let Err(error) = std::process::Command::new("explorer.exe")
-                                    .arg(parent)
-                                    .spawn()
-                                {
-                                    self.message = Some(format!("打开目录失败：{error}"));
-                                }
-                            }
-                            ui.close_menu();
-                        }
-                        if matches!(
-                            task.state,
-                            State::Queued | State::Downloading | State::Retrying(_)
-                        ) && ui.button("暂停此任务").clicked()
-                        {
-                            action = Some((index, 0));
-                            ui.close_menu();
-                        }
-                        if matches!(
-                            task.state,
-                            State::Paused | State::Interrupted | State::Failed
-                        ) && ui.button("继续此任务").clicked()
-                        {
-                            action = Some((index, 1));
-                            ui.close_menu();
-                        }
-                        if ui
-                            .add_enabled(can_delete, eframe::egui::Button::new("删除记录"))
-                            .clicked()
-                        {
-                            action = Some((index, 3));
-                            ui.close_menu();
-                        }
-                    });
-                    let remaining = task
-                        .total
-                        .and_then(|total| format_remaining(total, task.received, task.speed))
-                        .unwrap_or_else(|| "—".into());
-                    show_progress(ui, task);
-                    ui.horizontal_wrapped(|ui| {
-                        for column in self.columns.order {
-                            let width = self.columns.widths[column] as f32;
-                            match column {
-                                0 if self.columns.size => {
-                                    let size = format_size(task.total.unwrap_or(task.received));
-                                    centered_cell_label(ui, &size, eframe::egui::vec2(width, 20.0))
-                                        .on_hover_text(size);
-                                }
-                                1 if self.columns.speed => {
-                                    centered_cell_label(
-                                        ui,
-                                        &format!("{:.2} MB/s", task.speed / 1_048_576.0),
-                                        eframe::egui::vec2(width, 20.0),
-                                    );
-                                }
-                                2 if self.columns.remaining => {
-                                    centered_cell_label(
-                                        ui,
-                                        &format!("剩余 {remaining}"),
-                                        eframe::egui::vec2(width, 20.0),
-                                    );
-                                }
-                                _ => {}
-                            }
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        show_state(ui, task.state);
-                        if matches!(
-                            task.state,
-                            State::Queued | State::Downloading | State::Retrying(_)
-                        ) && ui
-                            .add_enabled(!self.deleting, eframe::egui::Button::new("暂停"))
-                            .clicked()
-                        {
-                            action = Some((index, 0));
-                        }
-                        if matches!(
-                            task.state,
-                            State::Paused | State::Interrupted | State::Failed
-                        ) && ui
-                            .add_enabled(!self.deleting, eframe::egui::Button::new("继续 / 重试"))
-                            .clicked()
-                        {
-                            action = Some((index, 1));
-                        }
-                        if !matches!(task.state, State::Complete | State::Cancelled)
-                            && ui
-                                .add_enabled(!self.deleting, eframe::egui::Button::new("取消"))
-                                .clicked()
-                        {
-                            action = Some((index, 2));
-                        }
-                        if ui
-                            .add_enabled(
-                                self.can_delete_task(index),
-                                eframe::egui::Button::new("删除记录"),
-                            )
-                            .clicked()
-                        {
-                            action = Some((index, 3));
-                        }
-                    });
-                    if let Some(error) = &task.error {
-                        ui.colored_label(crate::theme::danger(ui.visuals().dark_mode), error);
-                    }
-                    let (divider, _) = ui.allocate_exact_size(
-                        eframe::egui::vec2(ui.available_width(), 1.5),
+                    let (line, _) = ui.allocate_exact_size(
+                        eframe::egui::vec2(ui.available_width(), 1.0),
                         eframe::egui::Sense::hover(),
                     );
-                    ui.painter().rect_filled(
-                        divider,
-                        0.0,
-                        crate::theme::row_divider(ui.visuals().dark_mode),
-                    );
-                    ui.add_space(4.0);
-                    let clip = ui.clip_rect();
-                    row_rects.push((
-                        index,
-                        eframe::egui::Rect::from_min_max(
-                            eframe::egui::pos2(clip.left(), block_top),
-                            eframe::egui::pos2(clip.right(), ui.cursor().min.y),
-                        ),
-                    ));
-                }
-            });
+                    ui.painter()
+                        .rect_filled(line, 0.0, crate::theme::border(dark));
+                    let visible = self.view.indices(&self.tasks);
+                    if visible.is_empty() {
+                        downloads_empty_state(ui, true, &mut clear_filters);
+                    } else {
+                        if self.columns.table_view {
+                            show_download_table(
+                                ui,
+                                &self.tasks,
+                                &visible,
+                                &mut self.view,
+                                self.deleting,
+                                &busy,
+                                &mut row_rects,
+                                &mut header_rect,
+                                &mut action,
+                            );
+                        } else {
+                            show_download_cards(
+                                ui,
+                                &self.tasks,
+                                &visible,
+                                &mut self.view,
+                                self.deleting,
+                                &busy,
+                                &mut row_rects,
+                                &mut action,
+                            );
+                        }
+                        let shown = self.view.indices(&self.tasks).len();
+                        let selected = self.view.selected.len();
+                        let (line, _) = ui.allocate_exact_size(
+                            eframe::egui::vec2(ui.available_width(), 1.0),
+                            eframe::egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(line, 0.0, crate::theme::border(dark));
+                        eframe::egui::Frame::new()
+                            .fill(crate::theme::surface2(dark))
+                            .corner_radius(eframe::egui::CornerRadius {
+                                nw: 0,
+                                ne: 0,
+                                sw: 11,
+                                se: 11,
+                            })
+                            .inner_margin(eframe::egui::Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    ui.add(
+                                        eframe::egui::Label::new(
+                                            eframe::egui::RichText::new(format!(
+                                                "显示 {shown} / {} 条任务 · 已选择 {selected} 条",
+                                                self.tasks.len()
+                                            ))
+                                            .size(12.0)
+                                            .color(crate::theme::text2(dark)),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    ui.with_layout(
+                                        eframe::egui::Layout::right_to_left(
+                                            eframe::egui::Align::Center,
+                                        ),
+                                        |ui| {
+                                            let hint = if self.columns.table_view {
+                                                "点击表头可切换排序方向"
+                                            } else {
+                                                "卡片视图"
+                                            };
+                                            ui.add(
+                                                eframe::egui::Label::new(
+                                                    eframe::egui::RichText::new(hint)
+                                                        .size(12.0)
+                                                        .color(crate::theme::text3(dark)),
+                                                )
+                                                .selectable(false),
+                                            );
+                                        },
+                                    );
+                                });
+                            });
+                    }
+                });
+        }
+        if clear_filters {
+            self.view.filter = 0;
+            self.view.query.clear();
         }
         self.handle_marquee(ui, list_panel, header_rect, &row_rects);
         if let Some((index, operation)) = action {
@@ -1892,25 +3011,33 @@ fn empty_downloads(ui: &mut eframe::egui::Ui) {
             ui.set_width(ui.available_width());
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                crate::navigation_icon(
+                let (tile, _) =
+                    ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(tile, 12.0, crate::theme::surface2(dark));
+                ui.painter().rect_stroke(
+                    tile,
+                    12.0,
+                    Stroke::new(1.0_f32, crate::theme::border(dark)),
+                    egui::StrokeKind::Inside,
+                );
+                paint_icon(
                     ui.painter(),
-                    rect,
-                    crate::Page::Downloads,
-                    crate::theme::accent_for(dark),
+                    egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(20.0)),
+                    Icon::Download,
+                    crate::theme::text2(dark),
                 );
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new("暂无下载任务")
-                        .size(15.0)
+                        .size(13.5)
                         .strong()
                         .color(crate::theme::text(dark)),
                 );
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new("在模型搜索中选择文件并加入下载队列")
-                        .size(12.0)
+                    RichText::new("在“模型解析”页勾选模型文件并加入下载队列后，任务会显示在这里。")
+                        .size(12.5)
                         .color(crate::theme::text3(dark)),
                 );
             });
@@ -4587,5 +5714,252 @@ mod tests {
             }
         }
         panic!("clicking the selected list row again should clear selection");
+    }
+
+    fn pointer_click(point: eframe::egui::Pos2) -> Vec<eframe::egui::Event> {
+        vec![
+            eframe::egui::Event::PointerButton {
+                pos: point,
+                button: eframe::egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: eframe::egui::Modifiers::default(),
+            },
+            eframe::egui::Event::PointerButton {
+                pos: point,
+                button: eframe::egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: eframe::egui::Modifiers::default(),
+            },
+        ]
+    }
+
+    fn run_downloads_ui(
+        ctx: &eframe::egui::Context,
+        downloads: &mut Downloads,
+        events: Vec<eframe::egui::Event>,
+    ) -> eframe::egui::FullOutput {
+        let screen = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(1200.0, 800.0),
+        );
+        ctx.run(
+            eframe::egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::egui::CentralPanel::default().show(ctx, |ui| downloads.show(ui));
+            },
+        )
+    }
+
+    #[test]
+    fn downloads_header_actions_render_in_mock_order_and_pause_all() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.tasks.clear();
+        downloads.deleting = false;
+        let mut queued = test_task(
+            "queued.safetensors",
+            PathBuf::from("queued.safetensors"),
+            State::Queued,
+            None,
+        );
+        queued.id = 1;
+        let mut paused = test_task(
+            "paused.safetensors",
+            PathBuf::from("paused.safetensors"),
+            State::Paused,
+            None,
+        );
+        paused.id = 2;
+        let mut complete = test_task(
+            "done.safetensors",
+            PathBuf::from("done.safetensors"),
+            State::Complete,
+            None,
+        );
+        complete.id = 3;
+        downloads.tasks.extend([queued, paused, complete]);
+        let screen = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(1200.0, 800.0),
+        );
+        let run = |downloads: &mut Downloads, events: Vec<eframe::egui::Event>| {
+            ctx.run(
+                eframe::egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.with_layout(
+                            eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                            |ui| downloads.header_actions(ui),
+                        );
+                    });
+                },
+            )
+        };
+        let output = run(&mut downloads, vec![]);
+        let pause = find_download_text_center(&output, "全部暂停").expect("全部暂停 rendered");
+        let resume = find_download_text_center(&output, "全部继续").expect("全部继续 rendered");
+        let cancel = find_download_text_center(&output, "取消全部").expect("取消全部 rendered");
+        let clear = find_download_text_center(&output, "清除已完成").expect("清除已完成 rendered");
+        assert!(
+            pause.x < resume.x && resume.x < cancel.x && cancel.x < clear.x,
+            "header actions should follow the mock order"
+        );
+        run(
+            &mut downloads,
+            vec![eframe::egui::Event::PointerMoved(pause)],
+        );
+        for _ in 0..3 {
+            run(&mut downloads, pointer_click(pause));
+            if downloads.tasks[0].state == State::Paused {
+                break;
+            }
+        }
+        assert_eq!(downloads.tasks[0].state, State::Paused);
+    }
+
+    #[test]
+    fn download_table_headers_toggle_sort() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.tasks.clear();
+        let mut first = test_task("small.bin", PathBuf::from("small.bin"), State::Paused, None);
+        first.id = 1;
+        first.received = 10;
+        first.total = Some(100);
+        let mut second = test_task("large.bin", PathBuf::from("large.bin"), State::Paused, None);
+        second.id = 2;
+        second.received = 90;
+        second.total = Some(900);
+        downloads.tasks.extend([first, second]);
+        let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
+        let header = find_download_text_center(&output, "总大小").expect("总大小 header");
+        run_downloads_ui(
+            &ctx,
+            &mut downloads,
+            vec![eframe::egui::Event::PointerMoved(header)],
+        );
+        for _ in 0..3 {
+            run_downloads_ui(&ctx, &mut downloads, pointer_click(header));
+            if downloads.view.sort == 2 {
+                break;
+            }
+        }
+        assert_eq!(downloads.view.sort, 2);
+        assert!(!downloads.view.descending);
+        assert_eq!(downloads.view.indices(&downloads.tasks), vec![0, 1]);
+        for _ in 0..3 {
+            run_downloads_ui(&ctx, &mut downloads, pointer_click(header));
+            if downloads.view.descending {
+                break;
+            }
+        }
+        assert!(downloads.view.descending);
+        assert_eq!(downloads.view.indices(&downloads.tasks), vec![1, 0]);
+    }
+
+    #[test]
+    fn filtered_empty_state_clears_filters() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.tasks.clear();
+        let mut task = test_task(
+            "model.safetensors",
+            PathBuf::from("model.safetensors"),
+            State::Paused,
+            None,
+        );
+        task.id = 1;
+        downloads.tasks.push(task);
+        downloads.view.query = "no-such-file".into();
+        let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
+        assert!(find_download_text_center(&output, "没有符合条件的下载任务").is_some());
+        let clear = find_download_text_center(&output, "清除筛选条件").expect("清除筛选条件");
+        run_downloads_ui(
+            &ctx,
+            &mut downloads,
+            vec![eframe::egui::Event::PointerMoved(clear)],
+        );
+        for _ in 0..3 {
+            run_downloads_ui(&ctx, &mut downloads, pointer_click(clear));
+            if downloads.view.query.is_empty() {
+                break;
+            }
+        }
+        assert!(downloads.view.query.is_empty());
+        assert_eq!(downloads.view.filter, 0);
+    }
+
+    #[test]
+    fn card_view_renders_mock_labels_and_actions() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.tasks.clear();
+        downloads.columns.table_view = false;
+        let mut task = test_task(
+            "card-model.safetensors",
+            PathBuf::from("card-model.safetensors"),
+            State::Paused,
+            None,
+        );
+        task.id = 1;
+        task.received = 10;
+        task.total = Some(100);
+        downloads.tasks.push(task);
+        let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
+        for text in [
+            "卡片视图",
+            "已下载 10 B / 100 B",
+            "4 线程",
+            "已保留临时文件 · 已下载 10 B",
+            "继续",
+            "取消",
+            "删除",
+        ] {
+            assert!(
+                find_download_text_center(&output, text).is_some(),
+                "card view should render {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn progress_meta_and_subtitle_match_states() {
+        let mut task = test_task(
+            "model.safetensors",
+            PathBuf::from("model.safetensors"),
+            State::Complete,
+            None,
+        );
+        task.url = "https://huggingface.co/org/repo/resolve/main/model.safetensors".into();
+        assert_eq!(task_subtitle(&task), "org/repo · Hugging Face");
+        assert_eq!(progress_meta(&task), "大小校验通过 · 已原子落盘");
+        task.state = State::Queued;
+        task.chunk_threads = 4;
+        assert_eq!(progress_meta(&task), "等待调度 · 分块线程 4");
+        task.state = State::Paused;
+        task.received = 10;
+        assert_eq!(progress_meta(&task), "已保留临时文件 · 已下载 10 B");
+        task.state = State::Retrying(2);
+        assert_eq!(progress_meta(&task), "等待自动重试（2/3）");
+        task.state = State::Failed;
+        task.error = Some("连接被重置".into());
+        assert_eq!(progress_meta(&task), "连接被重置");
+        task.state = State::Interrupted;
+        task.error = None;
+        assert_eq!(progress_meta(&task), "上次退出时未完成，点击继续可断点续传");
+        task.state = State::Cancelled;
+        assert_eq!(progress_meta(&task), "已取消并清理临时文件");
     }
 }
