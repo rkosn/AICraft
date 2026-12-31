@@ -879,24 +879,114 @@ fn table_cell_text(
 
 const TABLE_ROW_H: f32 = 54.0;
 const TABLE_HEADER_H: f32 = 34.0;
+const TABLE_CHECK_W: f32 = 40.0;
+const HEADER_GRIP_W: f32 = 8.0;
 
+/// 计算下载表格各列宽度与表格总宽度。
+///
+/// 列宽来自用户设置（文件名 / 已下载 / 总大小 / 状态 / 进度 / 操作）。当勾选列与各列之和
+/// 小于可用宽度时，把多余空间补给最后一列“操作”，使表格铺满容器且不出现横向滚动条；
+/// 当用户把列拖宽到超出可用宽度时，保持用户列宽并允许横向滚动。
+fn download_table_layout(columns: &[u16; 6], available: f32) -> ([f32; 6], f32) {
+    let mut widths = [0.0_f32; 6];
+    let mut total = TABLE_CHECK_W;
+    for (index, column) in columns.iter().enumerate() {
+        let width = (*column).clamp(
+            crate::settings::DOWNLOAD_WIDTHS_MIN[index],
+            crate::settings::DOWNLOAD_WIDTH_MAX,
+        ) as f32;
+        widths[index] = width;
+        total += width;
+    }
+    // 预留 1px，避免布局取整后内容略宽于可用宽度而出现横向滚动条。
+    let fit = available - 1.0;
+    if total < fit {
+        widths[5] += fit - total;
+        total = fit;
+    }
+    (widths, total)
+}
+
+fn resized_column_width(current: u16, delta: f32, min: u16) -> u16 {
+    (current as f32 + delta)
+        .round()
+        .clamp(min as f32, crate::settings::DOWNLOAD_WIDTH_MAX as f32) as u16
+}
+
+#[allow(clippy::too_many_arguments)]
 fn sortable_header_cell(
     ui: &mut eframe::egui::Ui,
+    id_salt: usize,
     width: f32,
     title: &str,
     numeric: bool,
     sorted: bool,
     descending: bool,
-) -> eframe::egui::Response {
-    use eframe::egui::{pos2, Align2, CursorIcon, FontId, Sense, Shape, Stroke, Vec2};
+    resize: Option<(&mut u16, u16)>,
+) -> bool {
+    use eframe::egui::{pos2, Align2, CursorIcon, FontId, Rect, Sense, Shape, Stroke, Vec2};
     let dark = ui.visuals().dark_mode;
-    let (rect, mut response) =
-        ui.allocate_exact_size(Vec2::new(width, TABLE_HEADER_H), Sense::click());
-    response = response.on_hover_cursor(CursorIcon::PointingHand);
-    if !ui.is_rect_visible(rect) {
-        return response;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TABLE_HEADER_H), Sense::hover());
+    let (resize, sort_rect) = match resize {
+        Some((stored, min)) => {
+            let grip = Rect::from_min_max(
+                pos2(rect.right() - HEADER_GRIP_W, rect.top()),
+                rect.right_bottom(),
+            );
+            (
+                Some((stored, min, grip)),
+                Rect::from_min_max(rect.min, pos2(rect.right() - HEADER_GRIP_W, rect.bottom())),
+            )
+        }
+        None => (None, rect),
+    };
+    let sort_response = ui
+        .interact(
+            sort_rect,
+            ui.id().with(("download_header", id_salt)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let mut clicked = sort_response.clicked();
+    let mut grip_active = false;
+    let mut grip_rect_for_paint: Option<Rect> = None;
+    if let Some((stored, min, grip_rect)) = resize {
+        grip_rect_for_paint = Some(grip_rect);
+        let grip_response = ui.interact(
+            grip_rect,
+            ui.id().with(("download_header_grip", id_salt)),
+            Sense::drag(),
+        );
+        if grip_response.hovered() || grip_response.dragged() {
+            grip_active = true;
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeColumn);
+        }
+        if grip_response.dragged() {
+            clicked = false;
+            let next = resized_column_width(*stored, grip_response.drag_delta().x, min);
+            *stored = next;
+        }
     }
-    let hovered = response.hovered();
+    if !ui.is_rect_visible(rect) {
+        return clicked;
+    }
+    let hovered = sort_response.hovered() || grip_active;
+    if let Some(grip_rect) = grip_rect_for_paint {
+        let line_x = grip_rect.right() - 1.0;
+        let color = if grip_active {
+            crate::theme::accent_for(dark)
+        } else {
+            crate::theme::border(dark).gamma_multiply(0.55)
+        };
+        let width = if grip_active { 2.0_f32 } else { 1.0_f32 };
+        ui.painter().line_segment(
+            [
+                pos2(line_x, rect.top() + 8.0),
+                pos2(line_x, rect.bottom() - 8.0),
+            ],
+            Stroke::new(width, color),
+        );
+    }
     let color = if sorted || hovered {
         crate::theme::text(dark)
     } else {
@@ -960,7 +1050,7 @@ fn sortable_header_cell(
             Stroke::NONE,
         ));
     }
-    response
+    clicked
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -969,6 +1059,7 @@ fn show_download_table(
     tasks: &[Task],
     visible: &[usize],
     view: &mut TaskView,
+    download_widths: &mut [u16; 6],
     deleting: bool,
     busy: &HashSet<u64>,
     row_rects: &mut Vec<(usize, eframe::egui::Rect)>,
@@ -987,17 +1078,11 @@ fn show_download_table(
         .show(ui, |ui| {
             ui.style_mut().interaction.selectable_labels = false;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let check_w = 40.0;
-            let received_w = 92.0;
-            let total_w = 92.0;
-            let state_w = 112.0;
-            let progress_w = 232.0;
-            let actions_w = 116.0;
-            let fixed = check_w + received_w + total_w + state_w + progress_w + actions_w;
             let available = ui.available_width();
-            let name_w = (available - fixed).max(220.0);
-            let full_width = name_w + fixed;
-            ui.set_min_width(full_width.max(available));
+            let (widths, full_width) = download_table_layout(download_widths, available);
+            let [name_w, received_w, total_w, state_w, progress_w, actions_w] = widths;
+            let check_w = TABLE_CHECK_W;
+            ui.set_min_width(full_width);
             let header_top = ui.cursor().min;
             let header = Rect::from_min_size(header_top, Vec2::new(full_width, TABLE_HEADER_H));
             ui.painter()
@@ -1026,25 +1111,32 @@ fn show_download_table(
                                   width: f32,
                                   title: &str,
                                   sort: usize,
-                                  numeric: bool| {
+                                  numeric: bool,
+                                  resizable: bool| {
                     let clicked = sortable_header_cell(
                         ui,
+                        sort,
                         width,
                         title,
                         numeric,
                         view.sort == sort,
                         view.descending,
-                    )
-                    .clicked();
+                        resizable.then(|| {
+                            (
+                                &mut download_widths[sort],
+                                crate::settings::DOWNLOAD_WIDTHS_MIN[sort],
+                            )
+                        }),
+                    );
                     if clicked {
                         sort_clicked = Some(sort);
                     }
                 };
-                column(ui, name_w, "文件名", 0, false);
-                column(ui, received_w, "已下载", 1, true);
-                column(ui, total_w, "总大小", 2, true);
-                column(ui, state_w, "状态", 3, false);
-                column(ui, progress_w, "进度", 4, false);
+                column(ui, name_w, "文件名", 0, false, true);
+                column(ui, received_w, "已下载", 1, true, true);
+                column(ui, total_w, "总大小", 2, true, true);
+                column(ui, state_w, "状态", 3, false, true);
+                column(ui, progress_w, "进度", 4, false, true);
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(actions_w, TABLE_HEADER_H), Sense::hover());
                 ui.painter().text(
@@ -2354,6 +2446,7 @@ impl Downloads {
                                 &self.tasks,
                                 &visible,
                                 &mut self.view,
+                                &mut self.columns.download_widths,
                                 self.deleting,
                                 &busy,
                                 &mut row_rects,
@@ -6094,5 +6187,268 @@ mod tests {
             assert!(pos.x > 0.0 && pos.x < 1200.0, "card text within window");
             assert!(pos.y < 800.0, "card text within window");
         }
+    }
+
+    #[test]
+    fn download_table_layout_fits_default_and_keeps_widened_columns() {
+        let defaults = crate::settings::TaskColumns::default().download_widths;
+        let (widths, total) = download_table_layout(&defaults, 898.0);
+        assert!(
+            total <= 898.0,
+            "default table must fit available width: {total}"
+        );
+        assert_eq!(total, 897.0);
+        for (index, width) in widths.iter().take(5).enumerate() {
+            assert_eq!(*width, defaults[index] as f32);
+        }
+        assert!(widths[5] > defaults[5] as f32);
+        assert!(widths[5] >= crate::settings::DOWNLOAD_WIDTHS_MIN[5] as f32);
+
+        let widened = [700, 200, 200, 200, 300, 150];
+        let (widths, total) = download_table_layout(&widened, 898.0);
+        assert_eq!(&widths, &[700.0, 200.0, 200.0, 200.0, 300.0, 150.0]);
+        assert_eq!(
+            total,
+            TABLE_CHECK_W + 700.0 + 200.0 + 200.0 + 200.0 + 300.0 + 150.0
+        );
+
+        let (narrow, _) = download_table_layout(&[1, 1, 1, 1, 1, 1], 898.0);
+        for (index, width) in narrow.iter().take(5).enumerate() {
+            assert_eq!(*width, crate::settings::DOWNLOAD_WIDTHS_MIN[index] as f32);
+        }
+    }
+
+    #[test]
+    fn header_resize_width_rounds_and_clamps() {
+        assert_eq!(resized_column_width(268, 30.0, 140), 298);
+        assert_eq!(resized_column_width(268, -30.4, 140), 238);
+        assert_eq!(resized_column_width(150, -100.0, 140), 140);
+        assert_eq!(resized_column_width(880, 50.0, 140), 900);
+    }
+
+    fn run_table_frame(
+        ctx: &eframe::egui::Context,
+        tasks: &[Task],
+        view: &mut TaskView,
+        columns: &mut crate::settings::TaskColumns,
+        events: Vec<eframe::egui::Event>,
+    ) -> Option<eframe::egui::Rect> {
+        let screen = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(1160.0, 760.0),
+        );
+        let mut header_rect = None;
+        let mut row_rects = Vec::new();
+        let mut action = None;
+        let busy = HashSet::new();
+        let visible: Vec<usize> = (0..tasks.len()).collect();
+        let _ = ctx.run(
+            eframe::egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                    show_download_table(
+                        ui,
+                        tasks,
+                        &visible,
+                        view,
+                        &mut columns.download_widths,
+                        false,
+                        &busy,
+                        &mut row_rects,
+                        &mut header_rect,
+                        &mut action,
+                    );
+                });
+            },
+        );
+        header_rect
+    }
+
+    #[test]
+    fn table_headers_resize_by_dragging_grip() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut task = test_task("a.bin", PathBuf::from("a.bin"), State::Paused, None);
+        task.id = 1;
+        let tasks = [task];
+        let mut view = TaskView::default();
+        let mut columns = crate::settings::TaskColumns::default();
+        let header = run_table_frame(&ctx, &tasks, &mut view, &mut columns, vec![])
+            .expect("table header rendered");
+        let sort_before = (view.sort, view.descending);
+        let grip = |columns: &crate::settings::TaskColumns| {
+            eframe::egui::pos2(
+                header.left() + TABLE_CHECK_W + columns.download_widths[0] as f32 - 4.0,
+                header.center().y,
+            )
+        };
+        let start = grip(&columns);
+        let button = |pos, pressed| eframe::egui::Event::PointerButton {
+            pos,
+            button: eframe::egui::PointerButton::Primary,
+            pressed,
+            modifiers: eframe::egui::Modifiers::default(),
+        };
+        run_table_frame(
+            &ctx,
+            &tasks,
+            &mut view,
+            &mut columns,
+            vec![eframe::egui::Event::PointerMoved(start)],
+        );
+        run_table_frame(
+            &ctx,
+            &tasks,
+            &mut view,
+            &mut columns,
+            vec![button(start, true)],
+        );
+        for step in [30.0_f32, 60.0] {
+            let pos = start + eframe::egui::vec2(step, 0.0);
+            run_table_frame(
+                &ctx,
+                &tasks,
+                &mut view,
+                &mut columns,
+                vec![eframe::egui::Event::PointerMoved(pos)],
+            );
+        }
+        let end = start + eframe::egui::vec2(60.0, 0.0);
+        run_table_frame(
+            &ctx,
+            &tasks,
+            &mut view,
+            &mut columns,
+            vec![button(end, false)],
+        );
+        assert!(
+            columns.download_widths[0] > 280,
+            "dragging right should widen 文件名, got {}",
+            columns.download_widths[0]
+        );
+        assert_eq!(
+            (view.sort, view.descending),
+            sort_before,
+            "dragging the grip must not trigger sorting"
+        );
+
+        // 向左大幅拖动应被限制在最小宽度。
+        let start = grip(&columns);
+        run_table_frame(
+            &ctx,
+            &tasks,
+            &mut view,
+            &mut columns,
+            vec![eframe::egui::Event::PointerMoved(start)],
+        );
+        run_table_frame(
+            &ctx,
+            &tasks,
+            &mut view,
+            &mut columns,
+            vec![button(start, true)],
+        );
+        let left = start + eframe::egui::vec2(-600.0, 0.0);
+        run_table_frame(
+            &ctx,
+            &tasks,
+            &mut view,
+            &mut columns,
+            vec![eframe::egui::Event::PointerMoved(left)],
+        );
+        run_table_frame(
+            &ctx,
+            &tasks,
+            &mut view,
+            &mut columns,
+            vec![button(left, false)],
+        );
+        assert_eq!(
+            columns.download_widths[0],
+            crate::settings::DOWNLOAD_WIDTHS_MIN[0]
+        );
+    }
+
+    #[test]
+    fn download_table_uses_saved_column_widths() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.tasks.clear();
+        let mut task = test_task("a.bin", PathBuf::from("a.bin"), State::Paused, None);
+        task.id = 1;
+        downloads.tasks.push(task);
+        let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
+        let default_x = find_download_text_center(&output, "已下载")
+            .expect("已下载 header")
+            .x;
+
+        downloads.columns.download_widths[0] = 400;
+        let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
+        let saved_x = find_download_text_center(&output, "已下载")
+            .expect("已下载 header")
+            .x;
+        let delta = 400.0 - crate::settings::TaskColumns::default().download_widths[0] as f32;
+        assert!(
+            ((saved_x - default_x) - delta).abs() < 2.0,
+            "saved column widths should apply to header layout: default {default_x}, saved {saved_x}"
+        );
+    }
+
+    #[test]
+    fn default_table_width_fits_default_window_without_horizontal_scroll() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut task = test_task("a.bin", PathBuf::from("a.bin"), State::Paused, None);
+        task.id = 1;
+        let tasks = [task];
+        let mut view = TaskView::default();
+        let mut columns = crate::settings::TaskColumns::default();
+        let screen = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(1160.0, 760.0),
+        );
+        let mut observed = (0.0_f32, 0.0_f32);
+        let mut header_rect = None;
+        let mut row_rects = Vec::new();
+        let mut action = None;
+        let busy = HashSet::new();
+        let _ = ctx.run(
+            eframe::egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![],
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                    let available = ui.available_width();
+                    show_download_table(
+                        ui,
+                        &tasks,
+                        &[0],
+                        &mut view,
+                        &mut columns.download_widths,
+                        false,
+                        &busy,
+                        &mut row_rects,
+                        &mut header_rect,
+                        &mut action,
+                    );
+                    observed = (available, header_rect.map_or(0.0, |rect| rect.width()));
+                });
+            },
+        );
+        assert!(
+            observed.1 <= observed.0,
+            "default table width {} must not exceed available width {}",
+            observed.1,
+            observed.0
+        );
+        assert_eq!(row_rects.len(), 1);
+        assert!(row_rects[0].1.right() <= header_rect.unwrap().right() + 0.5);
     }
 }

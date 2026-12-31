@@ -2094,6 +2094,15 @@ impl eframe::App for App {
                             self.downloads.message = Some(format!("保存表格列宽失败：{error}"));
                         }
                     }
+                    let download_widths = self.downloads.columns.download_widths;
+                    if download_widths != self.settings.task_columns.download_widths
+                        && !ui.ctx().input(|input| input.pointer.any_down())
+                    {
+                        self.settings.task_columns.download_widths = download_widths;
+                        if let Err(error) = self.settings.save() {
+                            self.downloads.message = Some(format!("保存表格列宽失败：{error}"));
+                        }
+                    }
                 } else if self.page == Page::Plugins {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;

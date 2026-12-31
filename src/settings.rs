@@ -151,6 +151,27 @@ pub struct TaskColumns {
         deserialize_with = "deserialize_main_widths"
     )]
     pub main_widths: [u16; 3],
+    /// 下载页表格列宽：文件名 / 已下载 / 总大小 / 状态 / 进度 / 操作。
+    #[serde(
+        default = "default_download_widths",
+        deserialize_with = "deserialize_download_widths"
+    )]
+    pub download_widths: [u16; 6],
+}
+
+pub const DOWNLOAD_WIDTHS_MIN: [u16; 6] = [140, 64, 64, 72, 120, 80];
+pub const DOWNLOAD_WIDTH_MAX: u16 = 900;
+
+fn default_download_widths() -> [u16; 6] {
+    [268, 86, 86, 104, 196, 104]
+}
+
+fn deserialize_download_widths<'de, D>(deserializer: D) -> Result<[u16; 6], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<u16>::deserialize(deserializer)?;
+    Ok(<[u16; 6]>::try_from(values.as_slice()).unwrap_or_else(|_| default_download_widths()))
 }
 
 fn default_main_widths() -> [u16; 3] {
@@ -192,6 +213,7 @@ impl Default for TaskColumns {
             order: [0, 1, 2],
             widths: [320, 100, 120],
             main_widths: default_main_widths(),
+            download_widths: default_download_widths(),
         }
     }
 }
@@ -211,6 +233,9 @@ impl TaskColumns {
         }
         for width in &mut self.main_widths {
             *width = (*width).clamp(48, 900);
+        }
+        for (width, min) in self.download_widths.iter_mut().zip(DOWNLOAD_WIDTHS_MIN) {
+            *width = (*width).clamp(min, DOWNLOAD_WIDTH_MAX);
         }
     }
 }
@@ -391,6 +416,41 @@ mod tests {
         restored.task_columns.normalize();
         assert_eq!(restored.task_columns.main_widths, [48, 130, 510]);
         assert_eq!(restored.task_columns.widths, [600, 90, 140]);
+    }
+
+    #[test]
+    fn download_table_widths_restore_and_clamp() {
+        let mut settings = Settings::default();
+        settings.task_columns.download_widths = [500, 90, 70, 120, 260, 96];
+        let mut restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(
+            restored.task_columns.download_widths,
+            [500, 90, 70, 120, 260, 96]
+        );
+
+        restored.task_columns.download_widths = [10, 10, 10, 10, 10, 10];
+        restored.task_columns.normalize();
+        assert_eq!(restored.task_columns.download_widths, DOWNLOAD_WIDTHS_MIN);
+
+        restored.task_columns.download_widths = [999, 999, 999, 999, 999, 999];
+        restored.task_columns.normalize();
+        assert_eq!(
+            restored.task_columns.download_widths,
+            [DOWNLOAD_WIDTH_MAX; 6]
+        );
+
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            legacy.task_columns.download_widths,
+            default_download_widths()
+        );
+        let invalid: Settings =
+            serde_json::from_str(r#"{"task_columns":{"download_widths":[1,2,3]}}"#).unwrap();
+        assert_eq!(
+            invalid.task_columns.download_widths,
+            default_download_widths()
+        );
     }
 
     #[test]
