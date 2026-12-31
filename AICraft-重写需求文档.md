@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档用途 | 描述 AICraft 当前已实现的功能行为，作为维护、测试与验收依据 |
-| 功能基线 | AICraft v0.1.0（Windows x64） |
+| 功能基线 | AICraft v0.1.1（Windows x64） |
 | 技术栈 | Rust 2021、eframe/egui 0.31（glow）、Tokio、reqwest（rustls） |
 | 目标平台 | Windows 10/11 x64，中文界面 |
 | 文档状态 | v2.0 定稿（与当前代码实现一致，2026-12-30） |
@@ -45,7 +45,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 ### 2.1 运行环境
 
 - 操作系统：Windows 10/11 x64。
-- 发布方式：单一 `aicraft.exe`，无额外运行时依赖；界面字体读取系统 `C:\Windows\Fonts\msyh.ttc`（微软雅黑），不可用时回退 `simsun.ttc`。
+- 发布方式：单一 `Aicraft.exe`，无额外运行时依赖；界面字体读取系统 `C:\Windows\Fonts\msyh.ttc`（微软雅黑），不可用时回退 `simsun.ttc`。
 - 外部依赖（仅插件功能需要）：系统可用的 `git`；用户在设置中配置的 ComfyUI Python 解释器。
 - 发布构建：`cargo build --release --locked --target x86_64-pc-windows-msvc`，打包脚本为 `scripts/package-windows.ps1`。
 

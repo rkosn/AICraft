@@ -1,14 +1,14 @@
 # Windows x64 验收记录
 
-## 已验证（2026-12-31，v0.1.0 发布包）
+## 已验证（2027-01-01，v0.1.1 发布包）
 
+- 发布命名：可执行文件与压缩包统一使用首字母大写的 `Aicraft`（`Aicraft.exe`、`Aicraft-0.1.1-windows-x64.zip`）；内部 crate 名与 `%LOCALAPPDATA%\AICraft` 数据目录保持兼容。
 - Windows x64 MSVC 发布构建成功：`cargo build --release --locked --target x86_64-pc-windows-msvc`。
-- 打包脚本 `scripts/package-windows.ps1 -Version 0.1.0` 生成 `target\packages\AICraft-0.1.0-windows-x64.zip`（4,906,528 字节）。
-- 压缩包内容检查：`aicraft.exe`（10,319,360 字节）与 `使用说明.txt`（369 字节），无多余文件。
-- 解压到独立临时目录并启动 `aicraft.exe`：运行 5 秒后进程仍在运行（PID 9812），系统报告进程响应正常，主窗口标题为 `AICraft · AI 工具箱`。
-- 测试结束后关闭本次启动的进程（确认已退出）。
-- 自动化检查：`cargo test` 128 项通过、0 失败、2 项联网测试跳过（含“下载并发”下拉框与输入交互测试）；`cargo clippy --all-targets` 与 `cargo fmt -- --check` 通过。
-- 本发布包包含“同时下载文件数 / 单文件分块线程数”下拉框改动。
+- 打包脚本 `scripts/package-windows.ps1 -Version 0.1.1` 生成 `target\packages\Aicraft-0.1.1-windows-x64.zip`（4,966,945 字节，SHA-256 `6F5EB7E466E66EB590E37AB69B47116DDDBE76E8DA7F04E295DDC0FAF063660B`）。
+- 压缩包内容检查：`Aicraft.exe`（10,444,800 字节）与 `使用说明.txt`（369 字节），无多余文件。
+- 解压到独立临时目录并启动 `Aicraft.exe`：运行 5 秒后进程仍在运行（PID 16984），系统报告进程响应正常，主窗口标题为 `AICraft · AI 工具箱`。
+- 测试结束后关闭本次启动的进程（确认已退出），并清理临时目录。
+- 自动化检查：`cargo fmt --check`、`cargo clippy --all-targets`、`cargo build`、`cargo build --release` 通过；`cargo test` 166 项通过、0 失败、2 项联网测试跳过（含新增的发布命名测试）。
 
 ## 已解决的历史待办
 
