@@ -3794,7 +3794,7 @@ async fn transfer_authenticated(
             .headers()
             .get("content-type")
             .and_then(|value| value.to_str().ok())
-            .is_some_and(is_error_content_type)
+            .is_some_and(|value| blocks_download_content_type(value, is_json_file(&task.name)))
         {
             return Err("服务器返回网页或 JSON，无法作为模型下载".into());
         }
@@ -4202,6 +4202,7 @@ async fn segmented(
         remove_data_dir_if_empty(&task.target);
         return SegmentResult::Fallback;
     }
+    let allow_json = is_json_file(&task.name);
     let received = Arc::new(AtomicU64::new(0));
     let mut workers = tokio::task::JoinSet::new();
     for segment in 0..threads {
@@ -4243,7 +4244,7 @@ async fn segmented(
                     .headers()
                     .get("content-type")
                     .and_then(|v| v.to_str().ok())
-                    .is_some_and(is_error_content_type)
+                    .is_some_and(|value| blocks_download_content_type(value, allow_json))
                 || response
                     .headers()
                     .get("content-range")
@@ -4329,7 +4330,7 @@ fn finish_download(task: &Task, control: &AtomicU8) -> Result<State, String> {
         cleanup(&task.target);
         return Err("文件大小校验失败".into());
     }
-    if is_html_file(&part)? || is_json_response(&part, length)? {
+    if is_html_file(&part)? || (!is_json_file(&task.name) && is_json_response(&part, length)?) {
         cleanup(&task.target);
         return Err("下载内容是网页或 JSON，无法作为模型保存".into());
     }
@@ -4372,17 +4373,36 @@ fn status_error(
     }
 }
 
-fn is_error_content_type(content_type: &str) -> bool {
-    let mime = content_type
+fn mime_type(content_type: &str) -> String {
+    content_type
         .split(';')
         .next()
         .unwrap_or("")
         .trim()
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
+
+fn is_html_content_type(content_type: &str) -> bool {
     matches!(
-        mime.as_str(),
-        "text/html" | "application/xhtml+xml" | "application/json"
-    ) || mime.ends_with("+json")
+        mime_type(content_type).as_str(),
+        "text/html" | "application/xhtml+xml"
+    )
+}
+
+fn is_json_content_type(content_type: &str) -> bool {
+    let mime = mime_type(content_type);
+    mime == "application/json" || mime.ends_with("+json")
+}
+
+/// JSON 辅助文件允许保存 JSON 响应；HTML 网页无论什么扩展名都拦截。
+fn blocks_download_content_type(content_type: &str, allow_json: bool) -> bool {
+    is_html_content_type(content_type) || (is_json_content_type(content_type) && !allow_json)
+}
+
+fn is_json_file(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
 }
 
 fn is_html_file(path: &Path) -> Result<bool, String> {
@@ -4617,9 +4637,13 @@ mod tests {
 
     #[test]
     fn detects_web_responses_before_placement() {
-        assert!(is_error_content_type("Application/JSON; charset=utf-8"));
-        assert!(is_error_content_type("text/html"));
-        assert!(!is_error_content_type("application/octet-stream"));
+        assert!(is_json_content_type("Application/JSON; charset=utf-8"));
+        assert!(is_html_content_type("text/html"));
+        assert!(!is_json_content_type("application/octet-stream"));
+        assert!(!is_html_content_type("application/octet-stream"));
+        assert!(blocks_download_content_type("application/json", false));
+        assert!(!blocks_download_content_type("application/json", true));
+        assert!(blocks_download_content_type("text/html", true));
         let path = std::env::temp_dir().join(format!("aicraft-html-test-{}", std::process::id()));
         fs::write(&path, "\u{feff}  <!DOCTYPE HTML><html>").unwrap();
         assert!(is_html_file(&path).unwrap());
@@ -4630,6 +4654,51 @@ mod tests {
         fs::write(&path, b"[binary").unwrap();
         assert!(!is_json_response(&path, 7).unwrap());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn json_auxiliary_downloads_are_saved_while_html_is_blocked() {
+        let root = temp_root("json-download");
+        let body = br#"{"hidden_size": 4096}"#;
+        let mut task = test_task(
+            "config.json",
+            root.join("config.json"),
+            State::Downloading,
+            None,
+        );
+        fs::write(partial(&task.target), body).unwrap();
+        task.total = Some(body.len() as u64);
+        assert_eq!(
+            finish_download(&task, &AtomicU8::new(0)).unwrap(),
+            State::Complete
+        );
+        assert_eq!(fs::read(&task.target).unwrap(), body);
+
+        let mut weight = test_task(
+            "model.bin",
+            root.join("model.bin"),
+            State::Downloading,
+            None,
+        );
+        fs::write(partial(&weight.target), body).unwrap();
+        weight.total = Some(body.len() as u64);
+        let error = finish_download(&weight, &AtomicU8::new(0)).unwrap_err();
+        assert!(error.contains("JSON"));
+        assert!(!weight.target.exists());
+
+        let page = b"<!DOCTYPE html><html></html>";
+        let mut html = test_task(
+            "other.json",
+            root.join("other.json"),
+            State::Downloading,
+            None,
+        );
+        fs::write(partial(&html.target), page).unwrap();
+        html.total = Some(page.len() as u64);
+        let error = finish_download(&html, &AtomicU8::new(0)).unwrap_err();
+        assert!(error.contains("网页"));
+        assert!(!html.target.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
