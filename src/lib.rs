@@ -521,36 +521,6 @@ fn page_heading_with(
     ui.add_space(14.0);
 }
 
-/// 下划线式标签页按钮（模式切换、插件页签共用）。
-fn underline_tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-    let dark = ui.visuals().dark_mode;
-    let color = if selected {
-        theme::accent_for(dark)
-    } else {
-        theme::text2(dark)
-    };
-    let response = ui.add(
-        egui::Button::new(egui::RichText::new(label).size(13.0).strong().color(color))
-            .frame(false)
-            .min_size(egui::vec2(0.0, 32.0)),
-    );
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if selected {
-        let width = (response.rect.width() - 12.0).max(8.0);
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(
-                response.rect.center().x - width / 2.0,
-                response.rect.bottom() - 1.5,
-            ),
-            egui::vec2(width, 2.0),
-        );
-        ui.painter().rect_filled(rect, 1.0, theme::accent_for(dark));
-    }
-    response
-}
-
 /// 平台开关胶囊，替代普通复选框，保持模拟稿的筛选条外观。
 pub(crate) fn platform_chip(ui: &mut egui::Ui, label: &str, selected: &mut bool) {
     let dark = ui.visuals().dark_mode;
@@ -634,35 +604,96 @@ fn format_modified_time(time: std::time::SystemTime) -> String {
     )
 }
 
-fn plugin_empty_state(ui: &mut egui::Ui) {
+/// 插件表格卡片内的空状态：图标、标题和说明，居中显示。
+fn plugin_empty_state(ui: &mut egui::Ui, title: &str, description: &str) {
+    let dark = ui.visuals().dark_mode;
+    ui.vertical_centered(|ui| {
+        ui.add_space(42.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 12.0, theme::surface2(dark));
+        ui.painter().rect_stroke(
+            rect,
+            12.0,
+            egui::Stroke::new(1.0_f32, theme::border(dark)),
+            egui::StrokeKind::Inside,
+        );
+        crate::download::paint_icon(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)),
+            crate::download::Icon::Cube,
+            theme::text2(dark),
+        );
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(title)
+                .size(13.5)
+                .strong()
+                .color(theme::text(dark)),
+        );
+        ui.add_space(2.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(description)
+                    .size(12.5)
+                    .color(theme::text3(dark)),
+            )
+            .wrap(),
+        );
+        ui.add_space(42.0);
+    });
+}
+
+/// 插件表格卡片顶部：与设计稿一致的搜索卡片（图标输入框 + 主按钮 + 说明）。
+fn plugin_search_card(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
     let dark = ui.visuals().dark_mode;
     egui::Frame::new()
         .fill(theme::surface(dark))
         .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
         .corner_radius(12.0)
-        .inner_margin(egui::Margin::symmetric(16, 0))
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 14,
+            top: 14,
+            bottom: 12,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add_space(28.0);
-            ui.vertical_centered(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                navigation_icon(ui.painter(), rect, Page::Plugins, theme::accent_for(dark));
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new("未发现已安装节点")
-                        .size(15.0)
-                        .strong()
-                        .color(theme::text(dark)),
-                );
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new("搜索仓库以安装自定义节点")
-                        .size(12.0)
-                        .color(theme::text3(dark)),
-                );
+            let button_w = 112.0;
+            let gap = 8.0;
+            let field_w = (ui.available_width() - button_w - gap).max(220.0);
+            let mut search = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let response = plugin_search_field(ui, &mut manager.query, field_w);
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    search = true;
+                }
+                if crate::download::icon_text_button_sized(
+                    ui,
+                    "搜索",
+                    Some(crate::download::Icon::Search),
+                    crate::download::BtnKind::Primary,
+                    false,
+                    !manager.busy,
+                    false,
+                    button_w,
+                )
+                .clicked()
+                {
+                    search = true;
+                }
             });
-            ui.add_space(28.0);
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(
+                    "仅允许 https 的 GitHub / GitLab 仓库；安装依赖仅执行 python -m pip install -r requirements.txt。",
+                )
+                .size(12.0)
+                .color(theme::text3(dark)),
+            );
+            if search && !manager.busy {
+                manager.search();
+            }
         });
 }
 
@@ -680,167 +711,375 @@ fn open_external_url(ctx: &egui::Context, url: &str) {
     }
 }
 
+/// 仓库地址对应的已安装插件名称（仓库地址最后一段）。
+fn plugin_repo_plugin_name(repo: &plugins::Repository) -> &str {
+    repo.name.rsplit('/').next().unwrap_or(&repo.name)
+}
+
+fn plugin_is_installed(repo: &plugins::Repository, installed: &[plugins::Plugin]) -> bool {
+    let name = plugin_repo_plugin_name(repo);
+    installed
+        .iter()
+        .any(|plugin| plugin.name.eq_ignore_ascii_case(name))
+}
+
+/// 搜索卡片中的一条仓库记录：图标 + 名称（可带“已安装”标记）+ 描述 + 地址 + 操作按钮。
 fn plugin_repository_row(
     ui: &mut egui::Ui,
     repo: &plugins::Repository,
+    installed: bool,
     install_enabled: bool,
-    alternate: bool,
 ) -> PluginSearchAction {
+    use egui::{pos2, Rect, Sense, Stroke};
     let mut action = PluginSearchAction::default();
     let dark = ui.visuals().dark_mode;
-    let fill = if alternate {
-        theme::surface2(dark)
-    } else {
-        theme::surface(dark)
-    };
-    let border = theme::border(dark);
-    let host = if repo.url.contains("gitlab.com") {
-        "GitLab"
-    } else {
-        "GitHub"
-    };
-
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0_f32, border))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::symmetric(14, 9))
-        .show(ui, |ui| {
-            let content_width = (ui.available_width() - 230.0).max(0.0);
+    const ROW_HEIGHT: f32 = 68.0;
+    const ACTIONS_WIDTH: f32 = 190.0;
+    let width = ui.available_width();
+    let (row, response) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), Sense::hover());
+    if ui.is_rect_visible(row) {
+        if response.hovered() {
+            ui.painter().rect_filled(row, 0.0, theme::table_hover(dark));
+        }
+        ui.painter().line_segment(
+            [row.left_bottom(), row.right_bottom()],
+            Stroke::new(1.0_f32, theme::row_divider(dark)),
+        );
+        crate::download::paint_icon(
+            ui.painter(),
+            Rect::from_min_size(
+                pos2(row.left() + 12.0, row.top() + 12.0),
+                egui::vec2(15.0, 15.0),
+            ),
+            crate::download::Icon::Cube,
+            theme::text3(dark),
+        );
+        let text_left = row.left() + 12.0 + 15.0 + 9.0;
+        let text_right = (row.right() - 12.0 - ACTIONS_WIDTH - 8.0).max(text_left + 60.0);
+        let title_rect = Rect::from_min_max(
+            pos2(text_left, row.top() + 8.0),
+            pos2(text_right, row.top() + 8.0 + 20.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(title_rect), |ui| {
             ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(content_width, 62.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_width(content_width);
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.horizontal(|ui| {
-                            egui::Frame::new()
-                                .fill(theme::accent_for(dark))
-                                .corner_radius(5.0)
-                                .inner_margin(egui::Margin::symmetric(7, 2))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(host)
-                                            .size(10.5)
-                                            .strong()
-                                            .color(egui::Color32::WHITE),
-                                    );
-                                });
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&repo.name)
-                                        .strong()
-                                        .size(14.5)
-                                        .color(theme::text(dark)),
-                                )
-                                .truncate(),
-                            );
-                        });
-                        if !repo.description.trim().is_empty() {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(repo.description.trim())
-                                        .size(12.5)
-                                        .color(theme::text2(dark)),
-                                )
-                                .truncate(),
-                            );
-                        }
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&repo.url)
-                                    .size(11.5)
-                                    .color(theme::text3(dark)),
-                            )
-                            .truncate(),
-                        );
-                    },
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&repo.name)
+                            .strong()
+                            .size(13.5)
+                            .color(theme::text(dark)),
+                    )
+                    .truncate(),
                 );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(206.0, 62.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        if ui
-                            .add_enabled(
-                                install_enabled,
-                                egui::Button::new(
-                                    egui::RichText::new("安装插件").color(egui::Color32::WHITE),
-                                )
-                                .fill(theme::accent_for(dark))
-                                .min_size(egui::vec2(96.0, 34.0)),
-                            )
-                            .clicked()
-                        {
-                            action.install = Some(repo.url.clone());
-                        }
-                        if ui
-                            .add(egui::Button::new("打开链接").min_size(egui::vec2(86.0, 34.0)))
-                            .on_hover_text("在浏览器中打开仓库页面")
-                            .clicked()
-                        {
-                            action.open_link = Some(repo.url.clone());
-                        }
-                    },
+                if installed {
+                    let font = egui::FontId::proportional(11.0);
+                    let accent = theme::accent_for(dark);
+                    let text_w = ui
+                        .painter()
+                        .layout_no_wrap("已安装".to_owned(), font.clone(), accent)
+                        .size()
+                        .x;
+                    let (pill, _) = ui
+                        .allocate_exact_size(egui::vec2(text_w + 16.0, 20.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(pill, 6.0, theme::accent_soft(dark));
+                    ui.painter().rect_stroke(
+                        pill,
+                        6.0,
+                        Stroke::new(1.0_f32, theme::accent_border(dark)),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        pill.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "已安装",
+                        font,
+                        accent,
+                    );
+                }
+            });
+        });
+        let description = repo.description.trim();
+        if !description.is_empty() {
+            let desc_rect = Rect::from_min_max(
+                pos2(text_left, row.top() + 29.0),
+                pos2(text_right, row.top() + 29.0 + 17.0),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(desc_rect), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(description)
+                            .size(11.5)
+                            .color(theme::text3(dark)),
+                    )
+                    .truncate(),
                 );
             });
+        }
+        let url_rect = Rect::from_min_max(
+            pos2(text_left, row.top() + 46.0),
+            pos2(text_right, row.bottom() - 6.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(url_rect), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&repo.url)
+                        .size(11.0)
+                        .color(theme::text3(dark)),
+                )
+                .truncate(),
+            );
+        });
+
+        let actions_rect = Rect::from_min_max(
+            pos2(row.right() - 12.0 - ACTIONS_WIDTH, row.top()),
+            pos2(row.right() - 12.0, row.bottom()),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(actions_rect), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let open = crate::download::icon_text_button(
+                    ui,
+                    "打开链接",
+                    Some(crate::download::Icon::External),
+                    crate::download::BtnKind::GhostSmall,
+                    false,
+                    true,
+                    false,
+                )
+                .on_hover_text("在浏览器中打开仓库页面");
+                if open.clicked() {
+                    action.open_link = Some(repo.url.clone());
+                }
+                if installed {
+                    let _ = crate::download::icon_text_button(
+                        ui,
+                        "已安装",
+                        Some(crate::download::Icon::Check),
+                        crate::download::BtnKind::GhostSmall,
+                        false,
+                        false,
+                        false,
+                    );
+                } else {
+                    let install = crate::download::icon_text_button(
+                        ui,
+                        "安装插件",
+                        Some(crate::download::Icon::Download),
+                        crate::download::BtnKind::PrimarySmall,
+                        false,
+                        install_enabled,
+                        false,
+                    );
+                    if install.clicked() {
+                        action.install = Some(repo.url.clone());
+                    }
+                }
+            });
+        });
+    }
+    action
+}
+
+fn plugin_search_table_header(ui: &mut egui::Ui, width: f32) {
+    use egui::{Align2, FontId, Sense, Stroke};
+    let dark = ui.visuals().dark_mode;
+    let (header, _) = ui.allocate_exact_size(egui::vec2(width, 34.0), Sense::hover());
+    ui.painter()
+        .rect_filled(header, 0.0, theme::table_header(dark));
+    ui.painter().line_segment(
+        [header.left_bottom(), header.right_bottom()],
+        Stroke::new(1.0_f32, theme::row_divider(dark)),
+    );
+    let font = FontId::proportional(12.0);
+    let color = theme::table_header_text(dark);
+    ui.painter().text(
+        egui::pos2(header.left() + 12.0, header.center().y),
+        Align2::LEFT_CENTER,
+        "仓库",
+        font.clone(),
+        color,
+    );
+    ui.painter().text(
+        egui::pos2(header.right() - 12.0, header.center().y),
+        Align2::RIGHT_CENTER,
+        "操作",
+        font,
+        color,
+    );
+}
+
+fn plugin_searching_state(ui: &mut egui::Ui) {
+    let dark = ui.visuals().dark_mode;
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 180.0),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.add_space(64.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.add(egui::Spinner::new().size(18.0));
+                ui.label(
+                    egui::RichText::new("正在并发搜索 GitHub 与 GitLab…")
+                        .size(13.0)
+                        .color(theme::text2(dark)),
+                );
+            });
+        },
+    );
+}
+
+/// 搜索页签的表格内容（运行中、空状态或仓库表格）。
+fn plugin_search_content(
+    ui: &mut egui::Ui,
+    manager: &mut plugins::Manager,
+    installed: &[plugins::Plugin],
+) -> PluginSearchAction {
+    if manager.searching {
+        plugin_searching_state(ui);
+        return PluginSearchAction::default();
+    }
+    if manager.results.is_empty() {
+        let query = manager.query.trim().to_owned();
+        if let Some(message) = plugin_status_message(manager).map(str::to_owned) {
+            plugin_empty_state(ui, "无法搜索插件仓库", &message);
+        } else if query.is_empty() {
+            plugin_empty_state(
+                ui,
+                "搜索 ComfyUI 插件",
+                "输入关键词搜索 GitHub / GitLab 上的自定义节点，或直接粘贴仓库地址安装。",
+            );
+        } else {
+            plugin_empty_state(
+                ui,
+                "未找到相关插件",
+                &format!(
+                    "没有匹配“{query}”的 ComfyUI 仓库。可直接粘贴 GitHub / GitLab 仓库地址安装，或尝试其他关键词。"
+                ),
+            );
+        }
+        return PluginSearchAction::default();
+    }
+    let mut action = PluginSearchAction::default();
+    egui::ScrollArea::vertical()
+        .id_salt("plugin_search_results")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            plugin_search_table_header(ui, width);
+            for repo in &manager.results {
+                let is_installed = plugin_is_installed(repo, installed);
+                let row = plugin_repository_row(ui, repo, is_installed, !manager.busy);
+                if row.install.is_some() {
+                    action.install = row.install;
+                }
+                if row.open_link.is_some() {
+                    action.open_link = row.open_link;
+                }
+            }
         });
     action
 }
 
-fn plugin_search_border() -> egui::Stroke {
-    egui::Stroke::new(1.75_f32, crate::theme::accent())
-}
-
-fn plugin_search_field(ui: &mut egui::Ui, query: &mut String) -> (egui::Response, egui::Rect) {
-    let width = (ui.available_width() - 114.0).max(220.0);
+fn plugin_search_footer(ui: &mut egui::Ui, results: usize, installed: usize, install_dir: &str) {
     let dark = ui.visuals().dark_mode;
-    let field = egui::Frame::new()
-        .fill(theme::input_bg(dark))
-        .stroke(plugin_search_border())
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(12, 0))
-        .show(ui, |ui| {
-            ui.add_sized(
-                [width - 22.0, 42.0],
-                egui::TextEdit::singleline(query)
-                    .hint_text("关键词或 GitHub / GitLab 仓库地址")
-                    .vertical_align(egui::Align::Center)
-                    .text_color(theme::text(dark))
-                    .frame(false)
-                    .margin(egui::Vec2::ZERO),
-            )
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.label(
+            egui::RichText::new(format!("共 {results} 个仓库 · 已安装 {installed} 个插件"))
+                .size(12.5)
+                .color(theme::text2(dark)),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("安装位置：{install_dir}"))
+                        .size(12.0)
+                        .color(theme::text3(dark)),
+                )
+                .truncate(),
+            );
         });
-    (field.inner, field.response.rect)
+    });
 }
 
-fn plugin_search_results_heading(ui: &mut egui::Ui, count: usize) -> egui::Rect {
+fn plugin_installed_footer(
+    ui: &mut egui::Ui,
+    count: usize,
+    scan_dir: &str,
+    python_configured: bool,
+) {
     let dark = ui.visuals().dark_mode;
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(2, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("搜索结果")
-                        .strong()
-                        .size(14.0)
-                        .color(theme::text(dark)),
-                );
-                egui::Frame::new()
-                    .fill(theme::surface3(dark))
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin::symmetric(8, 3))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{count} 个仓库"))
-                                .size(11.5)
-                                .color(theme::text2(dark)),
-                        );
-                    });
-            });
-        })
-        .response
-        .rect
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.label(
+            egui::RichText::new(format!("已安装 {count} 个插件 · 扫描目录 {scan_dir}"))
+                .size(12.5)
+                .color(theme::text2(dark)),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new(if python_configured {
+                    "Python：已配置"
+                } else {
+                    "Python：未配置"
+                })
+                .size(12.0)
+                .color(theme::text3(dark)),
+            );
+        });
+    });
+}
+
+/// 带左侧搜索图标的输入框，高度与设计稿搜索行一致（38px）。
+fn plugin_search_field(ui: &mut egui::Ui, query: &mut String, width: f32) -> egui::Response {
+    use egui::{pos2, Rect, Sense, Stroke, StrokeKind};
+    let dark = ui.visuals().dark_mode;
+    let (rect, outer) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::hover());
+    let border = if outer.hovered() {
+        theme::border_strong(dark)
+    } else {
+        theme::border(dark)
+    };
+    ui.painter().rect_filled(rect, 8.0, theme::input_bg(dark));
+    ui.painter()
+        .rect_stroke(rect, 8.0, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    crate::download::paint_icon(
+        ui.painter(),
+        Rect::from_min_size(
+            pos2(rect.left() + 11.0, rect.center().y - 7.5),
+            egui::vec2(15.0, 15.0),
+        ),
+        crate::download::Icon::Search,
+        theme::text3(dark),
+    );
+    let edit_rect = Rect::from_min_max(
+        pos2(rect.left() + 34.0, rect.top()),
+        pos2(rect.right() - 10.0, rect.bottom()),
+    );
+    let mut response = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+        let field = ui.add_sized(
+            edit_rect.size(),
+            egui::TextEdit::singleline(query)
+                .hint_text("关键词或 GitHub / GitLab 仓库地址")
+                .vertical_align(egui::Align::Center)
+                .text_color(theme::text(dark))
+                .frame(false)
+                .margin(egui::Vec2::ZERO),
+        );
+        if field.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                8.0,
+                Stroke::new(1.5_f32, theme::accent_for(dark)),
+                StrokeKind::Inside,
+            );
+        }
+        response = Some(field);
+    });
+    response.expect("搜索输入框已渲染")
 }
 
 fn is_plugin_search_summary(message: &str) -> bool {
@@ -851,127 +1090,398 @@ fn is_plugin_search_status(message: &str) -> bool {
     message == "正在搜索插件…" || is_plugin_search_summary(message)
 }
 
-/// 搜索结果列表：填满剩余高度，避免结果下方留出一大片空白背景。
-fn plugin_search_results_list(
-    ui: &mut egui::Ui,
-    results: &[plugins::Repository],
-    enabled: bool,
-) -> PluginSearchAction {
-    let mut action = PluginSearchAction::default();
-    plugin_search_results_heading(ui, results.len());
-    egui::ScrollArea::vertical()
-        .id_salt("plugin_search_results")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for (index, repo) in results.iter().enumerate() {
-                let row = plugin_repository_row(ui, repo, enabled, index % 2 == 1);
-                if row.install.is_some() {
-                    action.install = row.install;
-                }
-                if row.open_link.is_some() {
-                    action.open_link = row.open_link;
-                }
-                ui.add_space(6.0);
-            }
-        });
-    action
-}
-
-/// 底部日志区显示的状态文字：搜索进行中与搜索摘要不显示，插件操作的成功和失败原因都保留。
+/// 日志区显示的状态文字：搜索进行中与搜索摘要不显示，插件操作的成功和失败原因都保留。
 fn plugin_status_message(manager: &plugins::Manager) -> Option<&str> {
     let message = manager.message.as_deref()?;
     (!is_plugin_search_status(message)).then_some(message)
 }
 
-/// 搜索过程中不显示底部任务日志；安装、更新、卸载等操作或已有日志/结果时才显示。
-fn plugin_activity_visible(manager: &plugins::Manager) -> bool {
-    !manager.output.is_empty()
-        || manager.outcome.is_some()
-        || plugin_status_message(manager).is_some()
-        || (manager.busy && !manager.searching)
-}
-
-/// 插件页底部的任务日志面板：进度条、成功/失败提示和 Git / Python 日志。
-fn plugin_activity_panel(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
+/// 模式切换条：搜索插件 / 已安装插件（带数量胶囊）以及右侧状态文字。
+fn plugin_mode_bar(ui: &mut egui::Ui, tab: &mut PluginTab, installed_count: usize, meta: &str) {
     let dark = ui.visuals().dark_mode;
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("插件任务日志")
-                .strong()
-                .size(13.5)
-                .color(theme::text(dark)),
-        );
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if plugin_tab_button(ui, "搜索插件", *tab == PluginTab::Search, None).clicked() {
+            *tab = PluginTab::Search;
+        }
+        if plugin_tab_button(
+            ui,
+            "已安装插件",
+            *tab == PluginTab::Installed,
+            Some(installed_count),
+        )
+        .clicked()
+        {
+            *tab = PluginTab::Installed;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if manager.busy && manager.can_cancel() && ui.button("取消操作").clicked() {
-                manager.cancel_git();
-            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(meta)
+                        .size(12.0)
+                        .color(theme::text3(dark)),
+                )
+                .truncate(),
+            );
         });
     });
-    if manager.busy {
-        let status = plugin_status_message(manager)
-            .unwrap_or("正在处理…")
-            .to_owned();
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new(status).strong());
-                if let Some(progress) = &manager.progress {
-                    ui.label(egui::RichText::new(progress).weak());
-                    if let Some(percent) = plugins::progress_percent(progress) {
-                        ui.add(
-                            egui::ProgressBar::new(percent as f32 / 100.0)
-                                .fill(theme::accent_for(dark))
-                                .show_percentage(),
-                        );
-                    }
-                }
-            });
-        });
-    } else if let Some(outcome) = &manager.outcome {
-        let (text, color) = match outcome.kind {
-            plugins::OutcomeKind::Success => (
-                format!("成功：{}", outcome.message),
-                crate::theme::success(dark),
-            ),
-            plugins::OutcomeKind::Failed => (
-                format!("失败：{}", outcome.message),
-                crate::theme::danger(dark),
-            ),
-            plugins::OutcomeKind::Cancelled => ("已取消".to_owned(), crate::theme::warning(dark)),
-        };
-        ui.label(egui::RichText::new(text).strong().color(color));
-    } else if let Some(status) = plugin_status_message(manager) {
-        ui.label(
-            egui::RichText::new(format!("失败：{status}"))
-                .strong()
-                .color(crate::theme::danger(dark)),
-        );
+    hairline(ui);
+}
+
+fn plugin_tab_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    count: Option<usize>,
+) -> egui::Response {
+    use egui::{pos2, Align2, FontId, Rect, Sense};
+    let dark = ui.visuals().dark_mode;
+    let font = FontId::proportional(13.0);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), theme::text2(dark))
+        .size()
+        .x;
+    let count_font = FontId::proportional(11.0);
+    let count_text = count.map(|n| n.to_string());
+    let pill_w = count_text
+        .as_ref()
+        .map(|text| {
+            let w = ui
+                .painter()
+                .layout_no_wrap(text.clone(), count_font.clone(), theme::text2(dark))
+                .size()
+                .x;
+            (w + 10.0).max(19.0)
+        })
+        .unwrap_or(0.0);
+    let gap = if count_text.is_some() { 6.0 } else { 0.0 };
+    let width = 13.0 * 2.0 + text_w + gap + pill_w;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        if !selected {
+            ui.painter()
+                .rect_filled(rect, 6.0, theme::table_hover(dark));
+        }
     }
-    if !manager.output.is_empty() {
-        ui.add_space(4.0);
-        egui::CollapsingHeader::new("安装输出")
-            .default_open(true)
-            .id_salt("plugin_output_header")
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("plugin_output")
-                    .max_height(160.0)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in &manager.output {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(line)
-                                        .monospace()
-                                        .size(12.0)
-                                        .color(theme::plugin_log_text(dark)),
+    if ui.is_rect_visible(rect) {
+        let color = if selected {
+            theme::accent_for(dark)
+        } else {
+            theme::text2(dark)
+        };
+        ui.painter().text(
+            pos2(rect.left() + 13.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            color,
+        );
+        if let Some(text) = count_text {
+            let pill_rect = Rect::from_center_size(
+                pos2(
+                    rect.left() + 13.0 + text_w + 6.0 + pill_w / 2.0,
+                    rect.center().y,
+                ),
+                egui::vec2(pill_w, 18.0),
+            );
+            let (fill, fg) = if selected {
+                (theme::accent_soft(dark), theme::accent_for(dark))
+            } else {
+                (theme::surface3(dark), theme::text2(dark))
+            };
+            ui.painter().rect_filled(pill_rect, 9.0, fill);
+            ui.painter().text(
+                pill_rect.center(),
+                Align2::CENTER_CENTER,
+                text,
+                count_font,
+                fg,
+            );
+        }
+        if selected {
+            let line = Rect::from_min_max(
+                pos2(rect.left() + 10.0, rect.bottom() - 2.0),
+                pos2(rect.right() - 10.0, rect.bottom()),
+            );
+            ui.painter().rect_filled(line, 1.0, theme::accent_for(dark));
+        }
+    }
+    response
+}
+
+fn plugin_progress_inline(ui: &mut egui::Ui, percent: u8) {
+    use egui::{pos2, Align2, FontId, Rect, Sense};
+    let dark = ui.visuals().dark_mode;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(150.0, 18.0), Sense::hover());
+    let track = Rect::from_min_size(
+        pos2(rect.left(), rect.center().y - 3.0),
+        egui::vec2(110.0, 6.0),
+    );
+    ui.painter().rect_filled(track, 3.0, theme::surface3(dark));
+    let fraction = (percent.min(100) as f32 / 100.0).clamp(0.0, 1.0);
+    if fraction > 0.0 {
+        let fill = Rect::from_min_size(
+            track.left_top(),
+            egui::vec2((track.width() * fraction).max(2.0), track.height()),
+        );
+        ui.painter().rect_filled(fill, 3.0, theme::accent_for(dark));
+    }
+    ui.painter().text(
+        pos2(rect.left() + 117.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        format!("{percent}%"),
+        FontId::proportional(11.5),
+        theme::text2(dark),
+    );
+}
+
+/// 插件页底部任务日志卡片：折叠开关、状态胶囊、行内进度、取消/清空按钮以及等宽日志正文。
+fn plugin_log_card(ui: &mut egui::Ui, manager: &mut plugins::Manager, collapsed: &mut bool) {
+    use egui::{pos2, Align2, FontId, Rect, Sense, Stroke, StrokeKind};
+    let dark = ui.visuals().dark_mode;
+    egui::Frame::new()
+        .fill(theme::surface(dark))
+        .stroke(Stroke::new(1.0_f32, theme::border(dark)))
+        .corner_radius(12.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let (status_label, status_fg, status_bg, status_border) =
+                if manager.busy && !manager.searching {
+                    (
+                        "运行中",
+                        theme::accent_for(dark),
+                        theme::accent_soft(dark),
+                        theme::accent_border(dark),
+                    )
+                } else if let Some(outcome) = &manager.outcome {
+                    match outcome.kind {
+                        plugins::OutcomeKind::Success => (
+                            "已完成",
+                            theme::success(dark),
+                            theme::success_soft(dark),
+                            theme::success(dark),
+                        ),
+                        plugins::OutcomeKind::Failed => (
+                            "失败",
+                            theme::danger(dark),
+                            theme::danger_soft(dark),
+                            theme::danger(dark),
+                        ),
+                        plugins::OutcomeKind::Cancelled => (
+                            "已取消",
+                            theme::warning(dark),
+                            theme::warning_soft(dark),
+                            theme::warning(dark),
+                        ),
+                    }
+                } else if !manager.searching && plugin_status_message(manager).is_some() {
+                    (
+                        "失败",
+                        theme::danger(dark),
+                        theme::danger_soft(dark),
+                        theme::danger(dark),
+                    )
+                } else {
+                    (
+                        "空闲",
+                        theme::text3(dark),
+                        theme::surface2(dark),
+                        theme::border(dark),
+                    )
+                };
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let label = "插件任务日志";
+                        let font = FontId::proportional(12.5);
+                        let text_w = ui
+                            .painter()
+                            .layout_no_wrap(label.to_owned(), font.clone(), theme::text(dark))
+                            .size()
+                            .x;
+                        let toggle_w = 4.0 + 13.0 + 6.0 + text_w + 2.0 + 12.0 + 4.0;
+                        let (toggle, toggle_resp) =
+                            ui.allocate_exact_size(egui::vec2(toggle_w, 28.0), Sense::click());
+                        if toggle_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            ui.painter()
+                                .rect_filled(toggle, 6.0, theme::table_hover(dark));
+                        }
+                        crate::download::paint_icon(
+                            ui.painter(),
+                            Rect::from_min_size(
+                                pos2(toggle.left() + 4.0, toggle.center().y - 6.5),
+                                egui::vec2(13.0, 13.0),
+                            ),
+                            crate::download::Icon::Terminal,
+                            theme::text(dark),
+                        );
+                        ui.painter().text(
+                            pos2(toggle.left() + 4.0 + 13.0 + 6.0, toggle.center().y),
+                            Align2::LEFT_CENTER,
+                            label,
+                            font,
+                            theme::text(dark),
+                        );
+                        crate::download::paint_icon(
+                            ui.painter(),
+                            Rect::from_min_size(
+                                pos2(toggle.right() - 4.0 - 12.0, toggle.center().y - 6.0),
+                                egui::vec2(12.0, 12.0),
+                            ),
+                            if *collapsed {
+                                crate::download::Icon::ChevronRight
+                            } else {
+                                crate::download::Icon::ChevronDown
+                            },
+                            theme::text3(dark),
+                        );
+                        if toggle_resp.clicked() {
+                            *collapsed = !*collapsed;
+                        }
+
+                        // 状态胶囊
+                        let pill_font = FontId::proportional(11.0);
+                        let pill_text_w = ui
+                            .painter()
+                            .layout_no_wrap(status_label.to_owned(), pill_font.clone(), status_fg)
+                            .size()
+                            .x;
+                        let (pill, _) = ui.allocate_exact_size(
+                            egui::vec2(pill_text_w + 16.0, 20.0),
+                            Sense::hover(),
+                        );
+                        ui.painter().rect_filled(pill, 10.0, status_bg);
+                        ui.painter().rect_stroke(
+                            pill,
+                            10.0,
+                            Stroke::new(1.0_f32, status_border),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            pill.center(),
+                            Align2::CENTER_CENTER,
+                            status_label,
+                            pill_font,
+                            status_fg,
+                        );
+
+                        let mut clear = false;
+                        let mut cancel = false;
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if crate::download::icon_text_button(
+                                ui,
+                                "清空日志",
+                                None,
+                                crate::download::BtnKind::Subtle,
+                                false,
+                                true,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                clear = true;
+                            }
+                            if manager.busy
+                                && manager.can_cancel()
+                                && crate::download::icon_text_button(
+                                    ui,
+                                    "取消操作",
+                                    Some(crate::download::Icon::X),
+                                    crate::download::BtnKind::Subtle,
+                                    false,
+                                    true,
+                                    true,
                                 )
-                                .wrap(),
-                            );
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                            if manager.busy && !manager.searching {
+                                let percent = manager
+                                    .progress
+                                    .as_deref()
+                                    .and_then(plugins::progress_percent)
+                                    .unwrap_or(0);
+                                plugin_progress_inline(ui, percent);
+                            }
+                        });
+                        if cancel {
+                            manager.cancel_git();
+                        }
+                        if clear {
+                            manager.output.clear();
+                            manager.outcome = None;
+                            manager.progress = None;
+                            if !manager.busy && !manager.searching {
+                                manager.message = None;
+                            }
                         }
                     });
-            });
-    }
+                });
+            if !*collapsed {
+                hairline(ui);
+                let mut lines: Vec<(String, egui::Color32)> = Vec::new();
+                for line in &manager.output {
+                    lines.push((line.clone(), theme::plugin_log_text(dark)));
+                }
+                if manager.busy && !manager.searching {
+                    if let Some(progress) = &manager.progress {
+                        lines.push((progress.clone(), theme::plugin_log_text(dark)));
+                    } else if let Some(status) = plugin_status_message(manager) {
+                        lines.push((status.to_owned(), theme::plugin_log_text(dark)));
+                    }
+                }
+                if !manager.busy {
+                    if let Some(outcome) = &manager.outcome {
+                        let (prefix, color) = match outcome.kind {
+                            plugins::OutcomeKind::Success => ("[完成] ", theme::success(dark)),
+                            plugins::OutcomeKind::Failed => ("[失败] ", theme::danger(dark)),
+                            plugins::OutcomeKind::Cancelled => ("[取消] ", theme::warning(dark)),
+                        };
+                        lines.push((format!("{prefix}{}", outcome.message), color));
+                    } else if let Some(status) = plugin_status_message(manager) {
+                        lines.push((format!("[失败] {status}"), theme::danger(dark)));
+                    }
+                }
+                if lines.is_empty() {
+                    lines.push((
+                        "[就绪] 等待插件操作。单次仅允许一个插件任务运行。".to_owned(),
+                        theme::plugin_log_text(dark),
+                    ));
+                }
+                egui::Frame::new()
+                    .fill(theme::plugin_log_bg(dark))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("plugin_log_scroll")
+                            .max_height(116.0)
+                            .auto_shrink([false, true])
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for (line, color) in &lines {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(line)
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(*color),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            });
+                    });
+            }
+        });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1291,13 +1801,6 @@ impl InstalledSort {
             self.descending = true;
         }
     }
-
-    fn label(self, column: PluginSortColumn, title: &str) -> String {
-        if self.column != column {
-            return title.to_owned();
-        }
-        format!("{title} {}", if self.descending { "▼" } else { "▲" })
-    }
 }
 
 fn sort_installed_plugins(plugins: &mut [&plugins::Plugin], sort: InstalledSort) {
@@ -1314,18 +1817,25 @@ fn sort_installed_plugins(plugins: &mut [&plugins::Plugin], sort: InstalledSort)
     });
 }
 
-const INSTALLED_CELL_MARGIN_X: f32 = 14.0;
-const INSTALLED_CELL_MARGIN_Y: f32 = 6.0;
-const INSTALLED_CELL_STROKE: f32 = 0.5;
-const INSTALLED_HEADER_HEIGHT: f32 = 40.0;
-const INSTALLED_CELL_HEIGHT: f32 = 36.0;
+const INSTALLED_HEADER_HEIGHT: f32 = 34.0;
+const INSTALLED_ROW_HEIGHT: f32 = 52.0;
 
-fn installed_cell_chrome() -> f32 {
-    2.0 * (INSTALLED_CELL_MARGIN_X + INSTALLED_CELL_STROKE)
-}
-
-fn installed_cell_content_width(column_width: f32) -> f32 {
-    (column_width - installed_cell_chrome()).max(40.0)
+/// 已安装插件表格列宽（名称 / 修改时间 / 操作）。列宽总和小于可用宽度时由“名称”列吸收，
+/// 使表格铺满卡片且不出现横向滚动条；超出时保持用户列宽并允许横向滚动。
+fn installed_table_layout(columns: &[f32; 3], available: f32) -> ([f32; 3], f32) {
+    let mut widths = [0.0_f32; 3];
+    let mut total = 0.0_f32;
+    for (index, column) in columns.iter().enumerate() {
+        let width = column.clamp(64.0, 1000.0);
+        widths[index] = width;
+        total += width;
+    }
+    let fit = (available - 1.0).max(0.0);
+    if total < fit {
+        widths[0] += fit - total;
+        total = fit;
+    }
+    (widths, total)
 }
 
 fn installed_widths_setting(widths: [f32; 3]) -> [u16; 3] {
@@ -1409,9 +1919,8 @@ fn uninstall_confirm_modal(ctx: &egui::Context, name: &str, busy: bool) -> Unins
     choice
 }
 
-/// Renders the installed plugin table. Cell widths are derived from the column
-/// widths minus each cell's margins and stroke, so the header and body line up
-/// and the row background stays uniform (no zebra stripes).
+/// 已安装插件表格：仿设计稿的表格卡片内容（表头 + 分隔行，无网格边框）。
+/// 名称 / 修改时间 / 操作三列宽度来自设置，可拖动表头分隔线调整。
 fn installed_plugins_table(
     ui: &mut egui::Ui,
     list: &[plugins::Plugin],
@@ -1419,159 +1928,295 @@ fn installed_plugins_table(
     column_widths: &mut [f32; 3],
     busy: bool,
 ) -> InstalledTableAction {
+    use egui::{pos2, Align2, FontId, Rect, Sense, Stroke};
+    let dark = ui.visuals().dark_mode;
     let mut ordered_plugins: Vec<_> = list.iter().collect();
     sort_installed_plugins(&mut ordered_plugins, *sort);
-    let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let mut action = InstalledTableAction::None;
+    let available = ui.available_width();
+    let (widths, total) = installed_table_layout(column_widths, available);
 
     egui::ScrollArea::both()
         .id_salt("installed_plugins_table_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.set_min_width(column_widths.iter().sum::<f32>());
-            egui::Grid::new("installed_plugins_table")
-                .spacing(egui::vec2(0.0, 0.0))
-                .show(ui, |ui| {
-                    for (index, (column, title)) in [
-                        (Some(PluginSortColumn::Name), "名称"),
-                        (Some(PluginSortColumn::Modified), "修改时间"),
-                        (None, "操作"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let response = if let Some(column) = column {
-                            let label = sort.label(column, title);
-                            crate::resizable_table_header(
-                                ui,
-                                &label,
-                                &mut column_widths[index],
-                                ("installed", index),
-                                INSTALLED_HEADER_HEIGHT,
-                            )
-                        } else {
-                            crate::resizable_table_header(
-                                ui,
-                                title,
-                                &mut column_widths[index],
-                                ("installed", index),
-                                INSTALLED_HEADER_HEIGHT,
-                            )
-                        };
-                        if let Some(column) = column {
-                            if response.clicked() {
-                                sort.click(column);
-                            }
-                        }
-                    }
-                    ui.end_row();
+            ui.set_min_width(total);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
-                    for plugin in ordered_plugins {
-                        let name_width = installed_cell_content_width(column_widths[0]);
-                        egui::Frame::new()
-                            .stroke(egui::Stroke::new(INSTALLED_CELL_STROKE, border))
-                            .inner_margin(egui::Margin::symmetric(
-                                INSTALLED_CELL_MARGIN_X as i8,
-                                INSTALLED_CELL_MARGIN_Y as i8,
-                            ))
-                            .show(ui, |ui| {
-                                ui.set_width(name_width);
-                                ui.set_min_height(INSTALLED_CELL_HEIGHT);
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&plugin.name).strong(),
-                                            )
-                                            .truncate(),
-                                        );
-                                    },
-                                );
-                            });
-                        let modified_width = installed_cell_content_width(column_widths[1]);
-                        egui::Frame::new()
-                            .stroke(egui::Stroke::new(INSTALLED_CELL_STROKE, border))
-                            .inner_margin(egui::Margin::symmetric(
-                                INSTALLED_CELL_MARGIN_X as i8,
-                                INSTALLED_CELL_MARGIN_Y as i8,
-                            ))
-                            .show(ui, |ui| {
-                                ui.set_width(modified_width);
-                                ui.set_min_height(INSTALLED_CELL_HEIGHT);
-                                let (cell_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(modified_width, INSTALLED_CELL_HEIGHT),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().text(
-                                    cell_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    plugin
-                                        .modified
-                                        .map(format_modified_time)
-                                        .unwrap_or_else(|| "—".into()),
-                                    egui::TextStyle::Body.resolve(ui.style()),
-                                    ui.visuals().text_color(),
-                                );
-                            });
-                        let action_width = installed_cell_content_width(column_widths[2]);
-                        egui::Frame::new()
-                            .stroke(egui::Stroke::new(INSTALLED_CELL_STROKE, border))
-                            .inner_margin(egui::Margin::symmetric(
-                                INSTALLED_CELL_MARGIN_X as i8,
-                                INSTALLED_CELL_MARGIN_Y as i8,
-                            ))
-                            .show(ui, |ui| {
-                                ui.set_width(action_width);
-                                ui.set_min_height(INSTALLED_CELL_HEIGHT);
-                                ui.spacing_mut().interact_size.y = 30.0;
-                                ui.spacing_mut().button_padding.y = 4.0;
-                                ui.horizontal_centered(|ui| {
-                                    if ui.button("打开目录").clicked() {
-                                        let _ = std::process::Command::new("explorer.exe")
-                                            .arg(&plugin.path)
-                                            .spawn();
-                                    }
-                                    if ui
-                                        .add_enabled(!busy && plugin.git, egui::Button::new("更新"))
-                                        .clicked()
-                                    {
-                                        action = InstalledTableAction::Update((*plugin).clone());
-                                    }
-                                    let has_requirements = plugin.requirements.iter().any(|path| {
-                                        path.file_name()
-                                            .is_some_and(|name| name == "requirements.txt")
-                                    });
-                                    if ui
-                                        .add_enabled(
-                                            !busy && has_requirements,
-                                            egui::Button::new("依赖"),
-                                        )
-                                        .clicked()
-                                    {
-                                        action = InstalledTableAction::InstallDependencies(
-                                            (*plugin).clone(),
-                                        );
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            !busy,
-                                            egui::Button::new(
-                                                egui::RichText::new("卸载")
-                                                    .color(egui::Color32::from_rgb(180, 67, 67)),
-                                            ),
-                                        )
-                                        .clicked()
-                                    {
-                                        action = InstalledTableAction::RequestUninstall(
-                                            plugin.path.clone(),
-                                        );
-                                    }
-                                });
-                            });
-                        ui.end_row();
+            // 表头
+            let (header, _) =
+                ui.allocate_exact_size(egui::vec2(total, INSTALLED_HEADER_HEIGHT), Sense::hover());
+            ui.painter()
+                .rect_filled(header, 0.0, theme::table_header(dark));
+            ui.painter().line_segment(
+                [header.left_bottom(), header.right_bottom()],
+                Stroke::new(1.0_f32, theme::row_divider(dark)),
+            );
+            let title_font = FontId::proportional(12.0);
+            let indicator_font = FontId::proportional(10.0);
+            let mut cursor_x = header.left();
+            for index in 0..3 {
+                let cell = Rect::from_min_size(
+                    pos2(cursor_x, header.top()),
+                    egui::vec2(widths[index], INSTALLED_HEADER_HEIGHT),
+                );
+                cursor_x += widths[index];
+                let column = match index {
+                    0 => Some(PluginSortColumn::Name),
+                    1 => Some(PluginSortColumn::Modified),
+                    _ => None,
+                };
+                let title = match index {
+                    0 => "名称",
+                    1 => "修改时间",
+                    _ => "操作",
+                };
+                let sorted = column.is_some_and(|column| sort.column == column);
+                let title_color = if sorted {
+                    theme::text(dark)
+                } else {
+                    theme::table_header_text(dark)
+                };
+                let click = ui.interact(
+                    cell,
+                    ui.id().with(("installed_header", index)),
+                    Sense::click(),
+                );
+                if column.is_some() && click.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let title_w = ui
+                    .painter()
+                    .layout_no_wrap(title.to_owned(), title_font.clone(), title_color)
+                    .size()
+                    .x;
+                if index == 2 {
+                    ui.painter().text(
+                        pos2(cell.right() - 12.0, cell.center().y),
+                        Align2::RIGHT_CENTER,
+                        title,
+                        title_font.clone(),
+                        title_color,
+                    );
+                } else {
+                    ui.painter().text(
+                        pos2(cell.left() + 12.0, cell.center().y),
+                        Align2::LEFT_CENTER,
+                        title,
+                        title_font.clone(),
+                        title_color,
+                    );
+                    let indicator = if sorted {
+                        if sort.descending {
+                            "▼"
+                        } else {
+                            "▲"
+                        }
+                    } else {
+                        "↕"
+                    };
+                    ui.painter().text(
+                        pos2(cell.left() + 12.0 + title_w + 4.0, cell.center().y),
+                        Align2::LEFT_CENTER,
+                        indicator,
+                        indicator_font.clone(),
+                        if sorted {
+                            theme::accent_for(dark)
+                        } else {
+                            theme::text3(dark).gamma_multiply(0.75)
+                        },
+                    );
+                }
+                let grip =
+                    Rect::from_min_max(pos2(cell.right() - 6.0, cell.top()), cell.right_bottom());
+                let resize = ui.interact(
+                    grip,
+                    ui.id().with(("installed_resize", index)),
+                    Sense::drag(),
+                );
+                if resize.hovered() || resize.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+                }
+                if resize.dragged() {
+                    if resize.drag_started() {
+                        column_widths[index] = widths[index].round().clamp(64.0, 1000.0);
                     }
-                });
+                    let delta = ui.input(|input| input.pointer.delta().x);
+                    column_widths[index] = (column_widths[index] + delta).clamp(64.0, 1000.0);
+                } else if click.clicked() {
+                    if let Some(column) = column {
+                        sort.click(column);
+                    }
+                }
+            }
+
+            // 数据行
+            let last_index = ordered_plugins.len().saturating_sub(1);
+            for (row_index, plugin) in ordered_plugins.iter().enumerate() {
+                let plugin = *plugin;
+                let (row, response) =
+                    ui.allocate_exact_size(egui::vec2(total, INSTALLED_ROW_HEIGHT), Sense::hover());
+                if ui.is_rect_visible(row) {
+                    if response.hovered() {
+                        ui.painter().rect_filled(row, 0.0, theme::table_hover(dark));
+                    }
+                    if row_index != last_index {
+                        ui.painter().line_segment(
+                            [row.left_bottom(), row.right_bottom()],
+                            Stroke::new(1.0_f32, theme::row_divider(dark)),
+                        );
+                    }
+                    // 名称列：图标 + 名称 + 副标题
+                    let name_cell =
+                        Rect::from_min_size(row.left_top(), egui::vec2(widths[0], row.height()));
+                    crate::download::paint_icon(
+                        ui.painter(),
+                        Rect::from_min_size(
+                            pos2(name_cell.left() + 12.0, name_cell.center().y - 7.5),
+                            egui::vec2(15.0, 15.0),
+                        ),
+                        crate::download::Icon::Cube,
+                        theme::text3(dark),
+                    );
+                    let text_rect = Rect::from_min_max(
+                        pos2(name_cell.left() + 36.0, name_cell.top() + 8.0),
+                        pos2(name_cell.right() - 10.0, name_cell.bottom() - 6.0),
+                    );
+                    let has_requirements = plugin.requirements.iter().any(|path| {
+                        path.file_name()
+                            .is_some_and(|name| name == "requirements.txt")
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&plugin.name)
+                                    .strong()
+                                    .size(13.5)
+                                    .color(theme::text(dark)),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "{} · {}",
+                                    if plugin.git {
+                                        "Git 仓库"
+                                    } else {
+                                        "普通目录（不支持更新）"
+                                    },
+                                    if has_requirements {
+                                        "含 requirements.txt"
+                                    } else {
+                                        "无 requirements.txt"
+                                    }
+                                ))
+                                .size(11.5)
+                                .color(theme::text3(dark)),
+                            )
+                            .truncate(),
+                        );
+                    });
+
+                    // 修改时间列
+                    let modified_cell = Rect::from_min_size(
+                        pos2(name_cell.right(), row.top()),
+                        egui::vec2(widths[1], row.height()),
+                    );
+                    ui.painter().text(
+                        pos2(modified_cell.left() + 12.0, modified_cell.center().y),
+                        Align2::LEFT_CENTER,
+                        plugin
+                            .modified
+                            .map(format_modified_time)
+                            .unwrap_or_else(|| "—".into()),
+                        FontId::proportional(12.0),
+                        theme::text3(dark),
+                    );
+
+                    // 操作列
+                    let action_cell = Rect::from_min_size(
+                        pos2(modified_cell.right(), row.top()),
+                        egui::vec2(widths[2], row.height()),
+                    );
+                    let action_rect = Rect::from_min_max(
+                        pos2(action_cell.left(), action_cell.top()),
+                        pos2(action_cell.right() - 12.0, action_cell.bottom()),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(action_rect), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if crate::download::icon_text_button(
+                                ui,
+                                "卸载",
+                                Some(crate::download::Icon::Trash),
+                                crate::download::BtnKind::Subtle,
+                                false,
+                                !busy,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                action =
+                                    InstalledTableAction::RequestUninstall(plugin.path.clone());
+                            }
+                            if crate::download::icon_text_button(
+                                ui,
+                                "依赖",
+                                Some(crate::download::Icon::Terminal),
+                                crate::download::BtnKind::Subtle,
+                                false,
+                                !busy && has_requirements,
+                                false,
+                            )
+                            .on_hover_text(if has_requirements {
+                                "使用 pip 安装 requirements.txt"
+                            } else {
+                                "未找到 requirements.txt"
+                            })
+                            .clicked()
+                            {
+                                action = InstalledTableAction::InstallDependencies(plugin.clone());
+                            }
+                            if crate::download::icon_text_button(
+                                ui,
+                                "更新",
+                                Some(crate::download::Icon::Refresh),
+                                crate::download::BtnKind::Subtle,
+                                false,
+                                !busy && plugin.git,
+                                false,
+                            )
+                            .on_hover_text(if plugin.git {
+                                "git pull --ff-only"
+                            } else {
+                                "非 Git 仓库无法更新"
+                            })
+                            .clicked()
+                            {
+                                action = InstalledTableAction::Update(plugin.clone());
+                            }
+                            if crate::download::icon_text_button(
+                                ui,
+                                "打开目录",
+                                Some(crate::download::Icon::Folder),
+                                crate::download::BtnKind::Subtle,
+                                false,
+                                true,
+                                false,
+                            )
+                            .on_hover_text("打开插件目录")
+                            .clicked()
+                            {
+                                let _ = std::process::Command::new("explorer.exe")
+                                    .arg(&plugin.path)
+                                    .spawn();
+                            }
+                        });
+                    });
+                }
+            }
         });
     action
 }
@@ -2104,269 +2749,278 @@ impl eframe::App for App {
                         }
                     }
                 } else if self.page == Page::Plugins {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for (tab, label, count) in [
-                            (PluginTab::Search, "搜索插件", None),
-                            (PluginTab::Installed, "已安装插件", Some(installed_count)),
-                        ] {
-                            let selected = self.plugin_tab == tab;
-                            let text = match count {
-                                Some(n) => format!("{label}  {n}"),
-                                None => label.to_owned(),
-                            };
-                            if underline_tab(ui, &text, selected).clicked() {
-                                self.plugin_tab = tab;
-                            }
-                        }
-                    });
-                    hairline(ui);
-                    ui.add_space(10.0);
-                    ui.label(
-                        egui::RichText::new(if self.plugin_tab == PluginTab::Search {
-                            "按名称查找仓库，或直接输入 GitHub / GitLab 地址。"
-                        } else {
-                            "管理已发现的自定义节点、依赖和更新。"
-                        })
-                        .size(12.0)
-                        .color(theme::text3(dark)),
-                    );
-                    ui.add_space(10.0);
-                    if plugin_activity_visible(&self.plugin_manager) {
-                        let dark = ui.visuals().dark_mode;
-                        egui::TopBottomPanel::bottom("plugin_activity_panel")
-                            .show_separator_line(false)
-                            .frame(
-                                egui::Frame::new()
-                                    .fill(crate::theme::plugin_log_bg(dark))
-                                    .stroke(egui::Stroke::new(
-                                        1.0_f32,
-                                        crate::theme::plugin_log_border(dark),
-                                    ))
-                                    .corner_radius(10.0)
-                                    .inner_margin(egui::Margin::symmetric(14, 10)),
-                            )
-                            .default_height(260.0)
-                            .show_inside(ui, |ui| {
-                                plugin_activity_panel(ui, &mut self.plugin_manager);
-                            });
-                    }
-                    if self.plugin_tab == PluginTab::Search {
-                        egui::Frame::new()
-                            .fill(theme::surface(dark))
-                            .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
-                            .corner_radius(10.0)
-                            .inner_margin(egui::Margin::symmetric(12, 12))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    plugin_search_field(ui, &mut self.plugin_manager.query);
-                                    if ui
-                                        .add_enabled(
-                                            !self.plugin_manager.busy,
-                                            egui::Button::new(
-                                                egui::RichText::new("搜索仓库")
-                                                    .color(egui::Color32::WHITE),
-                                            )
-                                            .fill(theme::accent_for(dark))
-                                            .min_size(egui::vec2(104.0, 42.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.plugin_manager.search();
-                                    }
-                                });
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new(
-                                        "仅支持 https 的 GitHub / GitLab 仓库；安装依赖使用 python -m pip install -r requirements.txt。",
-                                    )
-                                    .size(11.5)
-                                    .color(theme::text3(dark)),
-                                );
-                            });
-                        if self.plugin_manager.searching {
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(egui::RichText::new("正在搜索插件…").weak());
-                            });
-                        }
-                        let mut install = None;
-                        if !self.plugin_manager.results.is_empty() {
-                            let action = plugin_search_results_list(
-                                ui,
-                                &self.plugin_manager.results,
-                                !self.plugin_manager.busy,
-                            );
-                            if let Some(url) = action.open_link {
-                                open_external_url(ui.ctx(), &url);
-                            }
-                            install = action.install;
-                        } else if !self.plugin_manager.busy
-                            && !self.plugin_manager.query.trim().is_empty()
-                            && self
-                                .plugin_manager
-                                .message
-                                .as_deref()
-                                .is_none_or(is_plugin_search_summary)
-                        {
+                    let dark = ui.visuals().dark_mode;
+                    let root = std::path::PathBuf::from(&self.settings.comfy_root);
+
+                    // 底部日志卡片：固定在页面底部，始终可见。
+                    let log_id = egui::Id::new("plugin_log_collapsed");
+                    let mut log_collapsed = ui
+                        .ctx()
+                        .data(|data| data.get_temp::<bool>(log_id))
+                        .unwrap_or(false);
+                    egui::TopBottomPanel::bottom("plugin_log_panel")
+                        .show_separator_line(false)
+                        .frame(
                             egui::Frame::new()
-                                .fill(theme::surface(dark))
-                                .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
-                                .corner_radius(10.0)
-                                .inner_margin(egui::Margin::symmetric(16, 12))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            egui::RichText::new("没有找到插件仓库")
-                                                .strong()
-                                                .color(theme::text(dark)),
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "试试更短的关键词，或粘贴仓库地址。",
-                                            )
-                                            .size(12.0)
-                                            .color(theme::text3(dark)),
-                                        );
-                                    });
-                                });
-                        }
-                        if let Some(url) = install {
-                            self.plugin_manager.install(
-                                std::path::Path::new(&self.settings.comfy_root),
-                                &url,
-                                self.settings
-                                    .auto_install_comfy_dependencies
-                                    .then(|| std::path::Path::new(&self.settings.comfy_python)),
-                            );
-                        }
-                    }
-                    if self.plugin_tab == PluginTab::Installed {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("已安装的自定义节点")
-                                    .strong()
-                                    .size(15.0)
-                                    .color(theme::text(dark)),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button("刷新列表").clicked() {
-                                        self.plugin_list = None;
-                                    }
-                                },
-                            );
+                                .fill(egui::Color32::TRANSPARENT)
+                                .inner_margin(egui::Margin {
+                                    left: 0,
+                                    right: 0,
+                                    top: 12,
+                                    bottom: 0,
+                                }),
+                        )
+                        .show_inside(ui, |ui| {
+                            plugin_log_card(ui, &mut self.plugin_manager, &mut log_collapsed);
                         });
-                        ui.add_space(10.0);
-                        if self.plugin_list.is_none() {
-                            self.plugin_list = Some(plugins::installed(std::path::Path::new(
-                                &self.settings.comfy_root,
-                            )));
-                        }
-                        match self.plugin_list.as_ref().unwrap() {
-                            Err(error) => {
-                                ui.label(error);
-                                if ui.button("前往设置").clicked() {
-                                    self.page = Page::Settings;
-                                }
-                            }
-                            Ok(list) if list.is_empty() => {
-                                plugin_empty_state(ui);
-                            }
-                            Ok(list) => {
-                                let action = installed_plugins_table(
-                                    ui,
-                                    list,
-                                    &mut self.installed_sort,
-                                    &mut self.installed_widths,
-                                    self.plugin_manager.busy,
-                                );
-                                match action {
-                                    InstalledTableAction::None => {}
-                                    InstalledTableAction::Update(plugin) => {
-                                        self.plugin_pending_action = Some(PendingPluginAction {
-                                            kind: PluginActionKind::Update,
-                                            plugin: plugin.name.clone(),
-                                        });
-                                        self.plugin_manager.update(&plugin);
-                                        settle_plugin_action(
-                                            &mut self.plugin_pending_action,
-                                            &self.plugin_manager,
-                                            &mut self.plugin_notice,
-                                        );
-                                    }
-                                    InstalledTableAction::InstallDependencies(plugin) => {
-                                        self.plugin_pending_action = Some(PendingPluginAction {
-                                            kind: PluginActionKind::Dependencies,
-                                            plugin: plugin.name.clone(),
-                                        });
-                                        self.plugin_manager.install_dependencies(
-                                            std::path::Path::new(&self.settings.comfy_python),
-                                            &plugin,
-                                        );
-                                        settle_plugin_action(
-                                            &mut self.plugin_pending_action,
-                                            &self.plugin_manager,
-                                            &mut self.plugin_notice,
-                                        );
-                                    }
-                                    InstalledTableAction::RequestUninstall(path) => {
-                                        self.pending_uninstall = Some(path);
-                                    }
-                                }
-                                if let Some(path) = self.pending_uninstall.clone() {
-                                    let name = list
-                                        .iter()
-                                        .find(|plugin| plugin.path == path)
-                                        .map(|plugin| plugin.name.clone());
-                                    match name {
-                                        None => self.pending_uninstall = None,
-                                        Some(name) => match uninstall_confirm_modal(
-                                            ui.ctx(),
-                                            &name,
-                                            self.plugin_manager.busy,
-                                        ) {
-                                            UninstallDialogChoice::None => {}
-                                            UninstallDialogChoice::Cancel => {
-                                                self.pending_uninstall = None;
-                                            }
-                                            UninstallDialogChoice::Confirm => {
-                                                self.pending_uninstall = None;
-                                                self.plugin_pending_action =
-                                                    Some(PendingPluginAction {
-                                                        kind: PluginActionKind::Uninstall,
-                                                        plugin: name.clone(),
-                                                    });
-                                                self.plugin_manager.uninstall(
-                                                    std::path::Path::new(
-                                                        &self.settings.comfy_root,
-                                                    ),
-                                                    &path,
-                                                );
-                                                settle_plugin_action(
-                                                    &mut self.plugin_pending_action,
-                                                    &self.plugin_manager,
-                                                    &mut self.plugin_notice,
-                                                );
-                                            }
-                                        },
-                                    }
-                                }
-                                let widths = installed_widths_setting(self.installed_widths);
-                                if widths != self.settings.installed_widths {
-                                    self.settings.installed_widths = widths;
-                                    if let Err(error) = self.settings.save() {
-                                        settings::log(&format!(
-                                            "保存插件表格列宽失败：{error}"
-                                        ));
-                                    }
-                                }
-                            }
-                        }
+                    ui.ctx().data_mut(|data| data.insert_temp(log_id, log_collapsed));
+
+                    // 搜索卡片
+                    plugin_search_card(ui, &mut self.plugin_manager);
+                    ui.add_space(12.0);
+
+                    if self.plugin_list.is_none() {
+                        self.plugin_list = Some(plugins::installed(&root));
                     }
+                    let installed_count = match self.plugin_list.as_ref() {
+                        Some(Ok(list)) => list.len(),
+                        _ => 0,
+                    };
+                    let meta = if self.plugin_tab == PluginTab::Search {
+                        if self.plugin_manager.searching {
+                            "正在搜索…".to_owned()
+                        } else if !self.plugin_manager.results.is_empty() {
+                            format!("找到 {} 个仓库", self.plugin_manager.results.len())
+                        } else if self
+                            .plugin_manager
+                            .message
+                            .as_deref()
+                            .is_some_and(is_plugin_search_summary)
+                        {
+                            self.plugin_manager.message.clone().unwrap_or_default()
+                        } else if self.plugin_manager.query.trim().is_empty() {
+                            "等待搜索".to_owned()
+                        } else {
+                            "找到 0 个仓库".to_owned()
+                        }
+                    } else {
+                        format!("已安装 {installed_count} 个插件")
+                    };
+                    let previous_tab = self.plugin_tab;
+                    plugin_mode_bar(ui, &mut self.plugin_tab, installed_count, &meta);
+                    if self.plugin_tab == PluginTab::Installed
+                        && previous_tab != PluginTab::Installed
+                    {
+                        self.plugin_list = None;
+                    }
+                    ui.add_space(12.0);
+
+                    let install_dir = plugins::comfy_directory(&root)
+                        .unwrap_or_else(|| root.join("custom_nodes"));
+                    let install_dir_text = install_dir.display().to_string();
+                    let python_configured = !self.settings.comfy_python.trim().is_empty();
+                    let results_count = if self.plugin_manager.searching {
+                        0
+                    } else {
+                        self.plugin_manager.results.len()
+                    };
+                    let tab = self.plugin_tab;
+                    let available = ui.available_size();
+
+                    egui::Frame::new()
+                        .fill(theme::surface(dark))
+                        .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
+                        .corner_radius(12.0)
+                        .show(ui, |ui| {
+                            ui.set_min_size(available);
+                            ui.set_width(available.x);
+                            egui::TopBottomPanel::bottom("plugin_table_footer")
+                                .show_separator_line(true)
+                                .frame(
+                                    egui::Frame::new()
+                                        .fill(theme::surface2(dark))
+                                        .corner_radius(egui::CornerRadius {
+                                            nw: 0,
+                                            ne: 0,
+                                            sw: 12,
+                                            se: 12,
+                                        })
+                                        .inner_margin(egui::Margin::symmetric(14, 10)),
+                                )
+                                .show_inside(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    match tab {
+                                        PluginTab::Search => plugin_search_footer(
+                                            ui,
+                                            results_count,
+                                            installed_count,
+                                            &install_dir_text,
+                                        ),
+                                        PluginTab::Installed => plugin_installed_footer(
+                                            ui,
+                                            installed_count,
+                                            &install_dir_text,
+                                            python_configured,
+                                        ),
+                                    }
+                                });
+                            match tab {
+                                PluginTab::Search => {
+                                    let installed_plugins: Vec<plugins::Plugin> =
+                                        match self.plugin_list.as_ref() {
+                                            Some(Ok(list)) => list.clone(),
+                                            _ => Vec::new(),
+                                        };
+                                    let action = plugin_search_content(
+                                        ui,
+                                        &mut self.plugin_manager,
+                                        &installed_plugins,
+                                    );
+                                    if let Some(url) = action.open_link {
+                                        open_external_url(ui.ctx(), &url);
+                                    }
+                                    if let Some(url) = action.install {
+                                        self.plugin_manager.install(
+                                            &root,
+                                            &url,
+                                            self.settings.auto_install_comfy_dependencies.then(
+                                                || {
+                                                    std::path::Path::new(
+                                                        &self.settings.comfy_python,
+                                                    )
+                                                },
+                                            ),
+                                        );
+                                    }
+                                }
+                                PluginTab::Installed => {
+                                    if self.plugin_list.is_none() {
+                                        self.plugin_list = Some(plugins::installed(&root));
+                                    }
+                                    match self.plugin_list.as_ref().unwrap() {
+                                        Err(error) => {
+                                            let error = error.clone();
+                                            ui.vertical_centered(|ui| {
+                                                plugin_empty_state(
+                                                    ui,
+                                                    "无法读取插件目录",
+                                                    &error,
+                                                );
+                                                if ui.button("前往设置").clicked() {
+                                                    self.page = Page::Settings;
+                                                }
+                                                ui.add_space(8.0);
+                                            });
+                                        }
+                                        Ok(list) if list.is_empty() => {
+                                            plugin_empty_state(
+                                                ui,
+                                                "还没有已安装插件",
+                                                "在“搜索插件”中安装第一个自定义节点，或前往设置检查 ComfyUI 目录。",
+                                            );
+                                        }
+                                        Ok(list) => {
+                                            let action = installed_plugins_table(
+                                                ui,
+                                                list,
+                                                &mut self.installed_sort,
+                                                &mut self.installed_widths,
+                                                self.plugin_manager.busy,
+                                            );
+                                            match action {
+                                                InstalledTableAction::None => {}
+                                                InstalledTableAction::Update(plugin) => {
+                                                    self.plugin_pending_action =
+                                                        Some(PendingPluginAction {
+                                                            kind: PluginActionKind::Update,
+                                                            plugin: plugin.name.clone(),
+                                                        });
+                                                    self.plugin_manager.update(&plugin);
+                                                    settle_plugin_action(
+                                                        &mut self.plugin_pending_action,
+                                                        &self.plugin_manager,
+                                                        &mut self.plugin_notice,
+                                                    );
+                                                }
+                                                InstalledTableAction::InstallDependencies(
+                                                    plugin,
+                                                ) => {
+                                                    self.plugin_pending_action =
+                                                        Some(PendingPluginAction {
+                                                            kind: PluginActionKind::Dependencies,
+                                                            plugin: plugin.name.clone(),
+                                                        });
+                                                    self.plugin_manager.install_dependencies(
+                                                        std::path::Path::new(
+                                                            &self.settings.comfy_python,
+                                                        ),
+                                                        &plugin,
+                                                    );
+                                                    settle_plugin_action(
+                                                        &mut self.plugin_pending_action,
+                                                        &self.plugin_manager,
+                                                        &mut self.plugin_notice,
+                                                    );
+                                                }
+                                                InstalledTableAction::RequestUninstall(
+                                                    path,
+                                                ) => {
+                                                    self.pending_uninstall = Some(path);
+                                                }
+                                            }
+                                            if let Some(path) = self.pending_uninstall.clone() {
+                                                let name = list
+                                                    .iter()
+                                                    .find(|plugin| plugin.path == path)
+                                                    .map(|plugin| plugin.name.clone());
+                                                match name {
+                                                    None => self.pending_uninstall = None,
+                                                    Some(name) => match uninstall_confirm_modal(
+                                                        ui.ctx(),
+                                                        &name,
+                                                        self.plugin_manager.busy,
+                                                    ) {
+                                                        UninstallDialogChoice::None => {}
+                                                        UninstallDialogChoice::Cancel => {
+                                                            self.pending_uninstall = None;
+                                                        }
+                                                        UninstallDialogChoice::Confirm => {
+                                                            self.pending_uninstall = None;
+                                                            self.plugin_pending_action =
+                                                                Some(PendingPluginAction {
+                                                                    kind: PluginActionKind::Uninstall,
+                                                                    plugin: name.clone(),
+                                                                });
+                                                            self.plugin_manager.uninstall(
+                                                                std::path::Path::new(
+                                                                    &self.settings.comfy_root,
+                                                                ),
+                                                                &path,
+                                                            );
+                                                            settle_plugin_action(
+                                                                &mut self.plugin_pending_action,
+                                                                &self.plugin_manager,
+                                                                &mut self.plugin_notice,
+                                                            );
+                                                        }
+                                                    },
+                                                }
+                                            }
+                                            let widths =
+                                                installed_widths_setting(self.installed_widths);
+                                            if widths != self.settings.installed_widths {
+                                                self.settings.installed_widths = widths;
+                                                if let Err(error) = self.settings.save() {
+                                                    settings::log(&format!(
+                                                        "保存插件表格列宽失败：{error}"
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        });
                 } else if self.page == Page::Settings {
                     self.plugin_manager.git_proxy = self.settings.git_proxy_enabled
                         .then(|| self.settings.git_proxy.trim().to_owned())
@@ -2936,35 +3590,159 @@ mod tests {
     }
 
     #[test]
-    fn plugin_empty_state_renders() {
+    fn plugin_search_card_and_mode_bar_match_mock_copy() {
         let ctx = egui::Context::default();
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, plugin_empty_state);
-        });
-        assert!(!output.shapes.is_empty());
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut manager = plugins::Manager::default();
+        let mut tab = PluginTab::Search;
+        let run =
+            |events: Vec<egui::Event>, manager: &mut plugins::Manager, tab: &mut PluginTab| {
+                let mut output = None;
+                for _ in 0..2 {
+                    output = Some(ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            events: events.clone(),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                plugin_search_card(ui, manager);
+                                plugin_mode_bar(ui, tab, 4, "等待搜索");
+                            });
+                        },
+                    ));
+                }
+                output.unwrap()
+            };
+        let output = run(Vec::new(), &mut manager, &mut tab);
+        let text = rendered_text(&output);
+        for needle in [
+            "搜索",
+            "仅允许 https 的 GitHub / GitLab 仓库；安装依赖仅执行 python -m pip install -r requirements.txt。",
+            "搜索插件",
+            "已安装插件",
+            "4",
+            "等待搜索",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in {text:?}");
+        }
+        let installed_tab = text_center(&output, "已安装插件").expect("installed tab rendered");
+        for events in pointer_click_events(installed_tab) {
+            let _ = run(events, &mut manager, &mut tab);
+        }
+        assert!(matches!(tab, PluginTab::Installed));
+        let search_tab = text_center(&output, "搜索插件").expect("search tab rendered");
+        for events in pointer_click_events(search_tab) {
+            let _ = run(events, &mut manager, &mut tab);
+        }
+        assert!(matches!(tab, PluginTab::Search));
     }
 
     #[test]
-    fn plugin_repository_row_renders_repository_details_and_action() {
+    fn plugin_search_content_renders_empty_and_searching_states() {
         let ctx = egui::Context::default();
-        let repo = plugins::Repository {
-            name: "sample/custom-node".into(),
-            url: "https://github.com/sample/custom-node".into(),
-            description: "A ComfyUI custom node repository".into(),
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let render = |manager: &mut plugins::Manager| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = plugin_search_content(ui, manager, &[]);
+                    });
+                },
+            )
         };
+        let mut manager = plugins::Manager::default();
+        let text = rendered_text(&render(&mut manager));
+        assert!(
+            text.contains("搜索 ComfyUI 插件"),
+            "initial state missing: {text:?}"
+        );
+
+        manager.query = "nothing".into();
+        let text = rendered_text(&render(&mut manager));
+        assert!(
+            text.contains("未找到相关插件"),
+            "empty search result missing: {text:?}"
+        );
+        assert!(text.contains("nothing"), "query should be echoed: {text:?}");
+
+        manager.searching = true;
+        manager.busy = true;
+        let text = rendered_text(&render(&mut manager));
+        assert!(
+            text.contains("正在并发搜索 GitHub 与 GitLab…"),
+            "searching state missing: {text:?}"
+        );
+
+        manager.searching = false;
+        manager.busy = false;
+        manager.message = Some("无法连接仓库服务器".into());
+        let text = rendered_text(&render(&mut manager));
+        assert!(
+            text.contains("无法搜索插件仓库"),
+            "error title missing: {text:?}"
+        );
+        assert!(
+            text.contains("无法连接仓库服务器"),
+            "error detail missing: {text:?}"
+        );
+    }
+
+    #[test]
+    fn plugin_table_footers_render_mock_copy() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    plugin_search_footer(ui, 5, 4, "D:\\ComfyUI\\custom_nodes");
+                    plugin_installed_footer(ui, 4, "D:\\ComfyUI\\custom_nodes", true);
+                    plugin_installed_footer(ui, 0, "D:\\ComfyUI\\custom_nodes", false);
+                });
+            },
+        );
+        let text = rendered_text(&output);
+        for needle in [
+            "共 5 个仓库 · 已安装 4 个插件",
+            "安装位置：D:\\ComfyUI\\custom_nodes",
+            "已安装 4 个插件 · 扫描目录 D:\\ComfyUI\\custom_nodes",
+            "Python：已配置",
+            "Python：未配置",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in {text:?}");
+        }
+    }
+
+    #[test]
+    fn plugin_empty_state_renders() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let heading = plugin_search_results_heading(ui, 1);
-                assert!(heading.height() < 48.0);
-                let row_top = ui.cursor().top();
-                let action = plugin_repository_row(ui, &repo, true, false);
-                assert_eq!(action, PluginSearchAction::default());
-                assert!(ui.cursor().top() - row_top < 100.0);
+                plugin_empty_state(ui, "搜索 ComfyUI 插件", "输入关键词搜索仓库。");
             });
         });
         let text = rendered_text(&output);
-        assert!(text.contains("安装插件"), "install button missing");
-        assert!(text.contains("打开链接"), "open link button missing");
+        assert!(
+            text.contains("搜索 ComfyUI 插件"),
+            "title missing: {text:?}"
+        );
+        assert!(
+            text.contains("输入关键词搜索仓库。"),
+            "description missing: {text:?}"
+        );
     }
 
     #[test]
@@ -2986,7 +3764,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let result = plugin_repository_row(ui, &repo, true, false);
+                        let result = plugin_repository_row(ui, &repo, false, true);
                         if let Some(url) = &result.open_link {
                             open_external_url(ui.ctx(), url);
                         }
@@ -3055,143 +3833,12 @@ mod tests {
     }
 
     #[test]
-    fn plugin_search_results_fill_remaining_height() {
-        let ctx = egui::Context::default();
-        ctx.set_style(crate::theme::style(&ctx, false));
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
-        let results: Vec<plugins::Repository> = (0..8)
-            .map(|index| plugins::Repository {
-                name: format!("sample/repo-{index}"),
-                url: format!("https://github.com/sample/repo-{index}"),
-                description: "A ComfyUI custom node repository".into(),
-            })
-            .collect();
-        let mut output = None;
-        for _ in 0..2 {
-            output = Some(ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.add_space(4.0);
-                        let action = plugin_search_results_list(ui, &results, true);
-                        assert_eq!(action, PluginSearchAction::default());
-                    });
-                },
-            ));
-        }
-        let output = output.unwrap();
-        let text = rendered_text(&output);
-        assert!(text.contains("搜索结果"), "heading missing: {text:?}");
-        assert!(text.contains("8 个仓库"), "count missing: {text:?}");
-        let lowest_clip = output
-            .shapes
-            .iter()
-            .map(|clipped| clipped.clip_rect.max.y)
-            .fold(0.0_f32, f32::max);
-        assert!(
-            lowest_clip > 540.0,
-            "results list should extend to the bottom of the panel, got clip bottom {lowest_clip}"
-        );
-    }
-
-    #[test]
     fn plugin_search_field_keeps_text_inside_visible_outer_border() {
         let ctx = egui::Context::default();
-        let mut query = "repository".to_owned();
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let (field, frame) = plugin_search_field(ui, &mut query);
-                assert!(field.rect.left() - frame.left() >= 10.0);
-                assert!(frame.contains_rect(field.rect));
-            });
-        });
-        assert!(!output.shapes.is_empty());
-        let border = plugin_search_border();
-        assert_eq!(border.color, crate::theme::accent());
-        assert!(border.width >= 1.5);
-    }
-
-    #[test]
-    fn plugin_status_messages_keep_results_and_errors() {
-        let mut manager = plugins::Manager::default();
-        manager.message = Some("找到 3 个仓库".into());
-        assert_eq!(plugin_status_message(&manager), None);
-        assert!(!plugin_activity_visible(&manager));
-        manager.busy = true;
-        manager.searching = true;
-        manager.message = Some("正在搜索插件…".into());
-        assert_eq!(plugin_status_message(&manager), None);
-        assert!(
-            !plugin_activity_visible(&manager),
-            "searching should not show the task log panel"
-        );
-        manager.message = Some("正在执行 Git 操作…".into());
-        assert_eq!(plugin_status_message(&manager), Some("正在执行 Git 操作…"));
-        assert!(
-            plugin_activity_visible(&manager),
-            "searching flag without operation should not hide install tasks"
-        );
-        manager.searching = false;
-        assert!(plugin_activity_visible(&manager));
-        manager.busy = false;
-        manager.message = Some("插件已卸载".into());
-        assert_eq!(plugin_status_message(&manager), Some("插件已卸载"));
-        assert!(plugin_activity_visible(&manager));
-        manager.message = Some("操作失败：权限不足".into());
-        assert_eq!(plugin_status_message(&manager), Some("操作失败：权限不足"));
-        manager.message = None;
-        manager.outcome = Some(plugins::OperationOutcome {
-            kind: plugins::OutcomeKind::Success,
-            message: "插件下载成功".into(),
-        });
-        assert!(plugin_activity_visible(&manager));
-        let mut empty = plugins::Manager::default();
-        assert!(!plugin_activity_visible(&empty));
-        empty.output.push_back("Cloning into 'demo'...".into());
-        assert!(plugin_activity_visible(&empty));
-    }
-
-    #[test]
-    fn plugin_activity_panel_shows_success_and_failure_results() {
-        let ctx = egui::Context::default();
         ctx.set_style(crate::theme::style(&ctx, false));
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
-        let mut manager = plugins::Manager::default();
-        manager.outcome = Some(plugins::OperationOutcome {
-            kind: plugins::OutcomeKind::Success,
-            message: "插件下载成功".into(),
-        });
-        let mut output = None;
-        for _ in 0..2 {
-            output = Some(ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        plugin_activity_panel(ui, &mut manager);
-                    });
-                },
-            ));
-        }
-        let text = rendered_text(output.as_ref().unwrap());
-        assert!(
-            text.contains("插件任务日志"),
-            "panel heading missing: {text:?}"
-        );
-        assert!(
-            text.contains("成功：插件下载成功"),
-            "successful install result missing: {text:?}"
-        );
-
-        manager.outcome = Some(plugins::OperationOutcome {
-            kind: plugins::OutcomeKind::Failed,
-            message: "无法连接仓库服务器，请检查网络".into(),
-        });
+        let mut query = "repository".to_owned();
+        let mut field_rect = None;
         let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(screen),
@@ -3199,15 +3846,59 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    plugin_activity_panel(ui, &mut manager);
+                    let field = plugin_search_field(ui, &mut query, 420.0);
+                    field_rect = Some(field.rect);
                 });
             },
         );
-        let text = rendered_text(&output);
-        assert!(
-            text.contains("失败：无法连接仓库服务器，请检查网络"),
-            "failure reason missing: {text:?}"
+        let field_rect = field_rect.expect("search field rendered");
+        assert_eq!(field_rect.height(), 38.0);
+        let outer = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Rect(rect)
+                    if rect.stroke.width >= 0.9
+                        && (rect.rect.width() - 420.0).abs() < 1.0
+                        && (rect.rect.height() - 38.0).abs() < 1.0 =>
+                {
+                    Some((rect.rect, rect.stroke.color))
+                }
+                _ => None,
+            });
+        let (outer_rect, border) = outer.expect("outer input border rendered");
+        assert_eq!(
+            border,
+            crate::theme::border(false),
+            "outer border should use the default theme border"
         );
+        assert!(
+            field_rect.left() - outer_rect.left() >= 30.0,
+            "text should start after the search icon: field {field_rect:?}, outer {outer_rect:?}"
+        );
+        assert!(
+            outer_rect.contains_rect(field_rect),
+            "text should stay inside the outer border: field {field_rect:?}, outer {outer_rect:?}"
+        );
+    }
+
+    #[test]
+    fn plugin_status_messages_keep_results_and_errors() {
+        let mut manager = plugins::Manager::default();
+        manager.message = Some("找到 3 个仓库".into());
+        assert_eq!(plugin_status_message(&manager), None);
+        manager.busy = true;
+        manager.searching = true;
+        manager.message = Some("正在搜索插件…".into());
+        assert_eq!(plugin_status_message(&manager), None);
+        manager.message = Some("正在执行 Git 操作…".into());
+        assert_eq!(plugin_status_message(&manager), Some("正在执行 Git 操作…"));
+        manager.searching = false;
+        manager.busy = false;
+        manager.message = Some("插件已卸载".into());
+        assert_eq!(plugin_status_message(&manager), Some("插件已卸载"));
+        manager.message = Some("操作失败：权限不足".into());
+        assert_eq!(plugin_status_message(&manager), Some("操作失败：权限不足"));
     }
 
     #[test]
@@ -3339,49 +4030,6 @@ mod tests {
             last = run(events).1;
         }
         assert!(last, "confirm button should dismiss the notice");
-    }
-
-    #[test]
-    fn plugin_activity_panel_renders_progress_log_and_cancel() {
-        let ctx = egui::Context::default();
-        ctx.set_style(crate::theme::style(&ctx, false));
-        let mut manager = plugins::Manager::default();
-        manager.busy = true;
-        manager.message = Some("正在执行 Git 操作…".into());
-        manager.progress = Some("Receiving objects: 45% (9/20)".into());
-        manager.output.push_back("Cloning into 'demo'...".into());
-        manager.output.push_back("Receiving objects: 45%".into());
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
-        let mut output = None;
-        for _ in 0..2 {
-            output = Some(ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        plugin_activity_panel(ui, &mut manager);
-                    });
-                },
-            ));
-        }
-        let output = output.unwrap();
-        let text = rendered_text(&output);
-        for needle in [
-            "正在执行 Git 操作…",
-            "Receiving objects: 45% (9/20)",
-            "安装输出",
-            "Cloning into 'demo'...",
-        ] {
-            assert!(text.contains(needle), "missing {needle:?} in {text:?}");
-        }
-        let status = text_center(&output, "正在执行 Git 操作…").expect("status line rendered");
-        let log = text_center(&output, "Cloning into 'demo'...").expect("log line rendered");
-        assert!(
-            log.y > status.y,
-            "log should render below the status and progress area"
-        );
     }
 
     #[test]
@@ -3935,109 +4583,6 @@ mod tests {
         );
         assert_eq!(click(cancel, false), UninstallDialogChoice::Cancel);
         assert_eq!(click(confirm, false), UninstallDialogChoice::Confirm);
-    }
-
-    #[test]
-    fn installed_plugin_table_aligns_columns_without_zebra_stripes() {
-        let ctx = egui::Context::default();
-        ctx.set_style(crate::theme::style(&ctx, false));
-        let plugin = |name: &str, requirements: bool| plugins::Plugin {
-            name: name.into(),
-            path: std::path::PathBuf::from(name),
-            modified: Some(std::time::UNIX_EPOCH),
-            git: true,
-            requirements: if requirements {
-                vec![std::path::PathBuf::from("requirements.txt")]
-            } else {
-                Vec::new()
-            },
-        };
-        let list = vec![
-            plugin("short", false),
-            plugin(
-                "a-very-long-plugin-name-that-should-not-expand-the-column",
-                true,
-            ),
-        ];
-        let mut sort = InstalledSort {
-            column: PluginSortColumn::Name,
-            descending: false,
-        };
-        let mut widths = [340.0_f32, 190.0, 480.0];
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 500.0),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let action = installed_plugins_table(ui, &list, &mut sort, &mut widths, false);
-                    assert!(matches!(action, InstalledTableAction::None));
-                });
-            },
-        );
-
-        let stripe = crate::theme::table_stripe(false);
-        assert!(
-            !output.shapes.iter().any(|clipped| matches!(
-                &clipped.shape,
-                egui::epaint::Shape::Rect(rect) if rect.fill == stripe
-            )),
-            "installed plugin rows should share one background instead of zebra stripes"
-        );
-
-        let mut header = Vec::new();
-        let mut body = Vec::new();
-        for clipped in &output.shapes {
-            if let egui::epaint::Shape::Rect(rect) = &clipped.shape {
-                if rect.fill == crate::theme::table_header(false) && rect.stroke.width == 0.0 {
-                    header.push(rect.rect);
-                } else if (rect.stroke.width - INSTALLED_CELL_STROKE).abs() < 0.01
-                    && rect.fill == egui::Color32::TRANSPARENT
-                {
-                    body.push(rect.rect);
-                }
-            }
-        }
-        assert_eq!(header.len(), 3, "three header cells should render");
-        for cell in &header {
-            assert!(
-                (cell.height() - INSTALLED_HEADER_HEIGHT).abs() < 0.6,
-                "header background should fill the full header cell height: {cell:?}"
-            );
-        }
-        assert_eq!(body.len(), 3 * list.len(), "one cell per column per row");
-        header.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        body.sort_by(|a, b| {
-            a.top()
-                .total_cmp(&b.top())
-                .then(a.left().total_cmp(&b.left()))
-        });
-
-        for pair in header.windows(2) {
-            assert!(
-                (pair[0].right() - pair[1].left()).abs() < 0.6,
-                "header cells should touch without gaps: {header:?}"
-            );
-        }
-        let total = widths.iter().sum::<f32>();
-        assert!(
-            ((header[2].right() - header[0].left()) - total).abs() < 0.6,
-            "header width should match the column widths: {header:?}"
-        );
-        for row in body.chunks(3) {
-            for (column, cell) in row.iter().enumerate() {
-                assert!(
-                    (cell.left() - header[column].left()).abs() < 0.6
-                        && (cell.right() - header[column].right()).abs() < 0.6,
-                    "body cell should align with its header: cell {cell:?}, header {:?}",
-                    header[column]
-                );
-            }
-        }
     }
 
     #[test]

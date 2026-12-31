@@ -154,7 +154,7 @@ fn state_background(state: State, dark: bool) -> eframe::egui::Color32 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Icon {
+pub(crate) enum Icon {
     Download,
     List,
     Check,
@@ -167,9 +167,14 @@ enum Icon {
     Folder,
     Refresh,
     Grid,
+    Terminal,
+    External,
+    Cube,
+    ChevronDown,
+    ChevronRight,
 }
 
-fn paint_icon(
+pub(crate) fn paint_icon(
     painter: &eframe::egui::Painter,
     rect: eframe::egui::Rect,
     icon: Icon,
@@ -292,17 +297,79 @@ fn paint_icon(
                 painter.rect_stroke(cell, 1.5, Stroke::new(1.4_f32, color), StrokeKind::Inside);
             }
         }
+        Icon::Terminal => {
+            let outline = vec![
+                p(0.12, 0.18),
+                p(0.88, 0.18),
+                p(0.88, 0.82),
+                p(0.12, 0.82),
+                p(0.12, 0.18),
+            ];
+            painter.add(Shape::line(outline, stroke));
+            painter.add(Shape::line(
+                vec![p(0.26, 0.4), p(0.42, 0.52), p(0.26, 0.64)],
+                stroke,
+            ));
+            painter.line_segment([p(0.5, 0.66), p(0.7, 0.66)], stroke);
+        }
+        Icon::External => {
+            let outline = vec![p(0.14, 0.3), p(0.14, 0.86), p(0.7, 0.86), p(0.7, 0.68)];
+            painter.add(Shape::line(outline, stroke));
+            painter.line_segment([p(0.46, 0.54), p(0.86, 0.14)], stroke);
+            painter.add(Shape::line(
+                vec![p(0.62, 0.14), p(0.86, 0.14), p(0.86, 0.38)],
+                stroke,
+            ));
+        }
+        Icon::Cube => {
+            let top = p(0.5, 0.1);
+            let upper_left = p(0.12, 0.3);
+            let lower_left = p(0.12, 0.7);
+            let bottom = p(0.5, 0.9);
+            let lower_right = p(0.88, 0.7);
+            let upper_right = p(0.88, 0.3);
+            let center = p(0.5, 0.5);
+            painter.add(Shape::line(
+                vec![
+                    top,
+                    upper_left,
+                    lower_left,
+                    bottom,
+                    lower_right,
+                    upper_right,
+                    top,
+                ],
+                stroke,
+            ));
+            painter.add(Shape::line(vec![upper_left, center, upper_right], stroke));
+            painter.line_segment([center, bottom], stroke);
+        }
+        Icon::ChevronDown => {
+            painter.add(Shape::line(
+                vec![p(0.22, 0.38), p(0.5, 0.66), p(0.78, 0.38)],
+                stroke,
+            ));
+        }
+        Icon::ChevronRight => {
+            painter.add(Shape::line(
+                vec![p(0.38, 0.22), p(0.66, 0.5), p(0.38, 0.78)],
+                stroke,
+            ));
+        }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BtnKind {
+pub(crate) enum BtnKind {
     Ghost,
+    GhostSmall,
     Subtle,
     Segment,
+    Primary,
+    PrimarySmall,
 }
 
-fn icon_text_button(
+pub(crate) fn icon_text_button(
     ui: &mut eframe::egui::Ui,
     label: &str,
     icon: Option<Icon>,
@@ -311,12 +378,30 @@ fn icon_text_button(
     enabled: bool,
     danger: bool,
 ) -> eframe::egui::Response {
+    icon_text_button_sized(ui, label, icon, kind, active, enabled, danger, 0.0)
+}
+
+/// 与 [`icon_text_button`] 相同，但保证按钮至少为指定宽度（如搜索按钮）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn icon_text_button_sized(
+    ui: &mut eframe::egui::Ui,
+    label: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    active: bool,
+    enabled: bool,
+    danger: bool,
+    min_width: f32,
+) -> eframe::egui::Response {
     use eframe::egui::{pos2, Align2, CursorIcon, FontId, Rect, Sense, Stroke, StrokeKind, Vec2};
     let dark = ui.visuals().dark_mode;
     let (height, pad_x, font_size, gap, icon_size) = match kind {
         BtnKind::Ghost => (30.0, 11.0, 12.5, 6.0, 14.0),
+        BtnKind::GhostSmall => (28.0, 8.0, 12.0, 5.0, 13.0),
         BtnKind::Subtle => (28.0, 9.0, 12.0, 5.0, 13.0),
         BtnKind::Segment => (27.0, 9.0, 12.0, 5.0, 13.0),
+        BtnKind::Primary => (38.0, 15.0, 13.5, 6.0, 15.0),
+        BtnKind::PrimarySmall => (28.0, 8.0, 12.0, 5.0, 13.0),
     };
     let font = FontId::proportional(font_size);
     let measure_color = crate::theme::text(dark);
@@ -325,7 +410,7 @@ fn icon_text_button(
         .layout_no_wrap(label.to_owned(), font.clone(), measure_color)
         .size()
         .x;
-    let width = pad_x * 2.0 + text_width + icon.map_or(0.0, |_| icon_size + gap);
+    let width = (pad_x * 2.0 + text_width + icon.map_or(0.0, |_| icon_size + gap)).max(min_width);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -339,8 +424,19 @@ fn icon_text_button(
         return response;
     }
     let hovered = enabled && response.hovered();
-    let fg = if !enabled {
-        crate::theme::text3(dark).gamma_multiply(0.8)
+    let primary = matches!(kind, BtnKind::Primary | BtnKind::PrimarySmall);
+    let fg = if primary {
+        if enabled {
+            eframe::egui::Color32::WHITE
+        } else {
+            eframe::egui::Color32::from_rgba_unmultiplied(255, 255, 255, 150)
+        }
+    } else if !enabled {
+        if kind == BtnKind::GhostSmall {
+            crate::theme::text2(dark)
+        } else {
+            crate::theme::text3(dark).gamma_multiply(0.8)
+        }
     } else if danger {
         crate::theme::danger(dark)
     } else if kind == BtnKind::Segment && !active {
@@ -349,8 +445,10 @@ fn icon_text_button(
         crate::theme::text(dark)
     };
     match kind {
-        BtnKind::Ghost => {
-            let bg = if hovered && danger {
+        BtnKind::Ghost | BtnKind::GhostSmall => {
+            let bg = if !enabled {
+                crate::theme::surface2(dark)
+            } else if hovered && danger {
                 crate::theme::danger_soft(dark)
             } else if hovered {
                 crate::theme::surface2(dark)
@@ -365,6 +463,17 @@ fn icon_text_button(
             ui.painter().rect_filled(rect, 8.0, bg);
             ui.painter()
                 .rect_stroke(rect, 8.0, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+        }
+        BtnKind::Primary | BtnKind::PrimarySmall => {
+            let accent = crate::theme::accent_for(dark);
+            let fill = if !enabled {
+                crate::theme::accent_soft(dark)
+            } else if hovered {
+                accent.gamma_multiply(1.08)
+            } else {
+                accent
+            };
+            ui.painter().rect_filled(rect, 8.0, fill);
         }
         BtnKind::Subtle => {
             if hovered {
@@ -395,7 +504,8 @@ fn icon_text_button(
             }
         }
     }
-    let mut x = rect.left() + pad_x;
+    let content_width = pad_x * 2.0 + text_width + icon.map_or(0.0, |_| icon_size + gap);
+    let mut x = rect.center().x - content_width / 2.0 + pad_x;
     if let Some(icon) = icon {
         let icon_rect = Rect::from_min_size(
             pos2(x, rect.center().y - icon_size / 2.0),

@@ -179,7 +179,7 @@ fn default_main_widths() -> [u16; 3] {
 }
 
 fn default_installed_widths() -> [u16; 3] {
-    [340, 190, 480]
+    [300, 160, 380]
 }
 
 fn normalize_installed_widths(widths: &mut [u16; 3]) {
@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn installed_widths_restore_and_stay_in_range() {
         let mut settings = Settings::default();
-        assert_eq!(settings.installed_widths, [340, 190, 480]);
+        assert_eq!(settings.installed_widths, [300, 160, 380]);
         settings.installed_widths = [12, 260, 1500];
         let mut restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(restored.installed_widths, [64, 260, 1000]);
 
         let missing: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(missing.installed_widths, [340, 190, 480]);
+        assert_eq!(missing.installed_widths, [300, 160, 380]);
     }
 
     #[test]

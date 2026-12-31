@@ -49,6 +49,7 @@ fn pick(dark: bool, dark_color: Color32, light_color: Color32) -> Color32 {
 }
 
 /// 品牌强调色（暗色主题主色；主按钮、选中指示等使用）。
+#[cfg(test)]
 pub fn accent() -> Color32 {
     DARK_ACCENT
 }
