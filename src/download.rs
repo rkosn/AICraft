@@ -1261,6 +1261,7 @@ fn show_download_cards(
     row_rects: &mut Vec<(usize, eframe::egui::Rect)>,
     action: &mut Option<(usize, u8)>,
 ) {
+    use eframe::egui::{vec2, Align, Label, Layout, RichText, Sense, Vec2};
     let dark = ui.visuals().dark_mode;
     eframe::egui::ScrollArea::vertical()
         .id_salt("download_cards")
@@ -1270,15 +1271,17 @@ fn show_download_cards(
             ui.style_mut().interaction.selectable_labels = false;
             let pad = 12.0_f32;
             let gap = 10.0_f32;
+            let card_height = 170.0_f32;
             let inner_width = (ui.available_width() - pad * 2.0).max(220.0);
             let column_count = (((inner_width + gap) / (330.0 + gap)).floor() as usize).max(1);
             let card_width = ((inner_width - gap * (column_count.saturating_sub(1) as f32))
                 / column_count as f32)
                 .max(220.0);
+            let content_width = (card_width - 24.0).max(160.0);
             ui.add_space(pad);
             for chunk in visible.chunks(column_count) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(gap, 0.0);
                     ui.add_space(pad);
                     for &index in chunk {
                         let task = &tasks[index];
@@ -1286,132 +1289,162 @@ fn show_download_cards(
                         let can_delete = !deleting && !busy.contains(&task.id);
                         let mut toggle = false;
                         let mut card_action: Option<u8> = None;
-                        let response = eframe::egui::Frame::new()
-                            .fill(if selected {
-                                crate::theme::table_selected(dark)
-                            } else {
-                                crate::theme::surface2(dark)
-                            })
-                            .stroke(eframe::egui::Stroke::new(
-                                1.0_f32,
-                                if selected {
-                                    crate::theme::accent_border(dark)
-                                } else {
-                                    crate::theme::border(dark)
-                                },
-                            ))
-                            .corner_radius(10.0)
-                            .inner_margin(eframe::egui::Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.set_width(card_width - 26.0);
-                                ui.set_min_height(146.0);
-                                ui.spacing_mut().item_spacing.y = 9.0;
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if select_checkbox(ui, selected, None).clicked() {
-                                        toggle = true;
-                                    }
-                                    let badge_width = state_badge_width(ui, task.state);
-                                    let text_width =
-                                        (ui.available_width() - badge_width - 8.0).max(60.0);
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 1.0;
-                                        let name = ui.add_sized(
-                                            [text_width, 18.0],
-                                            eframe::egui::Label::new(
-                                                eframe::egui::RichText::new(&task.name)
-                                                    .size(13.0)
-                                                    .strong()
-                                                    .color(crate::theme::text(dark)),
-                                            )
-                                            .truncate()
-                                            .selectable(false)
-                                            .sense(eframe::egui::Sense::click()),
-                                        );
-                                        let name = name.on_hover_text(&task.name);
-                                        if name.clicked() {
-                                            toggle = true;
-                                        }
-                                        ui.add_sized(
-                                            [text_width, 15.0],
-                                            eframe::egui::Label::new(
-                                                eframe::egui::RichText::new(task_subtitle(task))
-                                                    .size(11.5)
-                                                    .color(crate::theme::text3(dark)),
-                                            )
-                                            .truncate()
-                                            .selectable(false),
-                                        )
-                                        .on_hover_text(task.target.display().to_string());
-                                    });
-                                    state_badge(ui, task.state);
-                                });
-                                progress_block(ui, task, card_width - 26.0, 34.0, 8.0, 25.0);
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        eframe::egui::Label::new(
-                                            eframe::egui::RichText::new(format!(
-                                                "已下载 {} / {}",
-                                                format_size(task.received),
-                                                format_total(task.total)
-                                            ))
-                                            .size(12.0)
-                                            .color(crate::theme::text3(dark)),
-                                        )
-                                        .selectable(false),
-                                    );
-                                    ui.with_layout(
-                                        eframe::egui::Layout::right_to_left(
-                                            eframe::egui::Align::Center,
-                                        ),
-                                        |ui| {
+                        let card = ui.allocate_ui_with_layout(
+                            vec2(card_width, card_height),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_min_size(vec2(card_width, card_height));
+                                eframe::egui::Frame::new()
+                                    .fill(if selected {
+                                        crate::theme::table_selected(dark)
+                                    } else {
+                                        crate::theme::surface2(dark)
+                                    })
+                                    .stroke(eframe::egui::Stroke::new(
+                                        1.0_f32,
+                                        if selected {
+                                            crate::theme::accent_border(dark)
+                                        } else {
+                                            crate::theme::border(dark)
+                                        },
+                                    ))
+                                    .corner_radius(10.0)
+                                    .inner_margin(eframe::egui::Margin::same(12))
+                                    .show(ui, |ui| {
+                                        ui.set_min_size(vec2(
+                                            content_width,
+                                            (card_height - 24.0).max(80.0),
+                                        ));
+                                        ui.set_max_width(content_width);
+                                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            if select_checkbox(ui, selected, None).clicked() {
+                                                toggle = true;
+                                            }
+                                            let badge_width = state_badge_width(ui, task.state);
+                                            let text_width =
+                                                (ui.available_width() - badge_width - 8.0)
+                                                    .max(60.0);
+                                            ui.allocate_ui_with_layout(
+                                                vec2(text_width, 36.0),
+                                                Layout::top_down(Align::LEFT),
+                                                |ui| {
+                                                    ui.set_width(text_width);
+                                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                                    let name = ui.add_sized(
+                                                        [text_width, 18.0],
+                                                        Label::new(
+                                                            RichText::new(&task.name)
+                                                                .size(13.0)
+                                                                .strong()
+                                                                .color(crate::theme::text(dark)),
+                                                        )
+                                                        .truncate()
+                                                        .selectable(false)
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    let name = name.on_hover_text(&task.name);
+                                                    if name.clicked() {
+                                                        toggle = true;
+                                                    }
+                                                    ui.add_sized(
+                                                        [text_width, 15.0],
+                                                        Label::new(
+                                                            RichText::new(task_subtitle(task))
+                                                                .size(11.5)
+                                                                .color(crate::theme::text3(dark)),
+                                                        )
+                                                        .truncate()
+                                                        .selectable(false),
+                                                    )
+                                                    .on_hover_text(
+                                                        task.target.display().to_string(),
+                                                    );
+                                                },
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Min),
+                                                |ui| {
+                                                    state_badge(ui, task.state);
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(9.0);
+                                        progress_block(ui, task, content_width, 34.0, 8.0, 25.0);
+                                        ui.add_space(9.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
                                             ui.add(
-                                                eframe::egui::Label::new(
-                                                    eframe::egui::RichText::new(format!(
-                                                        "{} 线程",
-                                                        task.chunk_threads
+                                                Label::new(
+                                                    RichText::new(format!(
+                                                        "已下载 {} / {}",
+                                                        format_size(task.received),
+                                                        format_total(task.total)
                                                     ))
                                                     .size(12.0)
                                                     .color(crate::theme::text3(dark)),
                                                 )
                                                 .selectable(false),
                                             );
-                                        },
-                                    );
-                                });
-                                ui.spacing_mut().item_spacing.y = 6.0;
-                                let (line, _) = ui.allocate_exact_size(
-                                    eframe::egui::vec2(ui.available_width(), 1.0),
-                                    eframe::egui::Sense::hover(),
-                                );
-                                ui.painter()
-                                    .rect_filled(line, 0.0, crate::theme::border(dark));
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.0;
-                                    for (op, icon, label, danger) in card_action_buttons(task.state)
-                                    {
-                                        let enabled = match op {
-                                            3 => can_delete,
-                                            4 => true,
-                                            _ => !deleting,
-                                        };
-                                        if icon_text_button(
-                                            ui,
-                                            label,
-                                            Some(icon),
-                                            BtnKind::Subtle,
-                                            false,
-                                            enabled,
-                                            danger,
-                                        )
-                                        .clicked()
-                                        {
-                                            card_action = Some(op);
-                                        }
-                                    }
-                                });
-                            });
-                        row_rects.push((index, response.response.rect));
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        Label::new(
+                                                            RichText::new(format!(
+                                                                "{} 线程",
+                                                                task.chunk_threads
+                                                            ))
+                                                            .size(12.0)
+                                                            .color(crate::theme::text3(dark)),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(9.0);
+                                        let (line, _) = ui.allocate_exact_size(
+                                            vec2(content_width, 1.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            line,
+                                            0.0,
+                                            crate::theme::border(dark),
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 2.0;
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            for (op, icon, label, danger) in
+                                                card_action_buttons(task.state)
+                                            {
+                                                let enabled = match op {
+                                                    3 => can_delete,
+                                                    4 => true,
+                                                    _ => !deleting,
+                                                };
+                                                if icon_text_button(
+                                                    ui,
+                                                    label,
+                                                    Some(icon),
+                                                    BtnKind::Subtle,
+                                                    false,
+                                                    enabled,
+                                                    danger,
+                                                )
+                                                .clicked()
+                                                {
+                                                    card_action = Some(op);
+                                                }
+                                            }
+                                        });
+                                    });
+                            },
+                        );
+                        row_rects.push((index, card.response.rect));
                         if let Some(op) = card_action {
                             *action = Some((index, op));
                         }
@@ -1420,8 +1453,9 @@ fn show_download_cards(
                         }
                     }
                 });
+                ui.add_space(gap);
             }
-            ui.add_space(pad);
+            ui.add_space((pad - gap).max(0.0));
         });
 }
 
@@ -1485,7 +1519,6 @@ fn downloads_empty_state(ui: &mut eframe::egui::Ui, filtered: bool, clear_filter
 }
 
 fn download_stat_cards(ui: &mut eframe::egui::Ui, tasks: &[Task]) {
-    use eframe::egui::{Margin, RichText, Stroke};
     let dark = ui.visuals().dark_mode;
     let failed = tasks
         .iter()
@@ -1532,52 +1565,55 @@ fn download_stat_cards(ui: &mut eframe::egui::Ui, tasks: &[Task]) {
         ),
         ("失败 / 已中断", failed, Icon::X, failed_fg, failed_bg),
     ];
+    use eframe::egui::{pos2, Align2, FontId, Rect, Sense, Stroke, StrokeKind, Vec2};
     let gap = 10.0;
-    let outer_width = ((ui.available_width() - gap * 3.0) / 4.0 - 2.0).max(120.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for (label, value, icon, fg, bg) in cards {
-            eframe::egui::Frame::new()
-                .fill(crate::theme::surface(dark))
-                .stroke(Stroke::new(1.0_f32, crate::theme::border(dark)))
-                .corner_radius(10.0)
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width((outer_width - 26.0).max(40.0));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        let (tile, _) = ui.allocate_exact_size(
-                            eframe::egui::vec2(32.0, 32.0),
-                            eframe::egui::Sense::hover(),
-                        );
-                        ui.painter().rect_filled(tile, 8.0, bg);
-                        paint_icon(
-                            ui.painter(),
-                            eframe::egui::Rect::from_center_size(
-                                tile.center(),
-                                eframe::egui::vec2(16.0, 16.0),
-                            ),
-                            icon,
-                            fg,
-                        );
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(
-                                RichText::new(value.to_string())
-                                    .size(17.0)
-                                    .strong()
-                                    .color(crate::theme::text(dark)),
-                            );
-                            ui.label(
-                                RichText::new(label)
-                                    .size(11.5)
-                                    .color(crate::theme::text3(dark)),
-                            );
-                        });
-                    });
-                });
-        }
-    });
+    let total_width = ui.available_width();
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(total_width, 54.0), Sense::hover());
+    if !ui.is_rect_visible(row_rect) {
+        return;
+    }
+    let card_width = ((total_width - gap * 3.0) / 4.0).max(120.0);
+    let painter = ui.painter();
+    for (i, (label, value, icon, fg, bg)) in cards.into_iter().enumerate() {
+        let left = row_rect.left() + i as f32 * (card_width + gap);
+        let card = Rect::from_min_size(
+            pos2(left, row_rect.top()),
+            Vec2::new(card_width, row_rect.height()),
+        );
+        painter.rect_filled(card, 10.0, crate::theme::surface(dark));
+        painter.rect_stroke(
+            card,
+            10.0,
+            Stroke::new(1.0_f32, crate::theme::border(dark)),
+            StrokeKind::Inside,
+        );
+        let tile = Rect::from_min_size(
+            pos2(card.left() + 13.0, card.center().y - 16.0),
+            Vec2::splat(32.0),
+        );
+        painter.rect_filled(tile, 8.0, bg);
+        paint_icon(
+            painter,
+            Rect::from_center_size(tile.center(), Vec2::splat(16.0)),
+            icon,
+            fg,
+        );
+        let text_x = tile.right() + 10.0;
+        painter.text(
+            pos2(text_x, card.center().y - 9.0),
+            Align2::LEFT_CENTER,
+            value.to_string(),
+            FontId::proportional(17.0),
+            crate::theme::text(dark),
+        );
+        painter.text(
+            pos2(text_x, card.center().y + 10.0),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(11.5),
+            crate::theme::text3(dark),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -5961,5 +5997,102 @@ mod tests {
         assert_eq!(progress_meta(&task), "上次退出时未完成，点击继续可断点续传");
         task.state = State::Cancelled;
         assert_eq!(progress_meta(&task), "已取消并清理临时文件");
+    }
+
+    #[test]
+    fn stat_cards_share_one_row_and_height() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.tasks.clear();
+        for (i, state) in [
+            State::Downloading,
+            State::Queued,
+            State::Complete,
+            State::Failed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut task = test_task(
+                format!("stat-{i}.bin").as_str(),
+                PathBuf::from(format!("stat-{i}.bin")),
+                state,
+                None,
+            );
+            task.id = i as u64 + 1;
+            downloads.tasks.push(task);
+        }
+        let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
+        let labels = ["下载中", "等待中", "已完成", "失败 / 已中断"];
+        let centers: Vec<_> = labels
+            .iter()
+            .map(|label| {
+                find_download_text_center(&output, label)
+                    .unwrap_or_else(|| panic!("stat label {label} rendered"))
+            })
+            .collect();
+        for pair in centers.windows(2) {
+            assert!(
+                (pair[0].y - pair[1].y).abs() < 0.5,
+                "stat card labels must share one baseline: {:?}",
+                centers
+            );
+            assert!(
+                pair[0].x < pair[1].x,
+                "stat cards must be laid out left to right: {:?}",
+                centers
+            );
+        }
+    }
+
+    #[test]
+    fn card_view_wraps_into_rows_and_fits_width() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.tasks.clear();
+        downloads.columns.table_view = false;
+        for i in 0..4 {
+            let mut task = test_task(
+                format!("wrap-{i}.safetensors").as_str(),
+                PathBuf::from(format!("wrap-{i}.safetensors")),
+                State::Paused,
+                None,
+            );
+            task.id = i as u64 + 1;
+            task.received = 10;
+            task.total = Some(100);
+            downloads.tasks.push(task);
+        }
+        let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
+        let names: Vec<_> = (0..4)
+            .map(|i| {
+                find_download_text_center(&output, &format!("wrap-{i}.safetensors"))
+                    .unwrap_or_else(|| panic!("wrap-{i} rendered"))
+            })
+            .collect();
+        let first_y = names[0].y;
+        let same_row = names
+            .iter()
+            .filter(|pos| (pos.y - first_y).abs() < 0.5)
+            .count();
+        assert_eq!(
+            same_row, 3,
+            "at 1200px width the four cards should wrap 3 + 1, positions: {:?}",
+            names
+        );
+        assert!(
+            names[3].y > first_y + 100.0,
+            "fourth card should wrap below"
+        );
+        assert!(
+            (names[3].x - names[0].x).abs() < 0.5,
+            "wrapped card should align with the first column"
+        );
+        for pos in &names {
+            assert!(pos.x > 0.0 && pos.x < 1200.0, "card text within window");
+            assert!(pos.y < 800.0, "card text within window");
+        }
     }
 }
