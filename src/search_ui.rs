@@ -72,9 +72,25 @@ fn files_for_context_download(
     };
     indices
         .filter_map(|index| files.get(index))
-        .filter(|file| crate::search::is_weight(&file.path))
         .cloned()
         .collect()
+}
+
+/// 整仓库浏览时，把下载文件放入以仓库名命名的子目录。
+fn assign_repository_folder(files: &mut [ModelFile], browse_mode: bool) {
+    if !browse_mode {
+        return;
+    }
+    for file in files {
+        let folder = file
+            .repository
+            .rsplit(['/', '\\'])
+            .next()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        file.target_subdir = folder;
+    }
 }
 
 fn encode_path(path: &str) -> String {
@@ -398,30 +414,26 @@ impl SearchUi {
                             self.selected.clear();
                         }
                         if ui.button("全选").clicked() {
-                            let indices: Vec<usize> = if self.browse_mode {
-                                self.directory_cache
-                                    .get(&self.browse_directory)
-                                    .map(|(indices, _)| indices.clone())
-                                    .unwrap_or_default()
-                            } else {
-                                (0..self.files.len()).collect()
-                            };
-                            self.selected.extend(
-                                indices
-                                    .into_iter()
-                                    .filter(|&i| crate::search::is_weight(&self.files[i].path)),
-                            );
+                            // 整仓库浏览时“全选”覆盖仓库内全部文件（含子目录），
+                            // 普通搜索只选当前启用平台的结果。
+                            let indices = (0..self.files.len()).filter(|&i| {
+                                (self.browse_mode || source_enabled(self.files[i].source, settings))
+                                    && (self.show_auxiliary
+                                        || crate::search::is_weight(&self.files[i].path))
+                            });
+                            self.selected.extend(indices);
                         }
                     });
                 }
             },
         );
         if enqueue {
-            let files = self
+            let mut files: Vec<ModelFile> = self
                 .selected
                 .iter()
                 .filter_map(|&i| self.files.get(i).cloned())
                 .collect();
+            assign_repository_folder(&mut files, self.browse_mode);
             self.selected.clear();
             return Some(files);
         }
@@ -600,7 +612,7 @@ impl SearchUi {
                         Color32::TRANSPARENT
                     };
                     ui.painter().rect_filled(background, 0, fill);
-                    if weight && row_response.clicked() && !self.selected.remove(&index) {
+                    if row_response.clicked() && !self.selected.remove(&index) {
                         self.selected.insert(index);
                     }
                     ui.horizontal(|ui| {
@@ -636,10 +648,7 @@ impl SearchUi {
                         egui::Stroke::new(1.0_f32, crate::theme::row_divider(dark)),
                     );
                     row_response.context_menu(|ui| {
-                        if ui
-                            .add_enabled(weight, egui::Button::new("下载所选"))
-                            .clicked()
-                        {
+                        if ui.button("下载所选").clicked() {
                             context_enqueue = Some(files_for_context_download(
                                 &self.files,
                                 &self.selected,
@@ -672,7 +681,8 @@ impl SearchUi {
                 }
             });
         self.column_widths = Some(widths);
-        if let Some(files) = context_enqueue {
+        if let Some(mut files) = context_enqueue {
+            assign_repository_folder(&mut files, self.browse_mode);
             self.selected.clear();
             return Some(files);
         }
@@ -1128,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn context_download_uses_selected_weights_or_clicked_weight() {
+    fn context_download_includes_selected_auxiliary_files() {
         let files = vec![
             ModelFile {
                 source: Source::ModelScope,
@@ -1140,6 +1150,7 @@ mod tests {
                 downloads: 0,
                 url: "https://example.com/model.safetensors".into(),
                 relevance: 100,
+                target_subdir: None,
             },
             ModelFile {
                 source: Source::ModelScope,
@@ -1151,6 +1162,7 @@ mod tests {
                 downloads: 0,
                 url: "https://example.com/config.json".into(),
                 relevance: 100,
+                target_subdir: None,
             },
             ModelFile {
                 source: Source::HuggingFace,
@@ -1162,6 +1174,7 @@ mod tests {
                 downloads: 0,
                 url: "https://example.com/second.gguf".into(),
                 relevance: 100,
+                target_subdir: None,
             },
         ];
         assert_eq!(
@@ -1169,7 +1182,7 @@ mod tests {
                 .iter()
                 .map(|file| file.path.as_str())
                 .collect::<Vec<_>>(),
-            vec!["model.safetensors"]
+            vec!["model.safetensors", "config.json"]
         );
         assert_eq!(
             files_for_context_download(&files, &HashSet::from([0, 2]), 0)
@@ -1206,6 +1219,7 @@ mod tests {
                 downloads: 0,
                 url: String::new(),
                 relevance: 0,
+                target_subdir: None,
             })
             .collect();
         let cache = build_directory_cache(&files);
@@ -1244,6 +1258,7 @@ mod tests {
             downloads: 0,
             url: format!("https://example.com/{name}"),
             relevance: 90,
+            target_subdir: None,
         }
     }
 
@@ -1460,5 +1475,128 @@ mod tests {
             }
         }
         panic!("clicking the selected row again should clear selection");
+    }
+
+    fn click_events(point: egui::Pos2) -> Vec<egui::Event> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        vec![
+            egui::Event::PointerMoved(point),
+            button(true),
+            button(false),
+        ]
+    }
+
+    #[test]
+    fn select_all_in_repository_browse_mode_includes_auxiliary_files() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut settings = crate::settings::Settings::default();
+        let credentials = crate::search::Credentials::default();
+        let mut files = vec![
+            sample_search_file("model.safetensors"),
+            sample_search_file("config.json"),
+            sample_search_file("sub/extra.safetensors"),
+        ];
+        for file in &mut files {
+            file.repository = "lzt987/Qwen2.5B".into();
+        }
+        let mut search = SearchUi {
+            submitted: "lzt987/Qwen2.5B".into(),
+            browse_mode: true,
+            show_auxiliary: true,
+            directory_cache: build_directory_cache(&files),
+            files,
+            ..Default::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let mut returned = None;
+        let mut run = |search: &mut SearchUi, events: Vec<egui::Event>| {
+            let mut out = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        out = search.show(ui, &mut settings, &credentials);
+                    });
+                },
+            );
+            if out.is_some() {
+                returned = out;
+            }
+            output
+        };
+        let output = run(&mut search, vec![]);
+        let select_all = find_text_center(&output, "全选").expect("select all button rendered");
+        run(&mut search, click_events(select_all));
+        assert_eq!(
+            search.selected,
+            HashSet::from([0, 1, 2]),
+            "select all in browse mode should include auxiliary and nested files"
+        );
+        let output = run(&mut search, vec![]);
+        let enqueue = find_text_center(&output, "加入下载队列（3）")
+            .expect("enqueue button should count all selected files");
+        run(&mut search, click_events(enqueue));
+        let files = returned.expect("enqueue should return selected files");
+        assert_eq!(files.len(), 3);
+        for file in &files {
+            assert_eq!(file.target_subdir.as_deref(), Some("Qwen2.5B"));
+        }
+    }
+
+    #[test]
+    fn select_all_in_repository_browse_mode_keeps_weights_only_when_auxiliary_hidden() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut settings = crate::settings::Settings::default();
+        let credentials = crate::search::Credentials::default();
+        let mut files = vec![
+            sample_search_file("model.safetensors"),
+            sample_search_file("config.json"),
+            sample_search_file("sub/extra.safetensors"),
+        ];
+        for file in &mut files {
+            file.repository = "lzt987/Qwen2.5B".into();
+        }
+        let mut search = SearchUi {
+            submitted: "lzt987/Qwen2.5B".into(),
+            browse_mode: true,
+            show_auxiliary: false,
+            directory_cache: build_directory_cache(&files),
+            files,
+            ..Default::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let mut run = |search: &mut SearchUi, events: Vec<egui::Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = search.show(ui, &mut settings, &credentials);
+                    });
+                },
+            )
+        };
+        let output = run(&mut search, vec![]);
+        let select_all = find_text_center(&output, "全选").expect("select all button rendered");
+        run(&mut search, click_events(select_all));
+        assert_eq!(
+            search.selected,
+            HashSet::from([0, 2]),
+            "hidden auxiliary files should not be selected by select all"
+        );
     }
 }

@@ -2834,11 +2834,10 @@ impl Downloads {
             return;
         }
         for file in files {
-            let Some(name) = safe_name(&file.path) else {
+            let Some((name, target)) = target_path(&root, &file) else {
                 self.message = Some("文件名无效".into());
                 continue;
             };
-            let target = root.join(&name);
             let url = if file.source == crate::search::Source::HuggingFace && self.hf_mirror {
                 hf_mirror_url(&file.url)
             } else {
@@ -3373,6 +3372,25 @@ fn trailing_number(stem: &str) -> (&str, usize) {
         }
     }
     (stem, 1)
+}
+
+/// 计算任务保存路径：整仓库下载时放入仓库子目录，并保留仓库内相对目录结构。
+fn target_path(root: &Path, file: &ModelFile) -> Option<(String, PathBuf)> {
+    let name = safe_name(&file.path)?;
+    let mut directory = root.to_path_buf();
+    if let Some(folder) = file.target_subdir.as_deref().and_then(safe_name) {
+        directory.push(folder);
+        let segments: Vec<&str> = file
+            .path
+            .split(['/', '\\'])
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        for segment in &segments[..segments.len().saturating_sub(1)] {
+            directory.push(safe_name(segment)?);
+        }
+    }
+    let target = directory.join(&name);
+    Some((name, target))
 }
 
 fn safe_name(path: &str) -> Option<String> {
@@ -5115,6 +5133,31 @@ mod tests {
     }
 
     #[test]
+    fn enqueue_places_repository_files_inside_repository_folder() {
+        let root = temp_root("repository-folder");
+        let mut downloads = test_downloads(&root);
+        let mut config = test_model_file("config.json", None);
+        config.repository = "lzt987/Qwen2.5B".into();
+        config.target_subdir = Some("Qwen2.5B".into());
+        let mut nested = test_model_file("sub/model.safetensors", None);
+        nested.repository = "lzt987/Qwen2.5B".into();
+        nested.target_subdir = Some("Qwen2.5B".into());
+        let plain = test_model_file("plain.safetensors", None);
+        downloads.enqueue(vec![config, nested, plain]);
+        assert_eq!(downloads.tasks.len(), 3);
+        assert_eq!(
+            downloads.tasks[0].target,
+            root.join("Qwen2.5B").join("config.json")
+        );
+        assert_eq!(
+            downloads.tasks[1].target,
+            root.join("Qwen2.5B").join("sub").join("model.safetensors")
+        );
+        assert_eq!(downloads.tasks[2].target, root.join("plain.safetensors"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn filenames_are_normalized() {
         assert_eq!(
             safe_name("weights/model.gguf").as_deref(),
@@ -5135,6 +5178,7 @@ mod tests {
             downloads: 0,
             url: format!("https://example.com/{path}"),
             relevance: 100,
+            target_subdir: None,
         }
     }
 

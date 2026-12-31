@@ -81,6 +81,8 @@ pub struct ModelFile {
     pub downloads: u64,
     pub url: String,
     pub relevance: u32,
+    /// 下载时在保存目录下创建的相对子目录（整仓库下载时使用仓库名）。
+    pub target_subdir: Option<String>,
 }
 
 #[derive(Debug)]
@@ -410,6 +412,7 @@ async fn direct_file(client: &Client, url: Url, token: Option<&str>) -> Result<M
         downloads: 0,
         url: url.into(),
         relevance: 0,
+        target_subdir: None,
     })
 }
 
@@ -1076,6 +1079,7 @@ fn repository_entry(source: Source, repo: &Repository, entry: &Value) -> Option<
         downloads: repo.downloads,
         url: url.into(),
         relevance: 0,
+        target_subdir: None,
     })
 }
 
@@ -1132,6 +1136,7 @@ fn civitai_files(body: &Value) -> Vec<ModelFile> {
                     downloads,
                     url,
                     relevance: 0,
+                    target_subdir: None,
                 });
             }
         }
@@ -1369,6 +1374,7 @@ mod tests {
             downloads,
             url: String::new(),
             relevance: 0,
+            target_subdir: None,
         };
         let mut files = vec![
             make("model.gguf", "flux", 1),
