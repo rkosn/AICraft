@@ -274,12 +274,15 @@ fn settings_switch_row(ui: &mut egui::Ui, label: &str, hint: &str, value: &mut b
     let width = ui.available_width();
     let switch_width = 36.0;
     let gap = 14.0;
+    let text_width = (width - switch_width - gap).max(80.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         ui.allocate_ui_with_layout(
-            egui::vec2((width - switch_width - gap).max(80.0), 38.0),
+            egui::vec2(text_width, 38.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
+                // 固定文字区宽度，避免内容较短时开关跟着左移，保证开关贴齐卡片右侧。
+                ui.set_min_width(text_width);
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(
                     egui::RichText::new(label)
@@ -5601,6 +5604,47 @@ mod tests {
             render(events, &mut value);
         }
         assert!(!value, "clicking the switch again turns it off");
+    }
+
+    #[test]
+    fn settings_switch_row_aligns_switch_to_right_edge() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 160.0));
+        let mut value = false;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(500.0, 60.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        settings_switch_row(
+                            ui,
+                            "自动安装 ComfyUI 依赖",
+                            "克隆成功后若存在 requirements.txt 自动执行 pip 安装",
+                            &mut value,
+                        );
+                    });
+                });
+            },
+        );
+        let knob_x = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Circle(circle) => Some(circle.center.x),
+                _ => None,
+            })
+            .expect("switch knob should be rendered");
+        let expected = 20.0 + 500.0 - 36.0 + 10.0;
+        assert!(
+            (knob_x - expected).abs() < 1.0,
+            "switch should sit on the right edge: knob at {knob_x}, expected {expected}"
+        );
     }
 
     #[test]
