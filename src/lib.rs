@@ -693,8 +693,28 @@ fn plugin_empty_state(ui: &mut egui::Ui, title: &str, description: &str) {
 }
 
 /// 插件表格卡片顶部：与设计稿一致的搜索卡片（图标输入框 + 主按钮 + 说明）。
-fn plugin_search_card(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
+///
+/// “搜索插件”页签搜索远程仓库；“已安装插件”页签输入时按名称实时筛选已安装插件，
+/// 不会触发仓库搜索。两个页签各自保留自己的关键词。
+fn plugin_search_card(
+    ui: &mut egui::Ui,
+    tab: PluginTab,
+    manager: &mut plugins::Manager,
+    installed_query: &mut String,
+) {
     let dark = ui.visuals().dark_mode;
+    let installed_mode = tab == PluginTab::Installed;
+    let (placeholder, helper) = if installed_mode {
+        (
+            "搜索已安装插件",
+            "按名称实时筛选已安装插件，不区分大小写；多个关键词用空格分隔。",
+        )
+    } else {
+        (
+            "关键词或 GitHub / GitLab 仓库地址",
+            "仅允许 https 的 GitHub / GitLab 仓库；安装依赖仅执行 python -m pip install -r requirements.txt。",
+        )
+    };
     egui::Frame::new()
         .fill(theme::surface(dark))
         .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
@@ -713,7 +733,12 @@ fn plugin_search_card(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
             let mut search = false;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                let response = plugin_search_field(ui, &mut manager.query, field_w);
+                let (id_salt, query) = if installed_mode {
+                    ("plugin_installed_search_field", &mut *installed_query)
+                } else {
+                    ("plugin_search_field", &mut manager.query)
+                };
+                let response = plugin_search_field(ui, id_salt, query, field_w, placeholder);
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     search = true;
                 }
@@ -723,7 +748,7 @@ fn plugin_search_card(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
                     Some(crate::download::Icon::Search),
                     crate::download::BtnKind::Primary,
                     false,
-                    !manager.busy,
+                    !manager.busy || installed_mode,
                     false,
                     button_w,
                 )
@@ -734,13 +759,11 @@ fn plugin_search_card(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
             });
             ui.add_space(8.0);
             ui.label(
-                egui::RichText::new(
-                    "仅允许 https 的 GitHub / GitLab 仓库；安装依赖仅执行 python -m pip install -r requirements.txt。",
-                )
-                .size(12.0)
-                .color(theme::text3(dark)),
+                egui::RichText::new(helper)
+                    .size(12.0)
+                    .color(theme::text3(dark)),
             );
-            if search && !manager.busy {
+            if search && !installed_mode && !manager.busy {
                 manager.search();
             }
         });
@@ -1056,14 +1079,20 @@ fn plugin_search_footer(ui: &mut egui::Ui, results: usize, installed: usize, ins
 fn plugin_installed_footer(
     ui: &mut egui::Ui,
     count: usize,
+    visible: usize,
     scan_dir: &str,
     python_configured: bool,
 ) {
     let dark = ui.visuals().dark_mode;
+    let summary = if visible == count {
+        format!("已安装 {count} 个插件 · 扫描目录 {scan_dir}")
+    } else {
+        format!("已安装 {count} 个插件 · 匹配 {visible} 个 · 扫描目录 {scan_dir}")
+    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         ui.label(
-            egui::RichText::new(format!("已安装 {count} 个插件 · 扫描目录 {scan_dir}"))
+            egui::RichText::new(summary)
                 .size(12.5)
                 .color(theme::text2(dark)),
         );
@@ -1082,7 +1111,13 @@ fn plugin_installed_footer(
 }
 
 /// 带左侧搜索图标的输入框，高度与设计稿搜索行一致（38px）。
-fn plugin_search_field(ui: &mut egui::Ui, query: &mut String, width: f32) -> egui::Response {
+fn plugin_search_field(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    query: &mut String,
+    width: f32,
+    placeholder: &str,
+) -> egui::Response {
     use egui::{pos2, Rect, Sense, Stroke, StrokeKind};
     let dark = ui.visuals().dark_mode;
     let (rect, outer) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::hover());
@@ -1109,11 +1144,11 @@ fn plugin_search_field(ui: &mut egui::Ui, query: &mut String, width: f32) -> egu
     );
     let field = singleline_text_field(
         ui,
-        "plugin_search_field",
+        id_salt,
         edit_rect,
         0,
         egui::TextEdit::singleline(query)
-            .hint_text("关键词或 GitHub / GitLab 仓库地址")
+            .hint_text(placeholder)
             .text_color(theme::text(dark))
             .frame(false),
     );
@@ -1805,6 +1840,7 @@ pub struct App {
     plugin_list: Option<Result<Vec<plugins::Plugin>, String>>,
     plugin_manager: plugins::Manager,
     plugin_tab: PluginTab,
+    plugin_installed_query: String,
     installed_sort: InstalledSort,
     installed_widths: [f32; 3],
     pending_uninstall: Option<std::path::PathBuf>,
@@ -1963,6 +1999,53 @@ fn uninstall_confirm_modal(ctx: &egui::Context, name: &str, busy: bool) -> Unins
             });
         });
     choice
+}
+
+/// 按名称筛选已安装插件：忽略大小写，空格分隔的多个关键词需同时匹配。
+fn filter_installed_plugins(list: &[plugins::Plugin], query: &str) -> Vec<plugins::Plugin> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|term| term.to_lowercase())
+        .collect();
+    list.iter()
+        .filter(|plugin| {
+            let name = plugin.name.to_lowercase();
+            terms.iter().all(|term| name.contains(term.as_str()))
+        })
+        .cloned()
+        .collect()
+}
+
+/// “已安装插件”页签的表格内容：空目录、筛选无结果或筛选后的表格。
+fn plugin_installed_content(
+    ui: &mut egui::Ui,
+    list: &[plugins::Plugin],
+    query: &str,
+    sort: &mut InstalledSort,
+    column_widths: &mut [f32; 3],
+    busy: bool,
+) -> InstalledTableAction {
+    if list.is_empty() {
+        plugin_empty_state(
+            ui,
+            "还没有已安装插件",
+            "在“搜索插件”中安装第一个自定义节点，或前往设置检查 ComfyUI 目录。",
+        );
+        return InstalledTableAction::None;
+    }
+    let filtered = filter_installed_plugins(list, query);
+    if filtered.is_empty() {
+        plugin_empty_state(
+            ui,
+            "未找到匹配的已安装插件",
+            &format!(
+                "没有名称匹配“{}”的已安装插件，试试其他关键词或清空搜索框。",
+                query.trim()
+            ),
+        );
+        return InstalledTableAction::None;
+    }
+    installed_plugins_table(ui, &filtered, sort, column_widths, busy)
 }
 
 /// 已安装插件表格：仿设计稿的表格卡片内容（表头 + 分隔行，无网格边框）。
@@ -2345,6 +2428,7 @@ impl Default for App {
             plugin_list: None,
             plugin_manager: plugins::Manager::default(),
             plugin_tab: PluginTab::default(),
+            plugin_installed_query: String::new(),
             installed_sort: InstalledSort {
                 column: PluginSortColumn::Name,
                 descending: false,
@@ -2822,7 +2906,12 @@ impl eframe::App for App {
                     ui.ctx().data_mut(|data| data.insert_temp(log_id, log_collapsed));
 
                     // 搜索卡片
-                    plugin_search_card(ui, &mut self.plugin_manager);
+                    plugin_search_card(
+                        ui,
+                        self.plugin_tab,
+                        &mut self.plugin_manager,
+                        &mut self.plugin_installed_query,
+                    );
                     ui.add_space(12.0);
 
                     if self.plugin_list.is_none() {
@@ -2830,6 +2919,12 @@ impl eframe::App for App {
                     }
                     let installed_count = match self.plugin_list.as_ref() {
                         Some(Ok(list)) => list.len(),
+                        _ => 0,
+                    };
+                    let installed_visible_count = match self.plugin_list.as_ref() {
+                        Some(Ok(list)) => {
+                            filter_installed_plugins(list, &self.plugin_installed_query).len()
+                        }
                         _ => 0,
                     };
                     let meta = if self.plugin_tab == PluginTab::Search {
@@ -2849,6 +2944,8 @@ impl eframe::App for App {
                         } else {
                             "找到 0 个仓库".to_owned()
                         }
+                    } else if !self.plugin_installed_query.trim().is_empty() {
+                        format!("匹配 {installed_visible_count} 个已安装插件")
                     } else {
                         format!("已安装 {installed_count} 个插件")
                     };
@@ -2905,6 +3002,7 @@ impl eframe::App for App {
                                         PluginTab::Installed => plugin_installed_footer(
                                             ui,
                                             installed_count,
+                                            installed_visible_count,
                                             &install_dir_text,
                                             python_configured,
                                         ),
@@ -2958,17 +3056,11 @@ impl eframe::App for App {
                                                 ui.add_space(8.0);
                                             });
                                         }
-                                        Ok(list) if list.is_empty() => {
-                                            plugin_empty_state(
-                                                ui,
-                                                "还没有已安装插件",
-                                                "在“搜索插件”中安装第一个自定义节点，或前往设置检查 ComfyUI 目录。",
-                                            );
-                                        }
                                         Ok(list) => {
-                                            let action = installed_plugins_table(
+                                            let action = plugin_installed_content(
                                                 ui,
                                                 list,
+                                                &self.plugin_installed_query,
                                                 &mut self.installed_sort,
                                                 &mut self.installed_widths,
                                                 self.plugin_manager.busy,
@@ -3654,7 +3746,8 @@ mod tests {
                         },
                         |ctx| {
                             egui::CentralPanel::default().show(ctx, |ui| {
-                                plugin_search_card(ui, manager);
+                                let mut installed_query = String::new();
+                                plugin_search_card(ui, *tab, manager, &mut installed_query);
                                 plugin_mode_bar(ui, tab, 4, "等待搜索");
                             });
                         },
@@ -3718,6 +3811,165 @@ mod tests {
             let _ = run(events, &mut manager, &mut tab);
         }
         assert!(matches!(tab, PluginTab::Search));
+    }
+
+    fn demo_installed_plugins() -> Vec<plugins::Plugin> {
+        [
+            "ComfyUI-Manager",
+            "ComfyUI-Impact-Pack",
+            "was-node-suite-comfyui",
+        ]
+        .into_iter()
+        .map(|name| plugins::Plugin {
+            name: name.into(),
+            path: std::path::PathBuf::from(name),
+            modified: None,
+            git: true,
+            requirements: Vec::new(),
+        })
+        .collect()
+    }
+
+    #[test]
+    fn installed_plugins_filter_by_name_case_insensitively() {
+        let list = demo_installed_plugins();
+        let names = |query: &str| {
+            filter_installed_plugins(&list, query)
+                .into_iter()
+                .map(|plugin| plugin.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(""),
+            vec![
+                "ComfyUI-Manager",
+                "ComfyUI-Impact-Pack",
+                "was-node-suite-comfyui"
+            ]
+        );
+        assert_eq!(names("MANAGER"), vec!["ComfyUI-Manager"]);
+        assert_eq!(names("comfyui impact"), vec!["ComfyUI-Impact-Pack"]);
+        assert_eq!(names("  suite  "), vec!["was-node-suite-comfyui"]);
+        assert!(names("missing").is_empty());
+    }
+
+    #[test]
+    fn installed_content_filters_rows_and_shows_empty_state() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 600.0));
+        let list = demo_installed_plugins();
+        let mut sort = InstalledSort {
+            column: PluginSortColumn::Name,
+            descending: false,
+        };
+        let mut widths = [340.0_f32, 190.0, 480.0];
+        let mut render = |query: &str| {
+            let query = query.to_owned();
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = plugin_installed_content(
+                            ui,
+                            &list,
+                            &query,
+                            &mut sort,
+                            &mut widths,
+                            false,
+                        );
+                    });
+                },
+            )
+        };
+        let text = rendered_text(&render("manager"));
+        assert!(text.contains("ComfyUI-Manager"), "match missing: {text:?}");
+        assert!(
+            !text.contains("ComfyUI-Impact-Pack") && !text.contains("was-node-suite-comfyui"),
+            "non-matching rows should be filtered out: {text:?}"
+        );
+        let text = rendered_text(&render("zzz"));
+        assert!(
+            text.contains("未找到匹配的已安装插件"),
+            "filter empty state missing: {text:?}"
+        );
+        assert!(text.contains("zzz"), "query should be echoed: {text:?}");
+        assert!(
+            !text.contains("ComfyUI-Manager"),
+            "no rows should render when nothing matches: {text:?}"
+        );
+        let text = rendered_text(&render(""));
+        for name in [
+            "ComfyUI-Manager",
+            "ComfyUI-Impact-Pack",
+            "was-node-suite-comfyui",
+        ] {
+            assert!(text.contains(name), "unfiltered list missing {name:?}");
+        }
+    }
+
+    #[test]
+    fn plugin_search_card_in_installed_tab_filters_without_repo_search() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut manager = plugins::Manager::default();
+        manager.query = "repo".into();
+        let mut installed_query = String::new();
+        let mut run = |installed_query: &mut String, events: Vec<egui::Event>| {
+            let mut output = None;
+            for _ in 0..2 {
+                output = Some(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: events.clone(),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            plugin_search_card(
+                                ui,
+                                PluginTab::Installed,
+                                &mut manager,
+                                installed_query,
+                            );
+                        });
+                    },
+                ));
+            }
+            output.unwrap()
+        };
+        let output = run(&mut installed_query, Vec::new());
+        let text = rendered_text(&output);
+        assert!(
+            text.contains("搜索已安装插件"),
+            "installed placeholder missing: {text:?}"
+        );
+        assert!(
+            text.contains("按名称实时筛选已安装插件"),
+            "installed helper copy missing: {text:?}"
+        );
+        assert!(
+            !text.contains("仅允许 https 的 GitHub / GitLab 仓库"),
+            "repository helper copy should not show on installed tab: {text:?}"
+        );
+        let button = text_center(&output, "搜索").expect("search button rendered");
+        installed_query = "manager".to_owned();
+        for events in pointer_click_events(button) {
+            let _ = run(&mut installed_query, events);
+        }
+        assert_eq!(
+            manager.query, "repo",
+            "installed search must not edit repo query"
+        );
+        assert_eq!(installed_query, "manager");
+        assert!(
+            !manager.searching,
+            "installed filtering must not trigger repo search"
+        );
     }
 
     #[test]
@@ -3788,8 +4040,9 @@ mod tests {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     plugin_search_footer(ui, 5, 4, "D:\\ComfyUI\\custom_nodes");
-                    plugin_installed_footer(ui, 4, "D:\\ComfyUI\\custom_nodes", true);
-                    plugin_installed_footer(ui, 0, "D:\\ComfyUI\\custom_nodes", false);
+                    plugin_installed_footer(ui, 4, 4, "D:\\ComfyUI\\custom_nodes", true);
+                    plugin_installed_footer(ui, 4, 1, "D:\\ComfyUI\\custom_nodes", true);
+                    plugin_installed_footer(ui, 0, 0, "D:\\ComfyUI\\custom_nodes", false);
                 });
             },
         );
@@ -3798,6 +4051,7 @@ mod tests {
             "共 5 个仓库 · 已安装 4 个插件",
             "安装位置：D:\\ComfyUI\\custom_nodes",
             "已安装 4 个插件 · 扫描目录 D:\\ComfyUI\\custom_nodes",
+            "已安装 4 个插件 · 匹配 1 个 · 扫描目录 D:\\ComfyUI\\custom_nodes",
             "Python：已配置",
             "Python：未配置",
         ] {
@@ -3926,7 +4180,13 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let field = plugin_search_field(ui, &mut query, 420.0);
+                    let field = plugin_search_field(
+                        ui,
+                        "plugin_search_field",
+                        &mut query,
+                        420.0,
+                        "关键词或 GitHub / GitLab 仓库地址",
+                    );
                     field_rect = Some(field.rect);
                 });
             },
@@ -3985,7 +4245,13 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let field = plugin_search_field(ui, query, 420.0);
+                        let field = plugin_search_field(
+                            ui,
+                            "plugin_search_field",
+                            query,
+                            420.0,
+                            "关键词或 GitHub / GitLab 仓库地址",
+                        );
                         field_id = Some(field.id);
                     });
                 },
