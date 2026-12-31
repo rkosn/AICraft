@@ -1205,7 +1205,14 @@ fn show_download_table(
         Stroke, Vec2,
     };
     let dark = ui.visuals().dark_mode;
-    eframe::egui::ScrollArea::both()
+    let (header_viewport, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), TABLE_HEADER_H),
+        Sense::hover(),
+    );
+    *header_rect = Some(header_viewport);
+    let mut header_widths = [0.0_f32; 6];
+    let mut header_full_width = 0.0_f32;
+    let scroll_output = eframe::egui::ScrollArea::both()
         .id_salt("download_table")
         .auto_shrink([false, false])
         .max_height((ui.available_height() - 36.0).max(100.0))
@@ -1214,85 +1221,11 @@ fn show_download_table(
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let available = ui.available_width();
             let (widths, full_width) = download_table_layout(download_widths, available);
+            header_widths = widths;
+            header_full_width = full_width;
             let [name_w, received_w, total_w, state_w, progress_w, actions_w] = widths;
             let check_w = TABLE_CHECK_W;
             ui.set_min_width(full_width);
-            let header_top = ui.cursor().min;
-            let header = Rect::from_min_size(header_top, Vec2::new(full_width, TABLE_HEADER_H));
-            ui.painter()
-                .rect_filled(header, 0.0, crate::theme::surface2(dark));
-            ui.painter().line_segment(
-                [header.left_bottom(), header.right_bottom()],
-                Stroke::new(1.0_f32, crate::theme::border(dark)),
-            );
-            *header_rect = Some(header);
-            let all_selected =
-                !visible.is_empty() && visible.iter().all(|index| view.selected.contains(index));
-            let mut toggle_all = false;
-            let mut sort_clicked: Option<usize> = None;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.allocate_ui_with_layout(
-                    Vec2::new(check_w, TABLE_HEADER_H),
-                    Layout::centered_and_justified(Direction::LeftToRight),
-                    |ui| {
-                        if select_checkbox(ui, all_selected, Some("全选可见任务")).clicked() {
-                            toggle_all = true;
-                        }
-                    },
-                );
-                let mut column = |ui: &mut eframe::egui::Ui,
-                                  width: f32,
-                                  title: &str,
-                                  sort: usize,
-                                  numeric: bool,
-                                  resizable: bool| {
-                    let clicked = sortable_header_cell(
-                        ui,
-                        sort,
-                        width,
-                        title,
-                        numeric,
-                        view.sort == sort,
-                        view.descending,
-                        resizable.then(|| {
-                            (
-                                &mut download_widths[sort],
-                                crate::settings::DOWNLOAD_WIDTHS_MIN[sort],
-                            )
-                        }),
-                    );
-                    if clicked {
-                        sort_clicked = Some(sort);
-                    }
-                };
-                column(ui, name_w, "文件名", 0, false, true);
-                column(ui, received_w, "已下载", 1, true, true);
-                column(ui, total_w, "总大小", 2, true, true);
-                column(ui, state_w, "状态", 3, false, true);
-                column(ui, progress_w, "进度", 4, false, true);
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(actions_w, TABLE_HEADER_H), Sense::hover());
-                ui.painter().text(
-                    pos2(rect.right() - 12.0, rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    "操作",
-                    FontId::proportional(12.0),
-                    crate::theme::table_header_text(dark),
-                );
-            });
-            if toggle_all {
-                if all_selected {
-                    for index in visible {
-                        view.selected.remove(index);
-                    }
-                } else {
-                    view.selected.extend(visible.iter().copied());
-                }
-            }
-            if let Some(column) = sort_clicked {
-                view.sort_by_column(column);
-            }
             let last_row = visible.len().saturating_sub(1);
             for (position, &index) in visible.iter().enumerate() {
                 let task = &tasks[index];
@@ -1474,6 +1407,91 @@ fn show_download_table(
                 });
             }
         });
+    let offset_x = scroll_output.state.offset.x;
+    ui.painter()
+        .rect_filled(header_viewport, 0.0, crate::theme::surface2(dark));
+    ui.painter().line_segment(
+        [
+            header_viewport.left_bottom(),
+            header_viewport.right_bottom(),
+        ],
+        Stroke::new(1.0_f32, crate::theme::border(dark)),
+    );
+    let header_content = Rect::from_min_size(
+        pos2(header_viewport.left() - offset_x, header_viewport.top()),
+        Vec2::new(header_full_width, TABLE_HEADER_H),
+    );
+    let mut header_ui = ui.new_child(eframe::egui::UiBuilder::new().max_rect(header_content));
+    header_ui.set_clip_rect(header_viewport);
+    let [name_w, received_w, total_w, state_w, progress_w, actions_w] = header_widths;
+    let check_w = TABLE_CHECK_W;
+    let all_selected =
+        !visible.is_empty() && visible.iter().all(|index| view.selected.contains(index));
+    let mut toggle_all = false;
+    let mut sort_clicked: Option<usize> = None;
+    header_ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(check_w, TABLE_HEADER_H),
+            Layout::centered_and_justified(Direction::LeftToRight),
+            |ui| {
+                if select_checkbox(ui, all_selected, Some("全选可见任务")).clicked() {
+                    toggle_all = true;
+                }
+            },
+        );
+        let mut column = |ui: &mut eframe::egui::Ui,
+                          width: f32,
+                          title: &str,
+                          sort: usize,
+                          numeric: bool,
+                          resizable: bool| {
+            let clicked = sortable_header_cell(
+                ui,
+                sort,
+                width,
+                title,
+                numeric,
+                view.sort == sort,
+                view.descending,
+                resizable.then(|| {
+                    (
+                        &mut download_widths[sort],
+                        crate::settings::DOWNLOAD_WIDTHS_MIN[sort],
+                    )
+                }),
+            );
+            if clicked {
+                sort_clicked = Some(sort);
+            }
+        };
+        column(ui, name_w, "文件名", 0, false, true);
+        column(ui, received_w, "已下载", 1, true, true);
+        column(ui, total_w, "总大小", 2, true, true);
+        column(ui, state_w, "状态", 3, false, true);
+        column(ui, progress_w, "进度", 4, false, true);
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(actions_w, TABLE_HEADER_H), Sense::hover());
+        ui.painter().text(
+            pos2(rect.right() - 12.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            "操作",
+            FontId::proportional(12.0),
+            crate::theme::table_header_text(dark),
+        );
+    });
+    if toggle_all {
+        if all_selected {
+            for index in visible {
+                view.selected.remove(index);
+            }
+        } else {
+            view.selected.extend(visible.iter().copied());
+        }
+    }
+    if let Some(column) = sort_clicked {
+        view.sort_by_column(column);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6811,6 +6829,60 @@ mod tests {
         assert!(
             ((received_c - received_a) - 200.0).abs() < 2.0,
             "saved 文件名 width should shift later columns: {received_a} -> {received_c}"
+        );
+    }
+
+    #[test]
+    fn download_table_header_stays_fixed_while_rows_scroll() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut downloads = Downloads::default();
+        downloads.tasks.clear();
+        downloads.deleting = false;
+        for i in 0..40 {
+            let name = format!("row-{i:02}.bin");
+            let mut task = test_task(&name, PathBuf::from(&name), State::Paused, None);
+            task.id = i as u64 + 1;
+            downloads.tasks.push(task);
+        }
+        let row_y = |output: &eframe::egui::FullOutput, name: &str| {
+            output.shapes.iter().find_map(|clipped| {
+                if let eframe::egui::epaint::Shape::Text(shape) = &clipped.shape {
+                    (shape.galley.text() == name).then_some(shape.pos.y)
+                } else {
+                    None
+                }
+            })
+        };
+        let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
+        let header_before = find_download_text_center(&output, "文件名").expect("header rendered");
+        let row_before = row_y(&output, "row-05.bin").expect("row rendered");
+        let pointer = eframe::egui::pos2(600.0, 420.0);
+        let mut output = output;
+        for _ in 0..4 {
+            output = run_downloads_ui(
+                &ctx,
+                &mut downloads,
+                vec![
+                    eframe::egui::Event::PointerMoved(pointer),
+                    eframe::egui::Event::MouseWheel {
+                        unit: eframe::egui::MouseWheelUnit::Point,
+                        delta: eframe::egui::vec2(0.0, -400.0),
+                        modifiers: eframe::egui::Modifiers::default(),
+                    },
+                ],
+            );
+        }
+        let header_after =
+            find_download_text_center(&output, "文件名").expect("sticky header still rendered");
+        let row_after = row_y(&output, "row-05.bin");
+        assert!(
+            (header_after.y - header_before.y).abs() < 0.5,
+            "table header should stay fixed while scrolling: {header_before:?} -> {header_after:?}"
+        );
+        assert!(
+            row_after.is_none_or(|y| y < row_before - 20.0),
+            "rows should scroll under the fixed header: {row_before} -> {row_after:?}"
         );
     }
 
