@@ -885,8 +885,8 @@ const HEADER_GRIP_W: f32 = 8.0;
 /// 计算下载表格各列宽度与表格总宽度。
 ///
 /// 列宽来自用户设置（文件名 / 已下载 / 总大小 / 状态 / 进度 / 操作）。当勾选列与各列之和
-/// 小于可用宽度时，把多余空间补给最后一列“操作”，使表格铺满容器且不出现横向滚动条；
-/// 当用户把列拖宽到超出可用宽度时，保持用户列宽并允许横向滚动。
+/// 小于可用宽度时，把多余空间补给“文件名”列（与设计稿一致，操作列保持紧凑贴右），
+/// 使表格铺满容器且不出现横向滚动条；当用户把列拖宽到超出可用宽度时保持用户列宽并允许横向滚动。
 fn download_table_layout(columns: &[u16; 6], available: f32) -> ([f32; 6], f32) {
     let mut widths = [0.0_f32; 6];
     let mut total = TABLE_CHECK_W;
@@ -901,7 +901,7 @@ fn download_table_layout(columns: &[u16; 6], available: f32) -> ([f32; 6], f32) 
     // 预留 1px，避免布局取整后内容略宽于可用宽度而出现横向滚动条。
     let fit = available - 1.0;
     if total < fit {
-        widths[5] += fit - total;
+        widths[0] += fit - total;
         total = fit;
     }
     (widths, total)
@@ -963,6 +963,13 @@ fn sortable_header_cell(
         }
         if grip_response.dragged() {
             clicked = false;
+            // 文件名列会吸收多余宽度，拖动开始时以实际渲染宽度为基准，避免出现拖动无响应。
+            if grip_response.drag_started() {
+                *stored = width
+                    .round()
+                    .clamp(min as f32, crate::settings::DOWNLOAD_WIDTH_MAX as f32)
+                    as u16;
+            }
             let next = resized_column_width(*stored, grip_response.drag_delta().x, min);
             *stored = next;
         }
@@ -6198,11 +6205,14 @@ mod tests {
             "default table must fit available width: {total}"
         );
         assert_eq!(total, 897.0);
-        for (index, width) in widths.iter().take(5).enumerate() {
-            assert_eq!(*width, defaults[index] as f32);
+        assert!(widths[0] > defaults[0] as f32);
+        assert_eq!(widths[0], defaults[0] as f32 + 13.0);
+        for (index, width) in widths.iter().enumerate().skip(1) {
+            assert_eq!(
+                *width, defaults[index] as f32,
+                "other columns keep their saved width"
+            );
         }
-        assert!(widths[5] > defaults[5] as f32);
-        assert!(widths[5] >= crate::settings::DOWNLOAD_WIDTHS_MIN[5] as f32);
 
         let widened = [700, 200, 200, 200, 300, 150];
         let (widths, total) = download_table_layout(&widened, 898.0);
@@ -6213,9 +6223,10 @@ mod tests {
         );
 
         let (narrow, _) = download_table_layout(&[1, 1, 1, 1, 1, 1], 898.0);
-        for (index, width) in narrow.iter().take(5).enumerate() {
+        for (index, width) in narrow.iter().enumerate().skip(1) {
             assert_eq!(*width, crate::settings::DOWNLOAD_WIDTHS_MIN[index] as f32);
         }
+        assert!(narrow[0] >= crate::settings::DOWNLOAD_WIDTHS_MIN[0] as f32);
     }
 
     #[test]
@@ -6232,7 +6243,7 @@ mod tests {
         view: &mut TaskView,
         columns: &mut crate::settings::TaskColumns,
         events: Vec<eframe::egui::Event>,
-    ) -> Option<eframe::egui::Rect> {
+    ) -> Option<(eframe::egui::Rect, f32)> {
         let screen = eframe::egui::Rect::from_min_size(
             eframe::egui::Pos2::ZERO,
             eframe::egui::vec2(1160.0, 760.0),
@@ -6242,6 +6253,7 @@ mod tests {
         let mut action = None;
         let busy = HashSet::new();
         let visible: Vec<usize> = (0..tasks.len()).collect();
+        let mut available = 0.0_f32;
         let _ = ctx.run(
             eframe::egui::RawInput {
                 screen_rect: Some(screen),
@@ -6250,6 +6262,7 @@ mod tests {
             },
             |ctx| {
                 eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                    available = ui.available_width();
                     show_download_table(
                         ui,
                         tasks,
@@ -6265,7 +6278,7 @@ mod tests {
                 });
             },
         );
-        header_rect
+        header_rect.map(|rect| (rect, available))
     }
 
     #[test]
@@ -6277,12 +6290,13 @@ mod tests {
         let tasks = [task];
         let mut view = TaskView::default();
         let mut columns = crate::settings::TaskColumns::default();
-        let header = run_table_frame(&ctx, &tasks, &mut view, &mut columns, vec![])
+        let (header, available) = run_table_frame(&ctx, &tasks, &mut view, &mut columns, vec![])
             .expect("table header rendered");
         let sort_before = (view.sort, view.descending);
         let grip = |columns: &crate::settings::TaskColumns| {
+            let name_width = download_table_layout(&columns.download_widths, available).0[0];
             eframe::egui::pos2(
-                header.left() + TABLE_CHECK_W + columns.download_widths[0] as f32 - 4.0,
+                header.left() + TABLE_CHECK_W + name_width - 4.0,
                 header.center().y,
             )
         };
@@ -6382,20 +6396,34 @@ mod tests {
         let mut task = test_task("a.bin", PathBuf::from("a.bin"), State::Paused, None);
         task.id = 1;
         downloads.tasks.push(task);
+        // 让列宽总和超过可用宽度，避免文件名列的弹性吸收干扰断言。
+        downloads.columns.download_widths = [700, 86, 86, 104, 196, 104];
         let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
-        let default_x = find_download_text_center(&output, "已下载")
+        let progress_a = find_download_text_center(&output, "进度")
+            .expect("进度 header")
+            .x;
+        let received_a = find_download_text_center(&output, "已下载")
             .expect("已下载 header")
             .x;
 
-        downloads.columns.download_widths[0] = 400;
+        downloads.columns.download_widths[3] = 154;
         let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
-        let saved_x = find_download_text_center(&output, "已下载")
+        let progress_b = find_download_text_center(&output, "进度")
+            .expect("进度 header")
+            .x;
+        assert!(
+            ((progress_b - progress_a) - 50.0).abs() < 2.0,
+            "saved 状态 width should shift later columns: {progress_a} -> {progress_b}"
+        );
+
+        downloads.columns.download_widths[0] = 900;
+        let output = run_downloads_ui(&ctx, &mut downloads, vec![]);
+        let received_c = find_download_text_center(&output, "已下载")
             .expect("已下载 header")
             .x;
-        let delta = 400.0 - crate::settings::TaskColumns::default().download_widths[0] as f32;
         assert!(
-            ((saved_x - default_x) - delta).abs() < 2.0,
-            "saved column widths should apply to header layout: default {default_x}, saved {saved_x}"
+            ((received_c - received_a) - 200.0).abs() < 2.0,
+            "saved 文件名 width should shift later columns: {received_a} -> {received_c}"
         );
     }
 
