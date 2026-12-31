@@ -85,39 +85,478 @@ pub(crate) fn resizable_table_header(
     response
 }
 
-fn theme_toggle_label(dark: bool) -> &'static str {
-    if dark {
-        "切换到浅色主题"
+/// 与设计稿一致的设置页按钮：34px 高、圆角 8，可选图标与主按钮样式。
+fn settings_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Option<crate::download::Icon>,
+    primary: bool,
+    enabled: bool,
+    min_width: f32,
+) -> egui::Response {
+    use egui::{Align2, CursorIcon, FontId, Rect, Sense, Stroke, StrokeKind, Vec2};
+    let dark = ui.visuals().dark_mode;
+    let height = 34.0;
+    let pad_x = 12.0;
+    let gap = 6.0;
+    let icon_size = 14.0;
+    let font = FontId::proportional(13.0);
+    let measure = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), theme::text(dark))
+        .size()
+        .x;
+    let width = (pad_x * 2.0 + measure + icon.map_or(0.0, |_| icon_size + gap)).max(min_width);
+    let sense = if enabled {
+        Sense::click()
     } else {
-        "切换到深色主题"
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    let response = if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = enabled && response.hovered();
+    let fg = if primary {
+        if enabled {
+            egui::Color32::WHITE
+        } else {
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 150)
+        }
+    } else if !enabled {
+        theme::text3(dark).gamma_multiply(0.8)
+    } else {
+        theme::text(dark)
+    };
+    if primary {
+        let accent = theme::accent_for(dark);
+        let fill = if !enabled {
+            theme::accent_soft(dark)
+        } else if hovered {
+            accent.gamma_multiply(1.08)
+        } else {
+            accent
+        };
+        ui.painter().rect_filled(rect, 8.0, fill);
+    } else {
+        let bg = if !enabled || hovered {
+            theme::surface2(dark)
+        } else {
+            theme::surface(dark)
+        };
+        let border = if !enabled {
+            theme::border(dark)
+        } else {
+            theme::border_strong(dark)
+        };
+        ui.painter().rect_filled(rect, 8.0, bg);
+        ui.painter()
+            .rect_stroke(rect, 8.0, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    }
+    let content_width = pad_x * 2.0 + measure + icon.map_or(0.0, |_| icon_size + gap);
+    let mut x = rect.center().x - content_width / 2.0 + pad_x;
+    if let Some(icon) = icon {
+        let icon_rect = Rect::from_min_size(
+            egui::pos2(x, rect.center().y - icon_size / 2.0),
+            Vec2::splat(icon_size),
+        );
+        crate::download::paint_icon(ui.painter(), icon_rect, icon, fg);
+        x += icon_size + gap;
+    }
+    ui.painter().text(
+        egui::pos2(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        fg,
+    );
+    response
+}
+
+/// 表单项：标签在上、控件在下（与设计稿的 form-row 一致）。
+fn settings_form_row<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let dark = ui.visuals().dark_mode;
+    let previous = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 5.0;
+    ui.label(
+        egui::RichText::new(label)
+            .size(12.5)
+            .strong()
+            .color(theme::text2(dark)),
+    );
+    let result = add_contents(ui);
+    ui.spacing_mut().item_spacing.y = previous;
+    result
+}
+
+/// 全宽下拉框，高度与设计稿 34px 输入框一致。
+fn settings_select(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    selected_text: &str,
+    enabled: bool,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let dark = ui.visuals().dark_mode;
+    let width = ui.available_width();
+    ui.scope(|ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.spacing_mut().interact_size.y = 34.0;
+            egui::ComboBox::from_id_salt(id_salt)
+                .width(width)
+                .selected_text(
+                    egui::RichText::new(selected_text)
+                        .size(13.0)
+                        .color(theme::text(dark)),
+                )
+                .show_ui(ui, add_contents);
+        });
+    });
+}
+
+/// 34px 高的单行输入框，保留整框点击命中并让光标定位与文字对齐。
+fn settings_text_input(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    value: &mut String,
+    placeholder: &str,
+    width: f32,
+) -> bool {
+    let dark = ui.visuals().dark_mode;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::hover());
+    singleline_text_field(
+        ui,
+        id_salt,
+        rect,
+        9,
+        egui::TextEdit::singleline(value)
+            .hint_text(egui::RichText::new(placeholder).color(theme::text3(dark)))
+            .text_color(theme::text(dark)),
+    )
+    .changed()
+}
+
+/// 两栏表单项，窄宽度时改为上下堆叠。
+fn settings_form_grid_2(
+    ui: &mut egui::Ui,
+    left: impl FnOnce(&mut egui::Ui),
+    right: impl FnOnce(&mut egui::Ui),
+) {
+    if ui.available_width() < 300.0 {
+        left(ui);
+        ui.add_space(4.0);
+        right(ui);
+    } else {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.columns(2, |columns| {
+                left(&mut columns[0]);
+                right(&mut columns[1]);
+            });
+        });
     }
 }
 
-fn toggle_theme(dark: &mut bool) {
-    *dark = !*dark;
+/// 开关行：左侧标题与说明，右侧滑动开关。
+fn settings_switch_row(ui: &mut egui::Ui, label: &str, hint: &str, value: &mut bool) -> bool {
+    use egui::{CursorIcon, Stroke, StrokeKind};
+    let dark = ui.visuals().dark_mode;
+    let mut changed = false;
+    let width = ui.available_width();
+    let switch_width = 36.0;
+    let gap = 14.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.allocate_ui_with_layout(
+            egui::vec2((width - switch_width - gap).max(80.0), 38.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(
+                    egui::RichText::new(label)
+                        .size(12.5)
+                        .strong()
+                        .color(theme::text(dark)),
+                );
+                ui.label(
+                    egui::RichText::new(hint)
+                        .size(11.5)
+                        .color(theme::text3(dark)),
+                );
+            },
+        );
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(switch_width, 20.0), egui::Sense::click());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let on = *value;
+        let accent = theme::accent_for(dark);
+        let track = if on { accent } else { theme::surface3(dark) };
+        let border = if on {
+            accent
+        } else {
+            theme::border_strong(dark)
+        };
+        ui.painter().rect(
+            rect,
+            10.0,
+            track,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
+        let knob_x = if on {
+            rect.right() - 10.0
+        } else {
+            rect.left() + 10.0
+        };
+        let knob_color = if on {
+            egui::Color32::WHITE
+        } else {
+            theme::text2(dark)
+        };
+        ui.painter()
+            .circle_filled(egui::pos2(knob_x, rect.center().y), 7.0, knob_color);
+        if response.clicked() {
+            *value = !*value;
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// 设置页的平台多选胶囊：带复选框勾选标记（与设计稿的 check-chip 一致）。
+fn settings_check_chip(ui: &mut egui::Ui, label: &str, selected: &mut bool) {
+    use egui::{Sense, Stroke, StrokeKind};
+    let dark = ui.visuals().dark_mode;
+    let fill = if *selected {
+        theme::accent_soft(dark)
+    } else {
+        theme::surface2(dark)
+    };
+    let stroke = if *selected {
+        theme::accent_border(dark)
+    } else {
+        theme::border(dark)
+    };
+    let text_color = if *selected {
+        theme::text(dark)
+    } else {
+        theme::text2(dark)
+    };
+    let response = egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0_f32, stroke))
+        .corner_radius(999.0)
+        .inner_margin(egui::Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.horizontal(|ui| {
+                let (box_rect, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), Sense::hover());
+                if *selected {
+                    ui.painter()
+                        .rect_filled(box_rect, 3.0, theme::accent_for(dark));
+                    ui.painter().add(egui::Shape::line(
+                        vec![
+                            egui::pos2(box_rect.left() + 3.0, box_rect.center().y),
+                            egui::pos2(box_rect.left() + 5.5, box_rect.bottom() - 3.5),
+                            egui::pos2(box_rect.right() - 2.5, box_rect.top() + 3.5),
+                        ],
+                        Stroke::new(1.5_f32, egui::Color32::WHITE),
+                    ));
+                } else {
+                    ui.painter()
+                        .rect_filled(box_rect, 3.0, theme::input_bg(dark));
+                    ui.painter().rect_stroke(
+                        box_rect,
+                        3.0,
+                        Stroke::new(1.0_f32, theme::border_strong(dark)),
+                        StrokeKind::Inside,
+                    );
+                }
+                ui.label(egui::RichText::new(label).size(12.0).color(text_color));
+            });
+        })
+        .response
+        .interact(Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+        *selected = !*selected;
+    }
+}
+
+/// 凭据状态胶囊：与设计稿一致的短文案与配色。
+fn credential_status_chip(ui: &mut egui::Ui, status: credentials::CredentialStatus) {
+    let dark = ui.visuals().dark_mode;
+    let (text, fg, bg) = match status {
+        credentials::CredentialStatus::NotSet => {
+            ("未设置", theme::text3(dark), theme::surface3(dark))
+        }
+        credentials::CredentialStatus::Checking => {
+            ("验证中…", theme::accent_for(dark), theme::accent_soft(dark))
+        }
+        credentials::CredentialStatus::NeedsValidation => (
+            "已修改 · 未保存",
+            theme::warning(dark),
+            theme::warning_soft(dark),
+        ),
+        credentials::CredentialStatus::Valid => {
+            ("有效", theme::success(dark), theme::success_soft(dark))
+        }
+        credentials::CredentialStatus::Invalid => {
+            ("无效", theme::danger(dark), theme::danger_soft(dark))
+        }
+        credentials::CredentialStatus::Unavailable => {
+            ("暂时无法验证", theme::text3(dark), theme::surface3(dark))
+        }
+    };
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(999.0)
+        .inner_margin(egui::Margin::symmetric(7, 1))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).size(11.0).color(fg));
+        });
+}
+
+fn credential_label_row(ui: &mut egui::Ui, label: &str, status: credentials::CredentialStatus) {
+    let dark = ui.visuals().dark_mode;
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(label)
+                .size(12.5)
+                .strong()
+                .color(theme::text2(dark)),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            credential_status_chip(ui, status);
+        });
+    });
+}
+
+/// 主题预览缩略图：浅色或深色迷你窗口。
+fn paint_theme_swatch(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    dark_swatch: bool,
+    border: egui::Color32,
+) {
+    use egui::{pos2, Color32, Stroke, StrokeKind};
+    let background = if dark_swatch {
+        Color32::from_rgb(15, 22, 35)
+    } else {
+        Color32::from_rgb(244, 246, 250)
+    };
+    let strip = if dark_swatch {
+        Color32::from_rgb(8, 13, 21)
+    } else {
+        Color32::from_rgb(226, 232, 242)
+    };
+    painter.rect_filled(rect, 6.0, background);
+    let strip_rect = egui::Rect::from_min_max(
+        pos2(rect.left() + 1.0, rect.top() + 1.0),
+        pos2(rect.left() + 11.0, rect.bottom() - 1.0),
+    );
+    painter.rect_filled(strip_rect, 3.0, strip);
+    let accent = Color32::from_rgb(76, 141, 255);
+    let line = egui::Rect::from_min_size(
+        pos2(rect.right() - 6.0 - 18.0, rect.top() + 7.0),
+        egui::vec2(18.0, 4.0),
+    );
+    painter.rect_filled(line, 2.0, accent);
+    let line2 = egui::Rect::from_min_size(
+        pos2(rect.right() - 6.0 - 18.0, rect.top() + 14.0),
+        egui::vec2(18.0, 3.0),
+    );
+    painter.rect_filled(
+        line2,
+        1.5,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 72),
+    );
+    painter.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+}
+
+fn theme_option_card(
+    ui: &mut egui::Ui,
+    label: &str,
+    dark_swatch: bool,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    use egui::{Align2, CursorIcon, FontId, Stroke, StrokeKind};
+    let dark = ui.visuals().dark_mode;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 48.0), egui::Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = response.hovered();
+    let fill = if selected {
+        theme::accent_soft(dark)
+    } else {
+        theme::surface2(dark)
+    };
+    let border = if selected {
+        theme::accent_border(dark)
+    } else if hovered {
+        theme::border_strong(dark)
+    } else {
+        theme::border(dark)
+    };
+    ui.painter().rect_filled(rect, 8.0, fill);
+    ui.painter().rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(if selected { 1.5_f32 } else { 1.0_f32 }, border),
+        StrokeKind::Inside,
+    );
+    let swatch = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 11.0, rect.center().y - 14.0),
+        egui::vec2(44.0, 28.0),
+    );
+    paint_theme_swatch(
+        ui.painter(),
+        swatch,
+        dark_swatch,
+        theme::border_strong(dark),
+    );
+    let text_color = if selected {
+        theme::text(dark)
+    } else {
+        theme::text2(dark)
+    };
+    ui.painter().text(
+        egui::pos2(swatch.right() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        text_color,
+    );
+    response
 }
 
 fn theme_setting_row(ui: &mut egui::Ui, dark: &mut bool) {
+    let gap = 10.0;
+    let width = ((ui.available_width() - gap) / 2.0).max(120.0);
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(egui::RichText::new("颜色主题").strong());
-            ui.label(
-                egui::RichText::new(if *dark {
-                    "当前使用深色主题"
-                } else {
-                    "当前使用浅色主题"
-                })
-                .weak(),
-            );
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_sized([172.0, 40.0], egui::Button::new(theme_toggle_label(*dark)))
-                .clicked()
-            {
-                toggle_theme(dark);
-            }
-        });
+        ui.spacing_mut().item_spacing.x = gap;
+        if theme_option_card(ui, "亮色", false, !*dark, width).clicked() {
+            *dark = false;
+        }
+        if theme_option_card(ui, "暗色", true, *dark, width).clicked() {
+            *dark = true;
+        }
     });
 }
 
@@ -125,49 +564,46 @@ fn credential_input(
     ui: &mut egui::Ui,
     value: &mut String,
     revealed: &mut bool,
-    _id: impl std::hash::Hash,
+    placeholder: &str,
+    id: impl std::hash::Hash,
 ) -> bool {
     use egui::{Sense, Stroke};
+    let dark = ui.visuals().dark_mode;
     let width = ui.available_width();
     let frame = egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .stroke(egui::Stroke::new(
-            1.2_f32,
-            ui.visuals().widgets.noninteractive.bg_stroke.color,
-        ))
+        .fill(theme::input_bg(dark))
+        .stroke(egui::Stroke::new(1.0_f32, theme::border_strong(dark)))
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(9, 1))
         .show(ui, |ui| {
-            ui.set_width((width - 2.0 * (9.0 + 1.2)).max(120.0));
+            ui.set_width((width - 20.0).max(120.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let field_width = (ui.available_width() - 36.0).max(80.0);
+                let field_width = (ui.available_width() - 34.0).max(80.0);
                 let (edit_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(field_width, 34.0), Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(field_width, 32.0), Sense::hover());
                 let changed = singleline_text_field(
                     ui,
-                    "credential_input",
+                    id,
                     edit_rect,
-                    4,
+                    2,
                     egui::TextEdit::singleline(value)
                         .password(!*revealed)
                         .frame(false)
-                        .hint_text("粘贴访问凭据"),
+                        .hint_text(egui::RichText::new(placeholder).color(theme::text3(dark)))
+                        .text_color(theme::text(dark)),
                 )
                 .changed();
                 let (eye, response) =
-                    ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::click());
+                    ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
                 if response.hovered() || response.has_focus() {
-                    ui.painter().rect_filled(
-                        eye.shrink(3.0),
-                        5.0,
-                        ui.visuals().widgets.hovered.bg_fill,
-                    );
+                    ui.painter()
+                        .rect_filled(eye.shrink(3.0), 5.0, theme::surface2(dark));
                 }
                 let color = if response.hovered() {
-                    crate::theme::accent_for(ui.visuals().dark_mode)
+                    theme::accent_for(dark)
                 } else {
-                    ui.visuals().weak_text_color()
+                    theme::text3(dark)
                 };
                 let center = eye.center();
                 let left = center + egui::vec2(-7.0, 0.0);
@@ -252,62 +688,35 @@ fn settings_card<R>(
     result.expect("settings content is rendered")
 }
 
+/// 路径输入行：标签在下拉选择器上方，输入框与选择按钮同一行。
 fn settings_path_input(
     ui: &mut egui::Ui,
     label: &str,
     value: &mut String,
+    placeholder: &str,
     button: &str,
     button_enabled: bool,
 ) -> bool {
-    let narrow = ui.available_width() < 540.0;
-    let mut clicked = false;
-    if narrow {
-        ui.label(egui::RichText::new(label).strong());
-        let (edit_rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::hover());
-        singleline_text_field(
-            ui,
-            "settings_path_input",
-            edit_rect,
-            4,
-            egui::TextEdit::singleline(value),
-        );
-        clicked = ui
-            .add_enabled(
+    let gap = 6.0;
+    let button_width = 112.0;
+    let field_width = (ui.available_width() - button_width - gap).max(80.0);
+    settings_form_row(ui, label, |ui| {
+        let mut clicked = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let _ = settings_text_input(ui, "settings_path_input", value, placeholder, field_width);
+            clicked = settings_button(
+                ui,
+                button,
+                Some(crate::download::Icon::Folder),
+                false,
                 button_enabled,
-                egui::Button::new(button).min_size(egui::vec2(118.0, 38.0)),
+                button_width,
             )
             .clicked();
-    } else {
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(142.0, 38.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_min_width(142.0);
-                    ui.label(egui::RichText::new(label).strong());
-                },
-            );
-            let button_width = 118.0;
-            let input_width = (ui.available_width() - button_width - 8.0).max(120.0);
-            let (edit_rect, _) =
-                ui.allocate_exact_size(egui::vec2(input_width, 38.0), egui::Sense::hover());
-            singleline_text_field(
-                ui,
-                "settings_path_input",
-                edit_rect,
-                4,
-                egui::TextEdit::singleline(value),
-            );
-            clicked = ui
-                .add_enabled(
-                    button_enabled,
-                    egui::Button::new(button).min_size(egui::vec2(button_width, 38.0)),
-                )
-                .clicked();
         });
-    }
-    clicked
+        clicked
+    })
 }
 
 const CHUNK_THREAD_OPTIONS: [usize; 6] = [1, 2, 4, 8, 16, 32];
@@ -322,98 +731,123 @@ fn parse_concurrency_input(input: &str) -> Option<usize> {
         .filter(|value| (1..=8).contains(value))
 }
 
-/// 同时下载文件数：下拉列表逐个列出 1 到 8，也可以直接输入数字。
+/// 同时活动任务数：下拉列表逐个列出 1 到 8（显示为 N 个任务），也可以点击文字直接输入数字。
 fn settings_concurrency_combo(ui: &mut egui::Ui, value: &mut usize) -> bool {
-    let width = ui.available_width().max(120.0);
-    let height = 42.0;
+    use egui::{Align2, CursorIcon, FontId, Rect, Sense, Stroke, StrokeKind};
+    let dark = ui.visuals().dark_mode;
+    let width = ui.available_width().max(80.0);
+    let height = 34.0;
     let popup_id = ui.make_persistent_id("settings_concurrency_popup");
+    let editing_id = popup_id.with("editing");
+    let buffer_id = popup_id.with("edit_buffer");
+    let text_id = popup_id.with("text");
     let open = ui.memory(|m| m.is_popup_open(popup_id));
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let arrow_width = 32.0;
-    let arrow_rect =
-        egui::Rect::from_min_max(egui::pos2(rect.max.x - arrow_width, rect.min.y), rect.max);
-    let edit_rect = egui::Rect::from_min_max(rect.min, egui::pos2(arrow_rect.min.x, rect.max.y));
-    let arrow_response = ui.interact(arrow_rect, popup_id.with("arrow"), egui::Sense::click());
-    if arrow_response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let visuals = if open {
-        ui.visuals().widgets.open
-    } else if arrow_response.hovered() {
-        ui.visuals().widgets.hovered
+    let mut editing = ui
+        .memory(|m| m.data.get_temp::<bool>(editing_id))
+        .unwrap_or(false);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    let arrow_width = 30.0;
+    let arrow_rect = Rect::from_min_max(egui::pos2(rect.max.x - arrow_width, rect.min.y), rect.max);
+    let edit_rect = Rect::from_min_max(rect.min, egui::pos2(arrow_rect.min.x, rect.max.y));
+    let arrow_response = ui.interact(arrow_rect, popup_id.with("arrow"), Sense::click());
+    let field_response = if editing {
+        None
     } else {
-        ui.visuals().widgets.inactive
+        Some(ui.interact(edit_rect, popup_id.with("field"), Sense::click()))
+    };
+    let hovered = arrow_response.hovered()
+        || field_response
+            .as_ref()
+            .is_some_and(|response| response.hovered());
+    if hovered || open {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let border = if open || editing {
+        theme::accent_for(dark)
+    } else {
+        theme::border_strong(dark)
     };
     ui.painter().rect(
         rect,
-        visuals.corner_radius,
-        visuals.weak_bg_fill,
-        visuals.bg_stroke,
-        egui::StrokeKind::Inside,
+        8.0,
+        theme::input_bg(dark),
+        Stroke::new(if open || editing { 1.5_f32 } else { 1.0_f32 }, border),
+        StrokeKind::Inside,
     );
     let arrow_center = arrow_rect.center();
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
-            egui::pos2(arrow_center.x - 5.0, arrow_center.y - 3.0),
-            egui::pos2(arrow_center.x + 5.0, arrow_center.y - 3.0),
-            egui::pos2(arrow_center.x, arrow_center.y + 3.0),
+            egui::pos2(arrow_center.x - 4.5, arrow_center.y - 2.5),
+            egui::pos2(arrow_center.x + 4.5, arrow_center.y - 2.5),
+            egui::pos2(arrow_center.x, arrow_center.y + 2.5),
         ],
-        visuals.fg_stroke.color,
-        egui::Stroke::NONE,
+        theme::text3(dark),
+        Stroke::NONE,
     ));
     let mut changed = false;
-    let buffer_id = popup_id.with("edit_buffer");
-    let mut text = ui
-        .memory(|m| m.data.get_temp::<String>(buffer_id))
-        .unwrap_or_else(|| value.to_string());
-    let text_color = visuals.fg_stroke.color;
-    let mut finished_editing = false;
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(edit_rect.shrink2(egui::vec2(6.0, 5.0))),
-        |ui| {
-            let field_rect = ui.available_rect_before_wrap();
-            let response = singleline_text_field(
-                ui,
-                "settings_concurrency_input",
-                field_rect,
-                4,
-                egui::TextEdit::singleline(&mut text)
-                    .frame(false)
-                    .horizontal_align(egui::Align::Center)
-                    .char_limit(1)
-                    .text_color(text_color),
-            );
-            if response.gained_focus() {
-                // 聚焦时清空旧值，直接输入新数字即可覆盖。
-                text.clear();
-                ui.memory_mut(|m| {
-                    m.data.insert_temp(buffer_id, String::new());
-                });
-            }
-            if response.changed() {
-                ui.memory_mut(|m| m.data.insert_temp(buffer_id, text.clone()));
-                if let Some(parsed) = parse_concurrency_input(&text) {
-                    if parsed != *value {
-                        *value = parsed;
-                        changed = true;
-                    }
+    let mut request_focus = false;
+    if let Some(field_response) = &field_response {
+        if field_response.clicked() {
+            editing = true;
+            request_focus = true;
+            ui.memory_mut(|m| {
+                m.data.insert_temp(buffer_id, String::new());
+            });
+        }
+    }
+    if editing {
+        let mut text = ui
+            .memory(|m| m.data.get_temp::<String>(buffer_id))
+            .unwrap_or_default();
+        let field_rect = Rect::from_min_max(
+            egui::pos2(edit_rect.left() + 1.0, edit_rect.top() + 2.0),
+            egui::pos2(edit_rect.right() - 4.0, edit_rect.bottom() - 2.0),
+        );
+        let response = singleline_text_field(
+            ui,
+            "settings_concurrency_input",
+            field_rect,
+            8,
+            egui::TextEdit::singleline(&mut text)
+                .id(text_id)
+                .frame(false)
+                .hint_text(egui::RichText::new("1-8").color(theme::text3(dark)))
+                .char_limit(1)
+                .text_color(theme::text(dark)),
+        );
+        if request_focus {
+            response.request_focus();
+        }
+        if response.changed() {
+            if let Some(parsed) = parse_concurrency_input(&text) {
+                if parsed != *value {
+                    *value = parsed;
+                    changed = true;
                 }
             }
-            if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                response.surrender_focus();
-                finished_editing = true;
-            } else if response.lost_focus() {
-                finished_editing = true;
-            }
-        },
-    );
-    if finished_editing {
-        ui.memory_mut(|m| m.data.remove::<String>(buffer_id));
+        }
+        ui.memory_mut(|m| m.data.insert_temp(buffer_id, text));
+        let enter = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if escape || enter || response.lost_focus() {
+            editing = false;
+            response.surrender_focus();
+            ui.memory_mut(|m| m.data.remove::<String>(buffer_id));
+        }
+    } else {
+        ui.painter().text(
+            egui::pos2(edit_rect.left() + 10.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            format!("{} 个任务", *value),
+            FontId::proportional(13.0),
+            theme::text(dark),
+        );
     }
+    ui.memory_mut(|m| m.data.insert_temp(editing_id, editing));
     if arrow_response.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
-    let anchor = ui.interact(rect, popup_id.with("anchor"), egui::Sense::hover());
+    let anchor = ui.interact(rect, popup_id.with("anchor"), Sense::hover());
     egui::popup::popup_below_widget(
         ui,
         popup_id,
@@ -422,7 +856,7 @@ fn settings_concurrency_combo(ui: &mut egui::Ui, value: &mut usize) -> bool {
         |ui| {
             for option in 1..=8 {
                 if ui
-                    .selectable_label(*value == option, option.to_string())
+                    .selectable_label(*value == option, format!("{option} 个任务"))
                     .clicked()
                 {
                     if *value != option {
@@ -440,52 +874,424 @@ fn settings_concurrency_combo(ui: &mut egui::Ui, value: &mut usize) -> bool {
     changed
 }
 
-/// 单文件分块线程数：仅提供 1、2、4、8、16、32 六档。
+/// 单文件分块线程数：仅提供 1、2、4、8、16、32 六档，显示为 N 线程。
 fn settings_chunk_threads_combo(ui: &mut egui::Ui, value: &mut usize) {
-    let width = ui.available_width().max(120.0);
+    let width = ui.available_width().max(80.0);
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 42.0;
+        ui.spacing_mut().interact_size.y = 34.0;
         egui::ComboBox::from_id_salt("settings_chunk_threads")
             .width(width)
-            .selected_text(value.to_string())
+            .selected_text(format!("{value} 线程"))
             .show_ui(ui, |ui| {
                 for option in CHUNK_THREAD_OPTIONS {
-                    ui.selectable_value(value, option, option.to_string());
+                    ui.selectable_value(value, option, format!("{option} 线程"));
                 }
             });
     });
 }
 
-fn search_priority_combo(ui: &mut egui::Ui, priority: &mut usize) {
+fn settings_search_priority(ui: &mut egui::Ui, priority: &mut usize) {
     const PLATFORMS: [&str; 3] = ["Hugging Face", "魔塔", "Civitai"];
-    egui::ComboBox::from_id_salt("settings_search_priority")
-        .width(180.0)
-        .selected_text(PLATFORMS[(*priority).min(2)])
-        .show_ui(ui, |ui| {
+    let selected = PLATFORMS[(*priority).min(2)];
+    settings_form_row(ui, "优先平台", |ui| {
+        settings_select(ui, "settings_search_priority", selected, true, |ui| {
             for (index, label) in PLATFORMS.iter().enumerate() {
                 ui.selectable_value(priority, index, *label);
             }
         });
+    });
 }
 
-fn settings_search_priority(ui: &mut egui::Ui, priority: &mut usize) {
-    let label = egui::RichText::new("优先显示").strong();
-    if ui.available_width() < 540.0 {
-        ui.label(label);
-        search_priority_combo(ui, priority);
+const SETTINGS_TWO_COLUMN_MIN_WIDTH: f32 = 900.0;
+const SETTINGS_PROXY_PLACEHOLDER: &str = "http://127.0.0.1:7890";
+
+/// 开启 Git 代理且代理地址为空时，填入本机常见代理占位地址。
+fn ensure_git_proxy_default(settings: &mut settings::Settings) {
+    if settings.git_proxy_enabled && settings.git_proxy.trim().is_empty() {
+        settings.git_proxy = SETTINGS_PROXY_PLACEHOLDER.to_owned();
+    }
+}
+
+#[derive(Default)]
+struct SettingsPanelActions {
+    save_credentials: bool,
+    reverify_credentials: bool,
+    choose_path: Option<settings::PathField>,
+    open_log_directory: bool,
+    view_recent_log: bool,
+}
+
+struct SettingsPanel<'a> {
+    settings: &'a mut settings::Settings,
+    credentials: &'a mut search::Credentials,
+    credential_status: &'a mut [credentials::CredentialStatus; 3],
+    show_credential: &'a mut [bool; 3],
+    credential_message: &'a mut Option<String>,
+    log_view: &'a mut Option<Result<String, String>>,
+    can_choose_path: bool,
+    actions: SettingsPanelActions,
+}
+
+/// 设置页主体：宽度足够时左右两列，否则单列堆叠。
+fn settings_panel(ui: &mut egui::Ui, state: &mut SettingsPanel<'_>) -> SettingsPanelActions {
+    if ui.available_width() >= SETTINGS_TWO_COLUMN_MIN_WIDTH {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 14.0;
+            ui.columns(2, |columns| {
+                settings_left_column(&mut columns[0], state);
+                settings_right_column(&mut columns[1], state);
+            });
+        });
     } else {
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(142.0, 38.0),
-                egui::Layout::left_to_right(egui::Align::Center),
+        settings_left_column(ui, state);
+        ui.add_space(14.0);
+        settings_right_column(ui, state);
+    }
+    std::mem::take(&mut state.actions)
+}
+
+fn settings_left_column(ui: &mut egui::Ui, state: &mut SettingsPanel<'_>) {
+    let can_choose = state.can_choose_path;
+    settings_card(
+        ui,
+        "文件保存与来源",
+        "设置模型文件默认保存位置，并选择 Hugging Face 官方站点或镜像。",
+        |ui| {
+            if settings_path_input(
+                ui,
+                "默认保存目录",
+                &mut state.settings.directory,
+                "",
+                "选择目录…",
+                can_choose,
+            ) {
+                state.actions.choose_path = Some(settings::PathField::Downloads);
+            }
+            ui.add_space(10.0);
+            let selected = if state.settings.hf_mirror {
+                "Hugging Face 镜像（hf-mirror.com）"
+            } else {
+                "Hugging Face 官网"
+            };
+            settings_form_row(ui, "Hugging Face 下载源", |ui| {
+                settings_select(ui, "settings_hf_source", selected, true, |ui| {
+                    ui.selectable_value(&mut state.settings.hf_mirror, false, "Hugging Face 官网");
+                    ui.selectable_value(
+                        &mut state.settings.hf_mirror,
+                        true,
+                        "Hugging Face 镜像（hf-mirror.com）",
+                    );
+                });
+            });
+        },
+    );
+    ui.add_space(14.0);
+    settings_card(
+        ui,
+        "搜索平台",
+        "选择参与搜索的平台，并设置结果优先级。",
+        |ui| {
+            settings_form_row(ui, "显示平台", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    settings_check_chip(ui, "Hugging Face", &mut state.settings.search_huggingface);
+                    settings_check_chip(ui, "魔塔", &mut state.settings.search_modelscope);
+                    settings_check_chip(ui, "Civitai", &mut state.settings.search_civitai);
+                });
+            });
+            ui.add_space(10.0);
+            settings_search_priority(ui, &mut state.settings.search_priority);
+        },
+    );
+    ui.add_space(14.0);
+    settings_card(
+        ui,
+        "ComfyUI 环境",
+        "设置插件安装目录和用于依赖安装的 Python。",
+        |ui| {
+            if settings_path_input(
+                ui,
+                "ComfyUI 根目录",
+                &mut state.settings.comfy_root,
+                "例如 D:\\ComfyUI",
+                "选择目录…",
+                can_choose,
+            ) {
+                state.actions.choose_path = Some(settings::PathField::ComfyRoot);
+            }
+            ui.add_space(10.0);
+            if settings_path_input(
+                ui,
+                "ComfyUI Python 路径",
+                &mut state.settings.comfy_python,
+                "例如 D:\\ComfyUI\\python_embeded\\python.exe",
+                "选择文件…",
+                can_choose,
+            ) {
+                state.actions.choose_path = Some(settings::PathField::Python);
+            }
+            ui.add_space(8.0);
+            settings_switch_row(
+                ui,
+                "自动安装 ComfyUI 依赖",
+                "克隆成功后若存在 requirements.txt 自动执行 pip 安装",
+                &mut state.settings.auto_install_comfy_dependencies,
+            );
+            ui.add_space(4.0);
+            let proxy_toggled = settings_switch_row(
+                ui,
+                "Git 代理",
+                "仅对插件 Git 子进程生效，不修改全局 git 配置",
+                &mut state.settings.git_proxy_enabled,
+            );
+            if proxy_toggled {
+                ensure_git_proxy_default(state.settings);
+            }
+            if state.settings.git_proxy_enabled {
+                ui.add_space(8.0);
+                settings_form_row(ui, "代理地址", |ui| {
+                    let width = ui.available_width();
+                    settings_text_input(
+                        ui,
+                        "settings_git_proxy_input",
+                        &mut state.settings.git_proxy,
+                        SETTINGS_PROXY_PLACEHOLDER,
+                        width,
+                    );
+                });
+            }
+        },
+    );
+    ui.add_space(14.0);
+    settings_card(
+        ui,
+        "下载并发",
+        "控制同时下载的任务数量与单文件分块线程数。",
+        |ui| {
+            settings_form_grid_2(
+                ui,
                 |ui| {
-                    ui.set_min_width(142.0);
-                    ui.label(label);
+                    settings_form_row(ui, "同时活动任务数", |ui| {
+                        let _ = settings_concurrency_combo(ui, &mut state.settings.concurrency);
+                    });
+                },
+                |ui| {
+                    settings_form_row(ui, "单文件分块线程数", |ui| {
+                        settings_chunk_threads_combo(ui, &mut state.settings.chunk_threads);
+                    });
                 },
             );
-            search_priority_combo(ui, priority);
-        });
-    }
+        },
+    );
+}
+
+fn settings_right_column(ui: &mut egui::Ui, state: &mut SettingsPanel<'_>) {
+    settings_card(
+        ui,
+        "访问凭据",
+        "令牌经 Windows DPAPI 加密保存在本机，不写入日志与任务历史。",
+        |ui| {
+            let rows: [(&str, &str, &str, &str); 3] = [
+                ("Hugging Face Token", "hf_…", "credential_hf", "huggingface"),
+                (
+                    "魔塔 Token",
+                    "ModelScope access token",
+                    "credential_ms",
+                    "modelscope",
+                ),
+                (
+                    "Civitai API Key",
+                    "Civitai API key",
+                    "credential_civitai",
+                    "civitai",
+                ),
+            ];
+            for (index, (label, placeholder, id, key)) in rows.iter().enumerate() {
+                credential_label_row(ui, label, state.credential_status[index]);
+                ui.add_space(4.0);
+                let (value, status) = match *key {
+                    "huggingface" => (
+                        &mut state.credentials.huggingface,
+                        &mut state.credential_status[index],
+                    ),
+                    "modelscope" => (
+                        &mut state.credentials.modelscope,
+                        &mut state.credential_status[index],
+                    ),
+                    _ => (
+                        &mut state.credentials.civitai,
+                        &mut state.credential_status[index],
+                    ),
+                };
+                let changed = credential_input(
+                    ui,
+                    value,
+                    &mut state.show_credential[index],
+                    placeholder,
+                    *id,
+                );
+                if changed {
+                    *status = if value.is_empty() {
+                        credentials::CredentialStatus::NotSet
+                    } else {
+                        credentials::CredentialStatus::NeedsValidation
+                    };
+                }
+                if index < 2 {
+                    ui.add_space(10.0);
+                }
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if settings_button(
+                    ui,
+                    "保存凭据",
+                    Some(crate::download::Icon::Shield),
+                    true,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    state.actions.save_credentials = true;
+                }
+                if settings_button(
+                    ui,
+                    "重新验证",
+                    Some(crate::download::Icon::Refresh),
+                    false,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    state.actions.reverify_credentials = true;
+                }
+            });
+            if let Some(message) = state.credential_message.as_deref() {
+                ui.add_space(4.0);
+                let dark = ui.visuals().dark_mode;
+                ui.label(
+                    egui::RichText::new(message)
+                        .size(11.5)
+                        .color(theme::text2(dark)),
+                );
+            }
+        },
+    );
+    ui.add_space(14.0);
+    settings_card(
+        ui,
+        "界面外观",
+        "在亮色与暗色主题之间切换，模拟真实桌面窗口效果。",
+        |ui| {
+            theme_setting_row(ui, &mut state.settings.dark);
+        },
+    );
+    ui.add_space(14.0);
+    settings_card(
+        ui,
+        "日志与诊断",
+        "日志只追加不覆盖，不记录令牌、密码等敏感信息。",
+        |ui| {
+            let dark = ui.visuals().dark_mode;
+            let log_path = settings::log_file().display().to_string();
+            egui::Frame::new()
+                .fill(theme::surface2(dark))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&log_path)
+                                .size(11.5)
+                                .monospace()
+                                .color(theme::text2(dark)),
+                        )
+                        .truncate(),
+                    );
+                });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if settings_button(
+                    ui,
+                    "打开日志目录",
+                    Some(crate::download::Icon::Folder),
+                    false,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    state.actions.open_log_directory = true;
+                }
+                if settings_button(
+                    ui,
+                    "查看最近日志",
+                    Some(crate::download::Icon::Terminal),
+                    false,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    state.actions.view_recent_log = true;
+                }
+            });
+            let mut close_log = false;
+            if let Some(log) = state.log_view.as_ref() {
+                ui.add_space(10.0);
+                match log {
+                    Ok(text) if text.is_empty() => {
+                        ui.label(
+                            egui::RichText::new("暂无日志")
+                                .size(12.0)
+                                .color(theme::text3(dark)),
+                        );
+                    }
+                    Ok(text) => {
+                        egui::Frame::new()
+                            .fill(theme::plugin_log_bg(dark))
+                            .stroke(egui::Stroke::new(1.0_f32, theme::plugin_log_border(dark)))
+                            .corner_radius(8.0)
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("settings_recent_log")
+                                    .auto_shrink([false, true])
+                                    .max_height(200.0)
+                                    .stick_to_bottom(true)
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(text)
+                                                    .size(11.0)
+                                                    .monospace()
+                                                    .color(theme::text2(dark)),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                            });
+                    }
+                    Err(error) => {
+                        ui.colored_label(theme::danger(dark), format!("读取日志失败：{error}"));
+                    }
+                }
+                ui.add_space(8.0);
+                if settings_button(ui, "关闭日志预览", None, false, true, 0.0).clicked() {
+                    close_log = true;
+                }
+            }
+            if close_log {
+                *state.log_view = None;
+            }
+        },
+    );
 }
 
 fn display_path(path: &str) -> String {
@@ -2808,10 +3614,50 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
+                let mut settings_save_requested = false;
+                let mut settings_reset_requested = false;
                 if self.page == Page::Downloads {
-                    page_heading_with(ui, self.page, &self.settings, Some(&mut |ui| {
-                        self.downloads.header_actions(ui);
-                    }));
+                    page_heading_with(
+                        ui,
+                        self.page,
+                        &self.settings,
+                        Some(&mut |ui| {
+                            self.downloads.header_actions(ui);
+                        }),
+                    );
+                } else if self.page == Page::Settings {
+                    page_heading_with(
+                        ui,
+                        self.page,
+                        &self.settings,
+                        Some(&mut |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if settings_button(
+                                ui,
+                                "应用并保存",
+                                Some(crate::download::Icon::Check),
+                                true,
+                                true,
+                                0.0,
+                            )
+                            .clicked()
+                            {
+                                settings_save_requested = true;
+                            }
+                            if settings_button(
+                                ui,
+                                "恢复默认设置",
+                                Some(crate::download::Icon::Refresh),
+                                false,
+                                true,
+                                0.0,
+                            )
+                            .clicked()
+                            {
+                                settings_reset_requested = true;
+                            }
+                        }),
+                    );
                 } else {
                     page_heading(ui, self.page, &self.settings);
                 }
@@ -2903,7 +3749,8 @@ impl eframe::App for App {
                         .show_inside(ui, |ui| {
                             plugin_log_card(ui, &mut self.plugin_manager, &mut log_collapsed);
                         });
-                    ui.ctx().data_mut(|data| data.insert_temp(log_id, log_collapsed));
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(log_id, log_collapsed));
 
                     // 搜索卡片
                     plugin_search_card(
@@ -3045,11 +3892,7 @@ impl eframe::App for App {
                                         Err(error) => {
                                             let error = error.clone();
                                             ui.vertical_centered(|ui| {
-                                                plugin_empty_state(
-                                                    ui,
-                                                    "无法读取插件目录",
-                                                    &error,
-                                                );
+                                                plugin_empty_state(ui, "无法读取插件目录", &error);
                                                 if ui.button("前往设置").clicked() {
                                                     self.page = Page::Settings;
                                                 }
@@ -3100,9 +3943,7 @@ impl eframe::App for App {
                                                         &mut self.plugin_notice,
                                                     );
                                                 }
-                                                InstalledTableAction::RequestUninstall(
-                                                    path,
-                                                ) => {
+                                                InstalledTableAction::RequestUninstall(path) => {
                                                     self.pending_uninstall = Some(path);
                                                 }
                                             }
@@ -3126,7 +3967,8 @@ impl eframe::App for App {
                                                             self.pending_uninstall = None;
                                                             self.plugin_pending_action =
                                                                 Some(PendingPluginAction {
-                                                                    kind: PluginActionKind::Uninstall,
+                                                                    kind:
+                                                                        PluginActionKind::Uninstall,
                                                                     plugin: name.clone(),
                                                                 });
                                                             self.plugin_manager.uninstall(
@@ -3160,343 +4002,135 @@ impl eframe::App for App {
                             }
                         });
                 } else if self.page == Page::Settings {
-                    self.plugin_manager.git_proxy = self.settings.git_proxy_enabled
+                    self.plugin_manager.git_proxy = self
+                        .settings
+                        .git_proxy_enabled
                         .then(|| self.settings.git_proxy.trim().to_owned())
                         .filter(|proxy| !proxy.is_empty());
-                    egui::ScrollArea::vertical()
-                        .id_salt("settings_content")
-                        .auto_shrink([false, true])
-                        .max_height(ui.available_height() - 48.0)
-                        .show(ui, |ui| {
-                            settings_card(
-                                ui,
-                                "文件保存与来源",
-                                "设置模型文件默认保存位置，并选择 Hugging Face 官方站点或镜像。",
-                                |ui| {
-                                    let can_choose = self.path_picker.is_none();
-                                    if settings_path_input(
-                                        ui,
-                                        "默认保存目录",
-                                        &mut self.settings.directory,
-                                        "选择目录…",
-                                        can_choose,
-                                    ) {
-                                        let field = settings::PathField::Downloads;
-                                        self.path_picker = Some((field, settings::choose_path(field)));
+                    if settings_reset_requested {
+                        self.settings = settings::Settings::default();
+                        self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
+                    }
+                    if settings_save_requested {
+                        match self.settings.validated() {
+                            Err(error) => self.settings_message = Some(error),
+                            Ok(settings) => match settings.save() {
+                                Ok(()) => {
+                                    let mut message = "设置已保存".to_owned();
+                                    let secrets = credentials::StoredSecrets {
+                                        credentials: self.session_credentials.clone(),
+                                        git_proxy: settings.git_proxy.trim().to_owned(),
+                                    };
+                                    if let Err(error) = credentials::save_secrets(&secrets) {
+                                        message =
+                                            format!("设置已保存，但 Git 代理凭据保存失败：{error}");
                                     }
-                                    ui.add_space(12.0);
-                                    if ui.available_width() < 420.0 {
-                                        ui.label(egui::RichText::new("Hugging Face 下载源").strong());
-                                    }
-                                    ui.horizontal(|ui| {
-                                        if ui.available_width() >= 420.0 {
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(142.0, 38.0),
-                                                egui::Layout::left_to_right(egui::Align::Center),
-                                                |ui| {
-                                                    ui.set_min_width(142.0);
-                                                    ui.label(
-                                                        egui::RichText::new("Hugging Face 下载源")
-                                                            .strong(),
-                                                    );
-                                                },
-                                            );
-                                        }
-                                        egui::ComboBox::from_id_salt("settings_hf_source")
-                                            .selected_text(if self.settings.hf_mirror { "Hugging Face 镜像" } else { "Hugging Face 官网" })
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(&mut self.settings.hf_mirror, false, "Hugging Face 官网");
-                                                ui.selectable_value(&mut self.settings.hf_mirror, true, "Hugging Face 镜像");
-                                            });
-                                    });
-                                },
-                            );
-                            ui.add_space(12.0);
-                            settings_card(
-                                ui,
-                                "模型搜索平台",
-                                "选择参与搜索的平台，并设置结果优先级。",
-                                |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        platform_chip(
-                                            ui,
-                                            "Hugging Face",
-                                            &mut self.settings.search_huggingface,
-                                        );
-                                        platform_chip(
-                                            ui,
-                                            "魔塔",
-                                            &mut self.settings.search_modelscope,
-                                        );
-                                        platform_chip(
-                                            ui,
-                                            "Civitai",
-                                            &mut self.settings.search_civitai,
-                                        );
-                                    });
-                                    ui.add_space(8.0);
-                                    settings_search_priority(
-                                        ui,
-                                        &mut self.settings.search_priority,
-                                    );
-                                },
-                            );
-                            ui.add_space(12.0);
-                            settings_card(
-                                ui,
-                                "ComfyUI 环境",
-                                "设置插件安装目录和用于依赖安装的 Python。",
-                                |ui| {
-                                    let can_choose = self.path_picker.is_none();
-                                    if settings_path_input(
-                                        ui,
-                                        "ComfyUI 根目录",
-                                        &mut self.settings.comfy_root,
-                                        "选择目录…",
-                                        can_choose,
-                                    ) {
-                                        let field = settings::PathField::ComfyRoot;
-                                        self.path_picker = Some((field, settings::choose_path(field)));
-                                    }
-                                    ui.add_space(8.0);
-                                    if settings_path_input(
-                                        ui,
-                                        "ComfyUI Python 路径",
-                                        &mut self.settings.comfy_python,
-                                        "选择 Python…",
-                                        can_choose,
-                                    ) {
-                                        let field = settings::PathField::Python;
-                                        self.path_picker = Some((field, settings::choose_path(field)));
-                                    }
-                                    ui.add_space(8.0);
-                                    ui.checkbox(
-                                        &mut self.settings.auto_install_comfy_dependencies,
-                                        "安装插件后自动安装 requirements.txt",
-                                    );
-                                    ui.separator();
-                                    ui.checkbox(&mut self.settings.git_proxy_enabled, "Git 操作使用代理");
-                                    ui.add_enabled_ui(self.settings.git_proxy_enabled, |ui| {
-                                        ui.label("代理地址");
-                                        ui.add(egui::TextEdit::singleline(&mut self.settings.git_proxy)
-                                            .hint_text("http://127.0.0.1:7897")
-                                            .desired_width(f32::INFINITY));
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "代理地址可能包含账号密码，将使用 Windows DPAPI 加密保存，不写入 settings.json。",
-                                            )
-                                            .weak(),
-                                        );
-                                    });
-                                },
-                            );
-                            ui.add_space(12.0);
-                            settings_card(
-                                ui,
-                                "下载并发",
-                                "平衡下载速度与电脑响应。大文件可分块并行传输。",
-                                |ui| {
-                                    ui.columns(2, |columns| {
-                                        columns[0].label(egui::RichText::new("同时下载文件数").strong());
-                                        let _ = settings_concurrency_combo(
-                                            &mut columns[0],
-                                            &mut self.settings.concurrency,
-                                        );
-                                        columns[0].label("控制并行下载的文件数量。");
-                                        columns[1].label(egui::RichText::new("单文件分块线程数").strong());
-                                        settings_chunk_threads_combo(
-                                            &mut columns[1],
-                                            &mut self.settings.chunk_threads,
-                                        );
-                                        columns[1].label("仅对支持 Range 的大文件生效。");
-                                    });
-                                    ui.add_space(8.0);
-                                    ui.label(egui::RichText::new("达到 16 MB 且支持 Range 与 ETag 的文件会按单文件分块线程数并行下载，最多 32 个连接。分段写入带缓冲，下载完成后多线程合并，界面保持响应。").weak());
-                                },
-                            );
-                            ui.add_space(12.0);
-                            settings_card(
-                                ui,
-                                "访问凭据",
-                                "凭据与 Git 代理账号密码以 Windows 当前用户 DPAPI 加密后保存在本机。启动时自动加载并检查有效性。",
-                                |ui| {
-                                    ui.columns(2, |columns| {
-                                        columns[0].label(egui::RichText::new("Hugging Face Token").strong());
-                                        let changed = credential_input(&mut columns[0], &mut self.session_credentials.huggingface, &mut self.show_credential[0], "hf_token");
-                                        if changed { self.credential_status[0] = if self.session_credentials.huggingface.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
-                                        columns[0].horizontal(|ui| {
-                                            ui.colored_label(self.credential_status[0].color(), self.credential_status[0].label());
-                                            ui.label(egui::RichText::new("私有仓库访问").weak());
-                                        });
-                                        columns[1].label(egui::RichText::new("ModelScope Access Token").strong());
-                                        let changed = credential_input(&mut columns[1], &mut self.session_credentials.modelscope, &mut self.show_credential[1], "modelscope_token");
-                                        if changed { self.credential_status[1] = if self.session_credentials.modelscope.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
-                                        columns[1].horizontal(|ui| {
-                                            ui.colored_label(self.credential_status[1].color(), self.credential_status[1].label());
-                                            ui.label(egui::RichText::new("受限仓库访问").weak());
-                                        });
-                                    });
-                                    ui.add_space(8.0);
-                                    ui.label(egui::RichText::new("Civitai API Key").strong());
-                                    let changed = credential_input(ui, &mut self.session_credentials.civitai, &mut self.show_credential[2], "civitai_token");
-                                    if changed { self.credential_status[2] = if self.session_credentials.civitai.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::NeedsValidation }; }
-                                    ui.colored_label(self.credential_status[2].color(), self.credential_status[2].label());
-                                    ui.add_space(10.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui.button("保存凭据").clicked() {
-                                            let secrets = credentials::StoredSecrets {
-                                                credentials: self.session_credentials.clone(),
-                                                git_proxy: self.settings.git_proxy.trim().to_owned(),
-                                            };
-                                            match credentials::save_secrets(&secrets) {
-                                                Ok(()) => {
-                                                    self.credential_message = Some(if secrets.is_empty() { "凭据已清除".into() } else { "凭据已加密保存".into() });
-                                                    self.credential_status = [
-                                                        if self.session_credentials.huggingface.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
-                                                        if self.session_credentials.modelscope.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
-                                                        if self.session_credentials.civitai.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
-                                                    ];
-                                                    self.credential_validation = Some(credentials::start_validation(self.session_credentials.clone()));
-                                                }
-                                                Err(error) => self.credential_message = Some(error),
-                                            }
-                                        }
-                                        if ui.button("重新验证").clicked() {
-                                            self.credential_status = [
-                                                if self.session_credentials.huggingface.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
-                                                if self.session_credentials.modelscope.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
-                                                if self.session_credentials.civitai.is_empty() { credentials::CredentialStatus::NotSet } else { credentials::CredentialStatus::Checking },
-                                            ];
-                                            self.credential_validation = Some(credentials::start_validation(self.session_credentials.clone()));
-                                        }
-                                    });
-                                    if let Some(message) = &self.credential_message {
-                                        ui.label(message);
-                                    }
-                                },
-                            );
-                            ui.add_space(12.0);
-                            settings_card(
-                                ui,
-                                "界面外观",
-                                "切换应用的浅色或深色主题。",
-                                |ui| {
-                                    theme_setting_row(ui, &mut self.settings.dark);
-                                },
-                            );
-                            ui.add_space(12.0);
-                            settings_card(
-                                ui,
-                                "日志",
-                                "查看最近的应用操作记录，或打开日志文件夹。",
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(settings::log_file().display().to_string())
-                                                .weak(),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.add_space(6.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui.button("打开日志目录").clicked() {
-                                            if let Err(error) = settings::open_log_directory() {
-                                                self.settings_message =
-                                                    Some(format!("打开日志目录失败：{error}"));
-                                            }
-                                        }
-                                        if ui.button("查看最近日志").clicked() {
-                                            self.log_view = Some(settings::recent_log());
-                                        }
-                                    });
-                                    if let Some(log) = &self.log_view {
-                                        ui.add_space(8.0);
-                                        match log {
-                                            Ok(text) if text.is_empty() => {
-                                                ui.label("暂无日志");
-                                            }
-                                            Ok(text) => {
-                                                egui::ScrollArea::vertical()
-                                                    .id_salt("recent_log")
-                                                    .auto_shrink([false, true])
-                                                    .max_height(200.0)
-                                                    .stick_to_bottom(true)
-                                                    .show(ui, |ui| {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                egui::RichText::new(text)
-                                                                    .monospace(),
-                                                            )
-                                                            .wrap(),
-                                                        );
-                                                    });
-                                            }
-                                            Err(error) => {
-                                                ui.colored_label(
-                                                    theme::danger(ui.visuals().dark_mode),
-                                                    format!("读取日志失败：{error}"),
-                                                );
-                                            }
-                                        }
-                                        if ui.button("关闭日志预览").clicked() {
-                                            self.log_view = None;
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("恢复默认设置").clicked() {
-                            self.settings = settings::Settings::default();
-                            self.settings_message = Some("已恢复默认值，请应用并保存以生效".into());
+                                    settings::log("设置已保存");
+                                    self.settings = settings;
+                                    self.installed_widths =
+                                        self.settings.installed_widths.map(f32::from);
+                                    self.plugin_list = None;
+                                    self.downloads.directory =
+                                        self.settings.directory.trim().into();
+                                    self.downloads.set_concurrency(self.settings.concurrency);
+                                    self.downloads.chunk_threads = self.settings.chunk_threads;
+                                    self.downloads.hf_mirror = self.settings.hf_mirror;
+                                    self.downloads.columns = self.settings.task_columns.clone();
+                                    self.initialized = false;
+                                    self.settings_message = Some(message);
+                                }
+                                Err(error) => {
+                                    self.settings_message = Some(format!("保存失败：{error}"))
+                                }
+                            },
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("应用并保存").color(egui::Color32::WHITE),
-                                )
-                                .fill(theme::accent_for(ui.visuals().dark_mode))
-                                .min_size(egui::vec2(132.0, 38.0)),
-                            )
-                            .clicked()
-                        {
-                            match self.settings.validated() {
-                                Err(error) => self.settings_message = Some(error),
-                                Ok(settings) => match settings.save() {
-                                    Ok(()) => {
-                                        let mut message = "设置已保存".to_owned();
-                                        let secrets = credentials::StoredSecrets {
-                                            credentials: self.session_credentials.clone(),
-                                            git_proxy: settings.git_proxy.trim().to_owned(),
-                                        };
-                                        if let Err(error) = credentials::save_secrets(&secrets) {
-                                            message = format!(
-                                                "设置已保存，但 Git 代理凭据保存失败：{error}"
-                                            );
-                                        }
-                                        settings::log("设置已保存");
-                                        self.settings = settings;
-                                        self.installed_widths =
-                                            self.settings.installed_widths.map(f32::from);
-                                        self.plugin_list = None;
-                                        self.downloads.directory =
-                                            self.settings.directory.trim().into();
-                                        self.downloads.set_concurrency(self.settings.concurrency);
-                                        self.downloads.chunk_threads = self.settings.chunk_threads;
-                                        self.downloads.hf_mirror = self.settings.hf_mirror;
-                                        self.downloads.columns = self.settings.task_columns.clone();
-                                        self.initialized = false;
-                                        self.settings_message = Some(message);
-                                    }
-                                    Err(error) => {
-                                        self.settings_message = Some(format!("保存失败：{error}"))
-                                    }
-                                },
+                    }
+                    let message_height = if self.settings_message.is_some() {
+                        26.0
+                    } else {
+                        0.0
+                    };
+                    let actions = {
+                        let mut state = SettingsPanel {
+                            settings: &mut self.settings,
+                            credentials: &mut self.session_credentials,
+                            credential_status: &mut self.credential_status,
+                            show_credential: &mut self.show_credential,
+                            credential_message: &mut self.credential_message,
+                            log_view: &mut self.log_view,
+                            can_choose_path: self.path_picker.is_none(),
+                            actions: SettingsPanelActions::default(),
+                        };
+                        egui::ScrollArea::vertical()
+                            .id_salt("settings_content")
+                            .auto_shrink([false, true])
+                            .max_height((ui.available_height() - message_height).max(120.0))
+                            .show(ui, |ui| settings_panel(ui, &mut state))
+                            .inner
+                    };
+                    if let Some(field) = actions.choose_path {
+                        self.path_picker = Some((field, settings::choose_path(field)));
+                    }
+                    let checking_statuses = || {
+                        [
+                            if self.session_credentials.huggingface.is_empty() {
+                                credentials::CredentialStatus::NotSet
+                            } else {
+                                credentials::CredentialStatus::Checking
+                            },
+                            if self.session_credentials.modelscope.is_empty() {
+                                credentials::CredentialStatus::NotSet
+                            } else {
+                                credentials::CredentialStatus::Checking
+                            },
+                            if self.session_credentials.civitai.is_empty() {
+                                credentials::CredentialStatus::NotSet
+                            } else {
+                                credentials::CredentialStatus::Checking
+                            },
+                        ]
+                    };
+                    if actions.save_credentials {
+                        let secrets = credentials::StoredSecrets {
+                            credentials: self.session_credentials.clone(),
+                            git_proxy: self.settings.git_proxy.trim().to_owned(),
+                        };
+                        match credentials::save_secrets(&secrets) {
+                            Ok(()) => {
+                                self.credential_message = Some(if secrets.is_empty() {
+                                    "凭据已清除".into()
+                                } else {
+                                    "凭据已加密保存".into()
+                                });
+                                self.credential_status = checking_statuses();
+                                self.credential_validation = Some(credentials::start_validation(
+                                    self.session_credentials.clone(),
+                                ));
                             }
+                            Err(error) => self.credential_message = Some(error),
                         }
-                    });
+                    }
+                    if actions.reverify_credentials {
+                        self.credential_status = checking_statuses();
+                        self.credential_validation = Some(credentials::start_validation(
+                            self.session_credentials.clone(),
+                        ));
+                    }
+                    if actions.open_log_directory {
+                        if let Err(error) = settings::open_log_directory() {
+                            self.settings_message = Some(format!("打开日志目录失败：{error}"));
+                        }
+                    }
+                    if actions.view_recent_log {
+                        self.log_view = Some(settings::recent_log());
+                    }
                     if let Some(message) = &self.settings_message {
-                        ui.label(message);
+                        let dark = ui.visuals().dark_mode;
+                        ui.label(
+                            egui::RichText::new(message)
+                                .size(11.5)
+                                .color(theme::text2(dark)),
+                        );
                     }
                 } else {
                     ui.heading(self.page.title());
@@ -3702,6 +4336,7 @@ mod tests {
                     ui,
                     &mut secret,
                     &mut revealed,
+                    "hf_…",
                     "credential"
                 ));
                 revealed = true;
@@ -3709,6 +4344,7 @@ mod tests {
                     ui,
                     &mut secret,
                     &mut revealed,
+                    "hf_…",
                     "credential"
                 ));
             });
@@ -3717,14 +4353,37 @@ mod tests {
     }
 
     #[test]
-    fn theme_toggle_button_label_and_state_switch_both_directions() {
+    fn theme_option_cards_select_light_and_dark() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 160.0));
         let mut dark = false;
-        assert_eq!(theme_toggle_label(dark), "切换到深色主题");
-        toggle_theme(&mut dark);
-        assert!(dark);
-        assert_eq!(theme_toggle_label(dark), "切换到浅色主题");
-        toggle_theme(&mut dark);
-        assert!(!dark);
+        let render = |events: Vec<egui::Event>, dark: &mut bool| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        theme_setting_row(ui, dark);
+                    });
+                },
+            )
+        };
+        let output = render(Vec::new(), &mut dark);
+        let dark_center = text_center(&output, "暗色").expect("dark option rendered");
+        for events in pointer_click_events(dark_center) {
+            render(events, &mut dark);
+        }
+        assert!(dark, "clicking the dark card switches to dark theme");
+        let output = render(Vec::new(), &mut dark);
+        let light_center = text_center(&output, "亮色").expect("light option rendered");
+        for events in pointer_click_events(light_center) {
+            render(events, &mut dark);
+        }
+        assert!(!dark, "clicking the light card switches back to light");
     }
 
     #[test]
@@ -4565,7 +5224,7 @@ mod tests {
             for clipped in &output.shapes {
                 if let egui::epaint::Shape::Text(shape) = &clipped.shape {
                     match shape.galley.text() {
-                        "优先显示" => label = Some(shape.pos),
+                        "优先平台" => label = Some(shape.pos),
                         "Hugging Face" => combo = Some(shape.pos),
                         _ => {}
                     }
@@ -4577,21 +5236,17 @@ mod tests {
             )
         };
 
-        let (label, combo) = positions(900.0, &mut priority);
-        assert!(
-            label.x < combo.x,
-            "wide layout puts label left of the combo"
-        );
-        assert!(
-            (label.y - combo.y).abs() < 12.0,
-            "wide layout aligns label and combo on one row"
-        );
-
-        let (label, combo) = positions(400.0, &mut priority);
-        assert!(
-            label.y < combo.y,
-            "narrow layout stacks label above the combo"
-        );
+        for width in [900.0_f32, 400.0] {
+            let (label, combo) = positions(width, &mut priority);
+            assert!(
+                label.y < combo.y,
+                "label sits above the combo at width {width}"
+            );
+            assert!(
+                label.x <= combo.x + 1.0 && combo.x - label.x < 24.0,
+                "label and combo share a left edge at width {width}: {label:?} vs {combo:?}"
+            );
+        }
     }
 
     fn card_border_rects(output: &egui::FullOutput) -> Vec<egui::Rect> {
@@ -4677,18 +5332,25 @@ mod tests {
         for events in pointer_click_events(arrow) {
             concurrency_combo_harness(&ctx, &mut value, events);
         }
+        let idle = concurrency_combo_harness(&ctx, &mut value, Vec::new());
+        assert!(
+            rendered_text(&idle).contains("4 个任务"),
+            "combo shows the current value with unit"
+        );
         let opened = concurrency_combo_harness(&ctx, &mut value, Vec::new());
         for option in 1..=8 {
             assert!(
-                text_center(&opened, &option.to_string()).is_some(),
-                "dropdown should list {option}"
+                text_center(&opened, &format!("{option} 个任务")).is_some(),
+                "dropdown should list {option} 个任务"
             );
         }
-        let eight = text_center(&opened, "8").expect("dropdown should list 8");
+        let eight = text_center(&opened, "8 个任务").expect("dropdown should list 8 个任务");
         for events in pointer_click_events(eight) {
             concurrency_combo_harness(&ctx, &mut value, events);
         }
         assert_eq!(value, 8);
+        let idle = concurrency_combo_harness(&ctx, &mut value, Vec::new());
+        assert!(rendered_text(&idle).contains("8 个任务"));
     }
 
     #[test]
@@ -4705,193 +5367,428 @@ mod tests {
         assert_eq!(value, 6);
     }
 
+    struct SettingsFixture {
+        settings: settings::Settings,
+        credentials: search::Credentials,
+        status: [credentials::CredentialStatus; 3],
+        show: [bool; 3],
+        message: Option<String>,
+        log_view: Option<Result<String, String>>,
+        can_choose_path: bool,
+    }
+
+    impl SettingsFixture {
+        fn new() -> Self {
+            Self {
+                settings: settings::Settings::default(),
+                credentials: search::Credentials::default(),
+                status: [credentials::CredentialStatus::NotSet; 3],
+                show: [false; 3],
+                message: None,
+                log_view: None,
+                can_choose_path: true,
+            }
+        }
+
+        fn run_at(
+            &mut self,
+            ctx: &egui::Context,
+            width: f32,
+            height: f32,
+            events: Vec<egui::Event>,
+        ) -> (egui::FullOutput, SettingsPanelActions) {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let mut actions = SettingsPanelActions::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(24))
+                        .show(ctx, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("settings_content")
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    let mut state = SettingsPanel {
+                                        settings: &mut self.settings,
+                                        credentials: &mut self.credentials,
+                                        credential_status: &mut self.status,
+                                        show_credential: &mut self.show,
+                                        credential_message: &mut self.message,
+                                        log_view: &mut self.log_view,
+                                        can_choose_path: self.can_choose_path,
+                                        actions: SettingsPanelActions::default(),
+                                    };
+                                    actions = settings_panel(ui, &mut state);
+                                });
+                        });
+                },
+            );
+            (output, actions)
+        }
+    }
+
+    fn click_settings_target(
+        fixture: &mut SettingsFixture,
+        ctx: &egui::Context,
+        width: f32,
+        height: f32,
+        target: &str,
+    ) -> SettingsPanelActions {
+        let output = fixture.run_at(ctx, width, height, Vec::new()).0;
+        let center =
+            text_center(&output, target).unwrap_or_else(|| panic!("{target} should be rendered"));
+        let mut actions = SettingsPanelActions::default();
+        for events in pointer_click_events(center) {
+            actions = fixture.run_at(ctx, width, height, events).1;
+        }
+        actions
+    }
+
     #[test]
-    fn settings_cards_keep_one_width_and_do_not_overflow() {
-        for width in [1100.0_f32, 700.0] {
-            let ctx = egui::Context::default();
-            ctx.set_style(crate::theme::style(&ctx, false));
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
-            let mut directory = "D:\\ksn\\Downloads".to_owned();
-            let mut priority = 0usize;
-            let mut hf_mirror = false;
-            let mut concurrency = 4usize;
-            let mut chunk_threads = 4usize;
-            let mut secret = String::new();
-            let mut revealed = false;
-            let mut dark = false;
-            let mut rights = Vec::new();
-            for _ in 0..6 {
-                let output = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default()
-                            .frame(
-                                egui::Frame::central_panel(&ctx.style()).inner_margin(24),
-                            )
-                            .show(ctx, |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("settings_content")
-                                    .auto_shrink([false, true])
-                                    .max_height(ui.available_height() - 48.0)
-                                    .show(ui, |ui| {
-                                        settings_card(
-                                            ui,
-                                            "文件保存与来源",
-                                            "设置模型文件默认保存位置，并选择 Hugging Face 官方站点或镜像。",
-                                            |ui| {
-                                                settings_path_input(
-                                                    ui,
-                                                    "默认保存目录",
-                                                    &mut directory,
-                                                    "选择目录…",
-                                                    true,
-                                                );
-                                                ui.add_space(12.0);
-                                                ui.horizontal(|ui| {
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(142.0, 38.0),
-                                                        egui::Layout::left_to_right(
-                                                            egui::Align::Center,
-                                                        ),
-                                                        |ui| {
-                                                            ui.set_min_width(142.0);
-                                                            ui.label(
-                                                                egui::RichText::new(
-                                                                    "Hugging Face 下载源",
-                                                                )
-                                                                .strong(),
-                                                            );
-                                                        },
-                                                    );
-                                                    egui::ComboBox::from_id_salt(
-                                                        "settings_hf_source",
-                                                    )
-                                                    .selected_text("Hugging Face 官网")
-                                                    .show_ui(ui, |ui| {
-                                                        ui.selectable_value(
-                                                            &mut hf_mirror,
-                                                            false,
-                                                            "Hugging Face 官网",
-                                                        );
-                                                    });
-                                                });
-                                                settings_search_priority(ui, &mut priority);
-                                            },
-                                        );
-                                        ui.add_space(12.0);
-                                        settings_card(
-                                            ui,
-                                            "下载并发",
-                                            "平衡下载速度与电脑响应。大文件可分块并行传输。",
-                                            |ui| {
-                                                ui.columns(2, |columns| {
-                                                    columns[0].label(
-                                                        egui::RichText::new("同时下载文件数")
-                                                            .strong(),
-                                                    );
-                                                    let _ = settings_concurrency_combo(
-                                                        &mut columns[0],
-                                                        &mut concurrency,
-                                                    );
-                                                    columns[1].label(
-                                                        egui::RichText::new("单文件分块线程数")
-                                                            .strong(),
-                                                    );
-                                                    settings_chunk_threads_combo(
-                                                        &mut columns[1],
-                                                        &mut chunk_threads,
-                                                    );
-                                                });
-                                            },
-                                        );
-                                        ui.add_space(12.0);
-                                        settings_card(
-                                            ui,
-                                            "访问凭据",
-                                            "凭据以 Windows 当前用户加密后保存在本机。",
-                                            |ui| {
-                                                ui.columns(2, |columns| {
-                                                    columns[0].label(
-                                                        egui::RichText::new("Hugging Face Token")
-                                                            .strong(),
-                                                    );
-                                                    let _ = credential_input(
-                                                        &mut columns[0],
-                                                        &mut secret,
-                                                        &mut revealed,
-                                                        "hf_token",
-                                                    );
-                                                    columns[1].label(
-                                                        egui::RichText::new(
-                                                            "ModelScope Access Token",
-                                                        )
-                                                        .strong(),
-                                                    );
-                                                    let _ = credential_input(
-                                                        &mut columns[1],
-                                                        &mut secret,
-                                                        &mut revealed,
-                                                        "modelscope_token",
-                                                    );
-                                                });
-                                                ui.label("Civitai API Key");
-                                                let _ = credential_input(
-                                                    ui,
-                                                    &mut secret,
-                                                    &mut revealed,
-                                                    "civitai_token",
-                                                );
-                                            },
-                                        );
-                                        ui.add_space(12.0);
-                                        settings_card(
-                                            ui,
-                                            "界面外观",
-                                            "切换应用的浅色或深色主题。",
-                                            |ui| {
-                                                theme_setting_row(ui, &mut dark);
-                                            },
-                                        );
-                                    });
-                            });
-                    },
+    fn settings_panel_renders_mock_copy() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut fixture = SettingsFixture::new();
+        let (output, _) = fixture.run_at(&ctx, 1100.0, 1700.0, Vec::new());
+        let text = rendered_text(&output);
+        for expected in [
+            "设置",
+            "文件保存与来源",
+            "设置模型文件默认保存位置，并选择 Hugging Face 官方站点或镜像。",
+            "默认保存目录",
+            "Hugging Face 下载源",
+            "Hugging Face 官网",
+            "搜索平台",
+            "选择参与搜索的平台，并设置结果优先级。",
+            "显示平台",
+            "优先平台",
+            "ComfyUI 环境",
+            "设置插件安装目录和用于依赖安装的 Python。",
+            "ComfyUI 根目录",
+            "ComfyUI Python 路径",
+            "自动安装 ComfyUI 依赖",
+            "Git 代理",
+            "下载并发",
+            "控制同时下载的任务数量与单文件分块线程数。",
+            "同时活动任务数",
+            "单文件分块线程数",
+            "3 个任务",
+            "4 线程",
+            "访问凭据",
+            "令牌经 Windows DPAPI 加密保存在本机，不写入日志与任务历史。",
+            "Hugging Face Token",
+            "魔塔 Token",
+            "Civitai API Key",
+            "保存凭据",
+            "重新验证",
+            "界面外观",
+            "在亮色与暗色主题之间切换，模拟真实桌面窗口效果。",
+            "亮色",
+            "暗色",
+            "日志与诊断",
+            "日志只追加不覆盖，不记录令牌、密码等敏感信息。",
+            "打开日志目录",
+            "查看最近日志",
+        ] {
+            assert!(
+                text.contains(expected),
+                "settings panel should render {expected:?}"
+            );
+        }
+        assert_eq!(
+            text.matches("未设置").count(),
+            3,
+            "three credentials start unset"
+        );
+        for old in [
+            "优先显示",
+            "同时下载文件数",
+            "选择 Python…",
+            "切换到深色主题",
+            "模型搜索平台",
+            "关于此模拟界面",
+        ] {
+            assert!(!text.contains(old), "old copy {old:?} should be gone");
+        }
+    }
+
+    #[test]
+    fn credential_status_chips_use_short_mock_labels() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 120.0));
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        for status in [
+                            credentials::CredentialStatus::NotSet,
+                            credentials::CredentialStatus::Checking,
+                            credentials::CredentialStatus::NeedsValidation,
+                            credentials::CredentialStatus::Valid,
+                            credentials::CredentialStatus::Invalid,
+                            credentials::CredentialStatus::Unavailable,
+                        ] {
+                            credential_status_chip(ui, status);
+                        }
+                    });
+                });
+            },
+        );
+        let text = rendered_text(&output);
+        for label in [
+            "未设置",
+            "验证中…",
+            "已修改 · 未保存",
+            "有效",
+            "无效",
+            "暂时无法验证",
+        ] {
+            assert!(
+                text.contains(label),
+                "missing credential chip label {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_switch_row_toggles_on_click() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 120.0));
+        let mut value = false;
+        let render = |events: Vec<egui::Event>, value: &mut bool| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(20.0, 20.0),
+                            egui::vec2(300.0, 60.0),
+                        );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            settings_switch_row(
+                                ui,
+                                "Git 代理",
+                                "仅对插件 Git 子进程生效，不修改全局 git 配置",
+                                value,
+                            );
+                        });
+                    });
+                },
+            );
+        };
+        render(Vec::new(), &mut value);
+        let switch = egui::pos2(302.0, 39.0);
+        for events in pointer_click_events(switch) {
+            render(events, &mut value);
+        }
+        assert!(value, "clicking the switch turns it on");
+        for events in pointer_click_events(switch) {
+            render(events, &mut value);
+        }
+        assert!(!value, "clicking the switch again turns it off");
+    }
+
+    #[test]
+    fn settings_check_chip_toggles_on_click() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 100.0));
+        let mut selected = false;
+        let render = |events: Vec<egui::Event>, selected: &mut bool| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        settings_check_chip(ui, "Hugging Face", selected);
+                    });
+                },
+            )
+        };
+        let output = render(Vec::new(), &mut selected);
+        let center =
+            text_center(&output, "Hugging Face").expect("platform chip should be rendered");
+        for events in pointer_click_events(center) {
+            render(events, &mut selected);
+        }
+        assert!(selected, "clicking the chip toggles it on");
+    }
+
+    #[test]
+    fn git_proxy_default_fills_when_enabled() {
+        let mut settings = settings::Settings {
+            git_proxy_enabled: true,
+            git_proxy: "  ".into(),
+            ..Default::default()
+        };
+        ensure_git_proxy_default(&mut settings);
+        assert_eq!(settings.git_proxy, "http://127.0.0.1:7890");
+
+        let mut custom = settings::Settings {
+            git_proxy_enabled: true,
+            git_proxy: "http://10.0.0.2:8080".into(),
+            ..Default::default()
+        };
+        ensure_git_proxy_default(&mut custom);
+        assert_eq!(custom.git_proxy, "http://10.0.0.2:8080");
+
+        let mut disabled = settings::Settings {
+            git_proxy_enabled: false,
+            ..Default::default()
+        };
+        ensure_git_proxy_default(&mut disabled);
+        assert!(disabled.git_proxy.is_empty());
+    }
+
+    #[test]
+    fn git_proxy_field_shows_only_when_enabled() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut fixture = SettingsFixture::new();
+        fixture.settings.git_proxy_enabled = false;
+        let (output, _) = fixture.run_at(&ctx, 1100.0, 1700.0, Vec::new());
+        assert!(!rendered_text(&output).contains("代理地址"));
+
+        fixture.settings.git_proxy_enabled = true;
+        fixture.settings.git_proxy = "http://127.0.0.1:7890".into();
+        let (output, _) = fixture.run_at(&ctx, 1100.0, 1700.0, Vec::new());
+        let text = rendered_text(&output);
+        assert!(text.contains("代理地址"));
+        assert!(text.contains("http://127.0.0.1:7890"));
+    }
+
+    #[test]
+    fn settings_panel_buttons_return_actions() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut fixture = SettingsFixture::new();
+        let actions = click_settings_target(&mut fixture, &ctx, 1100.0, 1700.0, "保存凭据");
+        assert!(actions.save_credentials);
+        let actions = click_settings_target(&mut fixture, &ctx, 1100.0, 1700.0, "重新验证");
+        assert!(actions.reverify_credentials);
+        let actions = click_settings_target(&mut fixture, &ctx, 1100.0, 1700.0, "打开日志目录");
+        assert!(actions.open_log_directory);
+        let actions = click_settings_target(&mut fixture, &ctx, 1100.0, 1700.0, "查看最近日志");
+        assert!(actions.view_recent_log);
+        let actions = click_settings_target(&mut fixture, &ctx, 1100.0, 1700.0, "选择文件…");
+        assert_eq!(actions.choose_path, Some(settings::PathField::Python));
+        let actions = click_settings_target(&mut fixture, &ctx, 1100.0, 1700.0, "选择目录…");
+        assert_eq!(actions.choose_path, Some(settings::PathField::Downloads));
+    }
+
+    #[test]
+    fn settings_panel_logs_preview_and_close() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut fixture = SettingsFixture::new();
+        fixture.log_view = Some(Ok("line one".into()));
+        let (output, _) = fixture.run_at(&ctx, 1100.0, 1700.0, Vec::new());
+        let text = rendered_text(&output);
+        assert!(text.contains("line one"));
+        assert!(text.contains("关闭日志预览"));
+    }
+
+    #[test]
+    fn settings_cards_use_two_columns_when_wide_and_single_column_when_narrow() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut fixture = SettingsFixture::new();
+        let mut stable_rights = Vec::new();
+        for _ in 0..4 {
+            let (output, _) = fixture.run_at(&ctx, 1100.0, 1800.0, Vec::new());
+            let rects = card_border_rects(&output);
+            assert_eq!(rects.len(), 7, "expected seven settings cards: {rects:?}");
+            let left = &rects[0..4];
+            let right = &rects[4..7];
+            let left_edge = left[0].left();
+            let left_right = left[0].right();
+            for rect in left {
+                assert!(
+                    (rect.left() - left_edge).abs() < 0.5,
+                    "left cards align: {left:?}"
                 );
-                let rects = card_border_rects(&output);
-                assert_eq!(
-                    rects.len(),
-                    4,
-                    "expected four settings cards at width {width}"
+                assert!(
+                    (rect.right() - left_right).abs() < 0.5,
+                    "left cards share width: {left:?}"
                 );
-                let first = rects[0];
-                for rect in &rects {
-                    assert!(
-                        (rect.left() - first.left()).abs() < 0.5,
-                        "cards must share a left edge at width {width}: {rects:?}"
-                    );
-                    assert!(
-                        (rect.right() - first.right()).abs() < 0.5,
-                        "cards must share one right edge at width {width}: {rects:?}"
-                    );
-                    assert!(
-                        rect.right() <= width - 24.0 + 0.6,
-                        "card overflows the panel at width {width}: right {}",
-                        rect.right()
-                    );
-                }
-                rights.push(first.right());
+            }
+            let right_edge = right[0].left();
+            let right_right = right[0].right();
+            for rect in right {
+                assert!(
+                    (rect.left() - right_edge).abs() < 0.5,
+                    "right cards align: {right:?}"
+                );
+                assert!(
+                    (rect.right() - right_right).abs() < 0.5,
+                    "right cards share width: {right:?}"
+                );
             }
             assert!(
-                rights
-                    .windows(2)
-                    .all(|pair| (pair[0] - pair[1]).abs() < 0.5),
-                "cards must not drift wider across frames at width {width}: {rights:?}"
+                right_edge > left_right,
+                "right column sits to the right of the left column"
             );
             assert!(
-                (rights[0] - (width - 24.0)).abs() <= 1.0,
-                "cards should end at the panel edge at width {width}: {rights:?}"
+                (left_right - left_edge - (right_right - right_edge)).abs() < 1.0,
+                "columns have equal width: left {left:?} right {right:?}"
+            );
+            assert!(
+                right_right <= 1100.0 - 24.0 + 0.6,
+                "cards stay inside the panel: {right_right}"
+            );
+            assert!(left[0].top() < left[1].top() && right[0].top() < right[1].top());
+            stable_rights.push((left_edge, left_right, right_edge, right_right));
+        }
+        for pair in stable_rights.windows(2) {
+            assert_eq!(
+                pair[0], pair[1],
+                "card geometry must not drift across frames"
+            );
+        }
+
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut fixture = SettingsFixture::new();
+        let (output, _) = fixture.run_at(&ctx, 700.0, 2400.0, Vec::new());
+        let rects = card_border_rects(&output);
+        assert_eq!(rects.len(), 7, "expected seven stacked cards: {rects:?}");
+        let first = rects[0];
+        for rect in &rects {
+            assert!(
+                (rect.left() - first.left()).abs() < 0.5,
+                "single column shares left edge: {rects:?}"
+            );
+            assert!(
+                (rect.right() - first.right()).abs() < 0.5,
+                "single column shares width: {rects:?}"
+            );
+            assert!(
+                rect.right() <= 700.0 - 24.0 + 0.6,
+                "card stays inside narrow panel: {rect:?}"
+            );
+        }
+        for pair in rects.windows(2) {
+            assert!(
+                pair[0].bottom() <= pair[1].top() + 0.5,
+                "cards stack in order: {rects:?}"
             );
         }
     }

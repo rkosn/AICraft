@@ -172,6 +172,7 @@ pub(crate) enum Icon {
     Cube,
     ChevronDown,
     ChevronRight,
+    Shield,
 }
 
 pub(crate) fn paint_icon(
@@ -354,6 +355,22 @@ pub(crate) fn paint_icon(
             painter.add(Shape::line(
                 vec![p(0.38, 0.22), p(0.66, 0.5), p(0.38, 0.78)],
                 stroke,
+            ));
+        }
+        Icon::Shield => {
+            let outline = vec![
+                p(0.5, 0.1),
+                p(0.84, 0.24),
+                p(0.8, 0.58),
+                p(0.5, 0.88),
+                p(0.2, 0.58),
+                p(0.16, 0.24),
+                p(0.5, 0.1),
+            ];
+            painter.add(Shape::line(outline, stroke));
+            painter.add(Shape::line(
+                vec![p(0.36, 0.46), p(0.47, 0.58), p(0.66, 0.36)],
+                Stroke::new(1.4_f32, color),
             ));
         }
     }
