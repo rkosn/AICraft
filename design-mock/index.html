@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AICraft · AI 工具箱（界面模拟）</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-models" viewBox="0 0 24 24"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></symbol>
+    <symbol id="i-downloads" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></symbol>
+    <symbol id="i-plugins" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4"/><path d="M7 7h10v5a5 5 0 0 1-10 0V7Z"/><path d="M12 17v4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.95 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15 1.7 1.7 0 0 0 3 14H3v-4h.08A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3.08V3h4v.08A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9 1.7 1.7 0 0 0 21 10h.08v4H21a1.7 1.7 0 0 0-1.6 1Z"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z"/><path d="M10 21h4"/></symbol>
+    <symbol id="i-paste" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8V4Z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 4v16M16 4v16"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="m8 9 4-4 4 4M8 15l4 4 4-4"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M12 17h7"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h9a1 1 0 0 1 1 1v1"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3 4 7v10l8 4 8-4V7l-8-4Z"/><path d="m4 7 8 4 8-4M12 11v10"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v4h4"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  </svg>
+
+  <div class="app-frame">
+    <header class="titlebar">
+      <div class="titlebar-brand">
+        <span class="logo-mark" aria-hidden="true">A</span>
+        <span>AICraft · AI 工具箱</span>
+      </div>
+      <div class="titlebar-note">界面模拟 · Stitch 设计探索</div>
+      <div class="window-controls" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
+    </header>
+
+    <div class="app-body">
+      <aside class="sidebar" aria-label="主导航">
+        <div class="brand">
+          <span class="logo-mark large" aria-hidden="true">A</span>
+          <div>
+            <div class="brand-name">AICraft</div>
+            <div class="brand-sub">本地模型工具箱</div>
+          </div>
+        </div>
+        <nav class="nav-list">
+          <button class="nav-item active" data-nav="models" type="button">
+            <svg class="icon"><use href="#i-models"/></svg><span class="nav-label">模型解析</span>
+          </button>
+          <button class="nav-item" data-nav="downloads" type="button">
+            <svg class="icon"><use href="#i-downloads"/></svg><span class="nav-label">下载任务</span>
+            <span class="nav-badge" id="navDownloadBadge">3</span>
+          </button>
+          <button class="nav-item" data-nav="plugins" type="button">
+            <svg class="icon"><use href="#i-plugins"/></svg><span class="nav-label">ComfyUI 插件</span>
+            <span class="nav-badge subtle" id="navPluginBadge">4</span>
+          </button>
+          <button class="nav-item" data-nav="settings" type="button">
+            <svg class="icon"><use href="#i-settings"/></svg><span class="nav-label">设置</span>
+          </button>
+        </nav>
+        <div class="sidebar-spacer"></div>
+        <div class="sidebar-card">
+          <div class="sidebar-card-title"><svg class="icon"><use href="#i-shield"/></svg>本地数据</div>
+          <p>凭据经 Windows DPAPI 加密保存，仅存于本机。</p>
+        </div>
+        <div class="sidebar-footer">
+          <span class="dot ok"></span><span>v0.1.0</span><span class="tag">Windows</span>
+        </div>
+      </aside>
+
+      <main class="main">
+        <!-- ======================= 模型解析 ======================= -->
+        <section class="page active" id="page-models" data-page="models">
+          <header class="page-head">
+            <div class="page-head-text">
+              <h1>模型解析</h1>
+              <p>解析模型链接，或按关键词搜索多平台仓库</p>
+            </div>
+            <div class="head-actions">
+              <span class="save-hint"><svg class="icon"><use href="#i-folder"/></svg>保存到 <code id="modelSaveDir">D:\Models</code></span>
+            </div>
+          </header>
+          <div class="page-body">
+            <div class="card search-card">
+              <div class="search-row">
+                <div class="input-wrap grow">
+                  <svg class="icon input-icon"><use href="#i-search"/></svg>
+                  <input id="modelQuery" type="text" autocomplete="off" spellcheck="false"
+                    placeholder="粘贴 Hugging Face / 魔塔 / Civitai 链接，或输入 owner/repo、关键词" />
+                </div>
+                <button class="btn ghost" id="pasteModelBtn" type="button"><svg class="icon"><use href="#i-paste"/></svg>粘贴</button>
+                <button class="btn primary" id="modelSubmitBtn" type="button"><svg class="icon"><use href="#i-search"/></svg><span id="modelSubmitLabel">解析链接</span></button>
+              </div>
+              <p class="helper" id="modelHelper">支持 safetensors / ckpt / gguf / pt / bin 等模型文件，解析后可勾选文件加入下载队列。</p>
+              <div class="search-options">
+                <span class="options-label">显示平台</span>
+                <label class="check-chip"><input type="checkbox" data-platform="hf" checked /><span>Hugging Face</span></label>
+                <label class="check-chip"><input type="checkbox" data-platform="ms" checked /><span>魔塔</span></label>
+                <label class="check-chip"><input type="checkbox" data-platform="civitai" checked /><span>Civitai</span></label>
+                <span class="spacer"></span>
+                <label class="inline-field"><span>优先平台</span>
+                  <select id="modelPriority">
+                    <option value="hf">Hugging Face</option>
+                    <option value="ms">魔塔</option>
+                    <option value="civitai">Civitai</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="mode-bar">
+              <div class="mode-tabs" role="tablist" aria-label="解析模式">
+                <button class="mode-tab" data-mode="link" type="button"><svg class="icon"><use href="#i-link"/></svg>链接解析</button>
+                <button class="mode-tab active" data-mode="keyword" type="button"><svg class="icon"><use href="#i-search"/></svg>关键词搜索</button>
+                <button class="mode-tab" data-mode="browse" type="button"><svg class="icon"><use href="#i-folder"/></svg>仓库浏览</button>
+              </div>
+              <span class="mode-meta" id="modelModeMeta"></span>
+            </div>
+
+            <div id="modelResultArea" class="result-area"></div>
+          </div>
+        </section>
+
+        <!-- ======================= 下载任务 ======================= -->
+        <section class="page" id="page-downloads" data-page="downloads">
+          <header class="page-head">
+            <div class="page-head-text">
+              <h1>下载任务</h1>
+              <p>查看、筛选、排序、暂停或继续下载任务</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn ghost" id="dlPauseAll" type="button"><svg class="icon"><use href="#i-pause"/></svg>全部暂停</button>
+              <button class="btn ghost" id="dlResumeAll" type="button"><svg class="icon"><use href="#i-play"/></svg>全部继续</button>
+              <button class="btn ghost danger-text" id="dlCancelAll" type="button"><svg class="icon"><use href="#i-x"/></svg>取消全部</button>
+              <button class="btn ghost" id="dlClearDone" type="button"><svg class="icon"><use href="#i-trash"/></svg>清除已完成</button>
+            </div>
+          </header>
+          <div class="page-body">
+            <div class="dl-stats" id="dlStats"></div>
+            <div class="card dl-toolbar">
+              <div class="input-wrap dl-search">
+                <svg class="icon input-icon"><use href="#i-search"/></svg>
+                <input id="dlSearch" type="text" placeholder="查找文件" autocomplete="off" />
+              </div>
+              <select id="dlFilter" aria-label="筛选任务">
+                <option value="all">全部任务</option>
+                <option value="downloading">下载中</option>
+                <option value="queued">排队中</option>
+                <option value="paused">已暂停</option>
+                <option value="completed">已完成</option>
+                <option value="failed">失败 / 中断</option>
+                <option value="canceled">已取消</option>
+              </select>
+              <span class="spacer"></span>
+              <div class="segmented" id="dlViewToggle" role="group" aria-label="视图切换">
+                <button class="active" data-view="table" type="button" title="表格式视图"><svg class="icon"><use href="#i-list"/></svg>表格</button>
+                <button data-view="cards" type="button" title="卡片式视图"><svg class="icon"><use href="#i-grid"/></svg>卡片</button>
+              </div>
+            </div>
+            <div class="card table-card">
+              <div class="sel-toolbar">
+                <button class="btn subtle" id="dlSelectVisible" type="button">全选可见</button>
+                <button class="btn subtle" id="dlClearSelection" type="button">清除选择</button>
+                <span class="sel-count" id="dlSelCount">未选择任务</span>
+                <span class="spacer"></span>
+                <button class="btn subtle" id="dlPauseSel" type="button"><svg class="icon"><use href="#i-pause"/></svg>暂停所选</button>
+                <button class="btn subtle" id="dlResumeSel" type="button"><svg class="icon"><use href="#i-play"/></svg>继续所选</button>
+                <button class="btn subtle danger-text" id="dlDeleteSel" type="button"><svg class="icon"><use href="#i-trash"/></svg>删除所选</button>
+              </div>
+              <div id="dlContainer"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ======================= ComfyUI 插件 ======================= -->
+        <section class="page" id="page-plugins" data-page="plugins">
+          <header class="page-head">
+            <div class="page-head-text">
+              <h1>ComfyUI 插件</h1>
+              <p>搜索、安装、更新和卸载 ComfyUI 自定义节点</p>
+            </div>
+            <div class="head-actions">
+              <span class="save-hint"><svg class="icon"><use href="#i-folder"/></svg>节点目录 <code id="pluginRootHint">D:\ComfyUI\custom_nodes</code></span>
+            </div>
+          </header>
+          <div class="page-body">
+            <div class="card search-card">
+              <div class="search-row">
+                <div class="input-wrap grow">
+                  <svg class="icon input-icon"><use href="#i-search"/></svg>
+                  <input id="pluginQuery" type="text" autocomplete="off" spellcheck="false"
+                    placeholder="关键词或 GitHub / GitLab 仓库地址" />
+                </div>
+                <button class="btn primary" id="pluginSearchBtn" type="button"><svg class="icon"><use href="#i-search"/></svg>搜索</button>
+              </div>
+              <p class="helper">仅允许 https 的 GitHub / GitLab 仓库；安装依赖仅执行 <code>python -m pip install -r requirements.txt</code>。</p>
+            </div>
+
+            <div class="mode-bar">
+              <div class="mode-tabs" role="tablist" aria-label="插件视图">
+                <button class="mode-tab active" data-plugin-tab="search" type="button">搜索插件</button>
+                <button class="mode-tab" data-plugin-tab="installed" type="button">已安装插件 <span class="tab-count" id="pluginInstalledCount">4</span></button>
+              </div>
+              <span class="mode-meta" id="pluginMeta">找到 5 个仓库</span>
+            </div>
+
+            <div class="card table-card">
+              <div id="pluginSearchPane">
+                <div id="pluginSearchResults"></div>
+              </div>
+              <div id="pluginInstalledPane" hidden>
+                <div id="pluginInstalledTable"></div>
+              </div>
+            </div>
+
+            <div class="card plugin-log-card" id="pluginLogCard">
+              <div class="plugin-log-head">
+                <button class="log-toggle" id="pluginLogToggle" type="button" aria-expanded="true">
+                  <svg class="icon"><use href="#i-terminal"/></svg>插件任务日志<span class="chev" aria-hidden="true">▾</span>
+                </button>
+                <span class="plugin-task-status" id="pluginTaskStatus">空闲</span>
+                <span class="spacer"></span>
+                <div class="progress-inline" id="pluginProgressWrap" hidden><div class="progress-track"><div class="progress-fill" id="pluginProgressFill"></div></div><span id="pluginProgressText">0%</span></div>
+                <button class="btn subtle danger-text" id="pluginCancelBtn" type="button" hidden><svg class="icon"><use href="#i-x"/></svg>取消操作</button>
+                <button class="btn subtle" id="pluginClearLog" type="button">清空日志</button>
+              </div>
+              <pre class="plugin-log" id="pluginLog">[就绪] 等待插件操作。单次仅允许一个插件任务运行。</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- ======================= 设置 ======================= -->
+        <section class="page" id="page-settings" data-page="settings">
+          <header class="page-head">
+            <div class="page-head-text">
+              <h1>设置</h1>
+              <p>保存目录、搜索平台、ComfyUI 环境、并发、访问凭据与界面外观</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn ghost" id="settingsReset" type="button"><svg class="icon"><use href="#i-refresh"/></svg>恢复默认设置</button>
+              <button class="btn primary" id="settingsSave" type="button"><svg class="icon"><use href="#i-check"/></svg>应用并保存</button>
+            </div>
+          </header>
+          <div class="page-body settings-grid">
+            <div class="settings-col">
+              <div class="card settings-card">
+                <div class="settings-card-head">
+                  <h3>文件保存与来源</h3>
+                  <p>设置模型文件默认保存位置，并选择 Hugging Face 官方站点或镜像。</p>
+                </div>
+                <div class="form-row">
+                  <label for="setDirectory">默认保存目录</label>
+                  <div class="field-with-btn">
+                    <input id="setDirectory" type="text" spellcheck="false" />
+                    <button class="btn ghost" type="button" id="setBrowseDir"><svg class="icon"><use href="#i-folder"/></svg>选择目录…</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label for="setHfMirror">Hugging Face 下载源</label>
+                  <select id="setHfMirror">
+                    <option value="official">Hugging Face 官网</option>
+                    <option value="mirror">Hugging Face 镜像（hf-mirror.com）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="card settings-card">
+                <div class="settings-card-head">
+                  <h3>搜索平台</h3>
+                  <p>选择参与搜索的平台，并设置结果优先级。</p>
+                </div>
+                <div class="form-row">
+                  <label>显示平台</label>
+                  <div class="check-row">
+                    <label class="check-chip"><input type="checkbox" id="setPlatformHf" /><span>Hugging Face</span></label>
+                    <label class="check-chip"><input type="checkbox" id="setPlatformMs" /><span>魔塔</span></label>
+                    <label class="check-chip"><input type="checkbox" id="setPlatformCivitai" /><span>Civitai</span></label>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label for="setPriority">优先平台</label>
+                  <select id="setPriority">
+                    <option value="hf">Hugging Face</option>
+                    <option value="ms">魔塔</option>
+                    <option value="civitai">Civitai</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="card settings-card">
+                <div class="settings-card-head">
+                  <h3>ComfyUI 环境</h3>
+                  <p>设置插件安装目录和用于依赖安装的 Python。</p>
+                </div>
+                <div class="form-row">
+                  <label for="setComfyRoot">ComfyUI 根目录</label>
+                  <div class="field-with-btn">
+                    <input id="setComfyRoot" type="text" spellcheck="false" placeholder="例如 D:\ComfyUI" />
+                    <button class="btn ghost" type="button" id="setBrowseRoot"><svg class="icon"><use href="#i-folder"/></svg>选择目录…</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label for="setComfyPython">ComfyUI Python 路径</label>
+                  <div class="field-with-btn">
+                    <input id="setComfyPython" type="text" spellcheck="false" placeholder="例如 D:\ComfyUI\python_embeded\python.exe" />
+                    <button class="btn ghost" type="button" id="setBrowsePython"><svg class="icon"><use href="#i-folder"/></svg>选择文件…</button>
+                  </div>
+                </div>
+                <div class="form-row switch-row">
+                  <div><label for="setAutoDeps">自动安装 ComfyUI 依赖</label><span class="field-hint">克隆成功后若存在 requirements.txt 自动执行 pip 安装</span></div>
+                  <label class="switch"><input type="checkbox" id="setAutoDeps" /><span></span></label>
+                </div>
+                <div class="form-row switch-row">
+                  <div><label for="setGitProxy">Git 代理</label><span class="field-hint">仅对插件 Git 子进程生效，不修改全局 git 配置</span></div>
+                  <label class="switch"><input type="checkbox" id="setGitProxy" /><span></span></label>
+                </div>
+                <div class="form-row" id="gitProxyField">
+                  <label for="setGitProxyUrl">代理地址</label>
+                  <input id="setGitProxyUrl" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890" />
+                </div>
+              </div>
+
+              <div class="card settings-card">
+                <div class="settings-card-head">
+                  <h3>下载并发</h3>
+                  <p>控制同时下载的任务数量与单文件分块线程数。</p>
+                </div>
+                <div class="form-grid-2">
+                  <div class="form-row">
+                    <label for="setConcurrency">同时活动任务数</label>
+                    <select id="setConcurrency"></select>
+                  </div>
+                  <div class="form-row">
+                    <label for="setChunkThreads">单文件分块线程数</label>
+                    <select id="setChunkThreads"></select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-col">
+              <div class="card settings-card">
+                <div class="settings-card-head">
+                  <h3>访问凭据</h3>
+                  <p>令牌经 Windows DPAPI 加密保存在本机，不写入日志与任务历史。</p>
+                </div>
+                <div class="cred-row">
+                  <div class="cred-label"><span>Hugging Face Token</span><span class="cred-status" data-cred-status="hf">未设置</span></div>
+                  <div class="input-with-btn">
+                    <input type="password" id="credHf" placeholder="hf_…" autocomplete="off" spellcheck="false" />
+                    <button class="btn subtle icon-only toggle-vis" type="button" data-vis="credHf" title="显示/隐藏"><svg class="icon"><use href="#i-eye"/></svg></button>
+                  </div>
+                </div>
+                <div class="cred-row">
+                  <div class="cred-label"><span>魔塔 Token</span><span class="cred-status" data-cred-status="ms">未设置</span></div>
+                  <div class="input-with-btn">
+                    <input type="password" id="credMs" placeholder="ModelScope access token" autocomplete="off" spellcheck="false" />
+                    <button class="btn subtle icon-only toggle-vis" type="button" data-vis="credMs" title="显示/隐藏"><svg class="icon"><use href="#i-eye"/></svg></button>
+                  </div>
+                </div>
+                <div class="cred-row">
+                  <div class="cred-label"><span>Civitai API Key</span><span class="cred-status" data-cred-status="civitai">未设置</span></div>
+                  <div class="input-with-btn">
+                    <input type="password" id="credCivitai" placeholder="Civitai API key" autocomplete="off" spellcheck="false" />
+                    <button class="btn subtle icon-only toggle-vis" type="button" data-vis="credCivitai" title="显示/隐藏"><svg class="icon"><use href="#i-eye"/></svg></button>
+                  </div>
+                </div>
+                <div class="cred-actions">
+                  <button class="btn primary" id="credSaveBtn" type="button"><svg class="icon"><use href="#i-shield"/></svg>保存凭据</button>
+                  <button class="btn ghost" id="credVerifyBtn" type="button"><svg class="icon"><use href="#i-refresh"/></svg>重新验证</button>
+                </div>
+              </div>
+
+              <div class="card settings-card">
+                <div class="settings-card-head">
+                  <h3>界面外观</h3>
+                  <p>在亮色与暗色主题之间切换，模拟真实桌面窗口效果。</p>
+                </div>
+                <div class="theme-options" id="themeOptions">
+                  <button class="theme-option" data-theme-choice="light" type="button"><span class="theme-swatch light"></span><span>亮色</span></button>
+                  <button class="theme-option" data-theme-choice="dark" type="button"><span class="theme-swatch dark"></span><span>暗色</span></button>
+                </div>
+              </div>
+
+              <div class="card settings-card">
+                <div class="settings-card-head">
+                  <h3>日志与诊断</h3>
+                  <p>日志只追加不覆盖，不记录令牌、密码等敏感信息。</p>
+                </div>
+                <div class="log-path-row">
+                  <code>%LOCALAPPDATA%\AICraft\logs\aicraft.log</code>
+                </div>
+                <div class="log-actions">
+                  <button class="btn ghost" id="openLogDirBtn" type="button"><svg class="icon"><use href="#i-folder"/></svg>打开日志目录</button>
+                  <button class="btn ghost" id="viewRecentLogBtn" type="button"><svg class="icon"><use href="#i-terminal"/></svg>查看最近日志</button>
+                </div>
+              </div>
+
+              <div class="card settings-card about-card">
+                <div class="settings-card-head">
+                  <h3>关于此模拟界面</h3>
+                  <p>本页面是用于评估 AICraft 桌面界面的 HTML/CSS/JS 高保真原型，所有任务、日志与数据均为演示数据，不会发起真实网络请求。</p>
+                </div>
+                <div class="about-meta">
+                  <span>设计流程：Stitch Design Skills</span><span>·</span><span>版本 v0.1.0 模拟</span>
+                </div>
+                <button class="btn subtle" id="resetDemoBtn" type="button"><svg class="icon"><use href="#i-refresh"/></svg>重置演示数据</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <footer class="statusbar">
+      <span class="status-item"><span class="dot ok" id="statusDot"></span><span id="statusReady">就绪</span></span>
+      <span class="status-sep"></span>
+      <span class="status-item" id="statusQueue">下载队列 1 进行中 · 2 等待中</span>
+      <span class="status-item" id="statusPlugin" hidden>插件任务进行中</span>
+      <span class="spacer"></span>
+      <span class="status-item" id="statusNetwork">网络：系统代理</span>
+      <span class="status-sep"></span>
+      <button class="status-link" id="statusOpenLog" type="button">日志</button>
+    </footer>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h2 id="modalTitle"></h2>
+        <button class="btn subtle icon-only" id="modalClose" type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot" id="modalFoot"></div>
+    </div>
+  </div>
+
+  <script src="js/data.js"></script>
+  <script src="js/models.js"></script>
+  <script src="js/downloads.js"></script>
+  <script src="js/plugins.js"></script>
+  <script src="js/settings.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
