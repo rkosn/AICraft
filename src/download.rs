@@ -132,50 +132,70 @@ struct TaskView {
 
 const TASK_SORT_LABELS: [&str; 6] = ["文件名", "已下载大小", "总大小", "状态", "进度", "速度"];
 
-fn state_color(state: State) -> eframe::egui::Color32 {
-    use eframe::egui::Color32;
+fn state_color(state: State, dark: bool) -> eframe::egui::Color32 {
     match state {
-        State::Downloading => Color32::from_rgb(49, 145, 174),
-        State::Complete => Color32::from_rgb(55, 145, 103),
-        State::Failed | State::Interrupted => Color32::from_rgb(198, 87, 72),
-        State::Retrying(_) => Color32::from_rgb(179, 124, 48),
-        _ => Color32::from_gray(140),
+        State::Downloading => crate::theme::accent_for(dark),
+        State::Complete => crate::theme::success(dark),
+        State::Failed | State::Interrupted => crate::theme::danger(dark),
+        State::Retrying(_) | State::Paused => crate::theme::warning(dark),
+        State::Queued => crate::theme::text2(dark),
+        State::Cancelled => crate::theme::text3(dark),
+    }
+}
+
+fn state_background(state: State, dark: bool) -> eframe::egui::Color32 {
+    match state {
+        State::Downloading => crate::theme::accent_soft(dark),
+        State::Complete => crate::theme::success_soft(dark),
+        State::Failed | State::Interrupted => crate::theme::danger_soft(dark),
+        State::Retrying(_) | State::Paused => crate::theme::warning_soft(dark),
+        _ => crate::theme::surface3(dark),
     }
 }
 
 fn show_state(ui: &mut eframe::egui::Ui, state: State) {
-    ui.horizontal(|ui| {
-        let (rect, _) =
-            ui.allocate_exact_size(eframe::egui::vec2(12.0, 16.0), eframe::egui::Sense::hover());
-        ui.painter()
-            .circle_filled(rect.center(), 4.0, state_color(state));
-        let label = match state {
-            State::Retrying(n) => format!("等待自动重试（{n}/3）"),
-            _ => state.label().to_owned(),
-        };
-        ui.label(label);
-    });
+    use eframe::egui::{Margin, RichText};
+    let dark = ui.visuals().dark_mode;
+    let color = state_color(state, dark);
+    let background = state_background(state, dark);
+    let label = match state {
+        State::Retrying(n) => format!("等待自动重试（{n}/3）"),
+        _ => state.label().to_owned(),
+    };
+    eframe::egui::Frame::new()
+        .fill(background)
+        .corner_radius(9.0)
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(
+                    eframe::egui::vec2(8.0, 14.0),
+                    eframe::egui::Sense::hover(),
+                );
+                ui.painter().circle_filled(rect.center(), 3.0, color);
+                ui.label(RichText::new(label).size(11.5).color(color));
+            });
+        });
 }
 
 fn show_resizable_header(ui: &mut eframe::egui::Ui, title: &str, width: &mut u16, id: &str) {
-    use eframe::egui::{Align2, Color32, Sense, Stroke};
+    use eframe::egui::{Align2, Sense, Stroke};
+    let dark = ui.visuals().dark_mode;
     let size = eframe::egui::vec2(*width as f32, 42.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(
-        rect,
-        0.0,
-        crate::theme::table_header(ui.visuals().dark_mode),
-    );
+    ui.painter()
+        .rect_filled(rect, 0.0, crate::theme::table_header(dark));
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         title,
-        eframe::egui::FontId::proportional(14.0),
-        Color32::WHITE,
+        eframe::egui::FontId::proportional(13.5),
+        crate::theme::table_header_text(dark),
     );
     ui.painter().line_segment(
         [rect.right_bottom(), rect.right_top()],
-        Stroke::new(1.0_f32, Color32::from_white_alpha(70)),
+        Stroke::new(1.0_f32, crate::theme::row_divider(dark)),
     );
     let grip = eframe::egui::Rect::from_min_max(
         eframe::egui::pos2(rect.right() - 5.0, rect.top()),
@@ -195,7 +215,7 @@ fn show_resizable_header(ui: &mut eframe::egui::Ui, title: &str, width: &mut u16
 fn show_progress(ui: &mut eframe::egui::Ui, task: &Task) {
     ui.add(
         eframe::egui::ProgressBar::new(task_fraction(task) as f32)
-            .fill(state_color(task.state))
+            .fill(state_color(task.state, ui.visuals().dark_mode))
             .show_percentage(),
     );
 }
@@ -208,7 +228,8 @@ fn show_table_progress(ui: &mut eframe::egui::Ui, task: &Task) {
         eframe::egui::pos2(bounds.center().x - width / 2.0, bounds.center().y - 10.0),
         eframe::egui::vec2(width, 20.0),
     );
-    let background = ui.visuals().widgets.inactive.bg_fill;
+    let dark = ui.visuals().dark_mode;
+    let background = crate::theme::surface3(dark);
     ui.painter().rect_filled(bar, 10.0, background);
     let fraction = task_fraction(task) as f32;
     if fraction > 0.0 {
@@ -218,13 +239,13 @@ fn show_table_progress(ui: &mut eframe::egui::Ui, task: &Task) {
                 eframe::egui::vec2(bar.width() * fraction, bar.height()),
             ),
             10.0,
-            state_color(task.state),
+            state_color(task.state, dark),
         );
     }
-    let percent_color = if ui.visuals().dark_mode {
+    let percent_color = if dark {
         Color32::WHITE
     } else {
-        Color32::from_rgb(31, 42, 50)
+        crate::theme::text(false)
     };
     ui.painter().text(
         bar.center(),
@@ -233,6 +254,86 @@ fn show_table_progress(ui: &mut eframe::egui::Ui, task: &Task) {
         FontId::proportional(13.0),
         percent_color,
     );
+}
+
+fn download_stat_cards(ui: &mut eframe::egui::Ui, tasks: &[Task]) {
+    use eframe::egui::{Margin, RichText, Stroke};
+    let dark = ui.visuals().dark_mode;
+    let cards = [
+        (
+            "下载中",
+            tasks
+                .iter()
+                .filter(|task| task.state == State::Downloading)
+                .count(),
+            crate::theme::accent_for(dark),
+            crate::theme::accent_soft(dark),
+        ),
+        (
+            "等待中",
+            tasks
+                .iter()
+                .filter(|task| matches!(task.state, State::Queued | State::Retrying(_)))
+                .count(),
+            crate::theme::text2(dark),
+            crate::theme::surface3(dark),
+        ),
+        (
+            "已完成",
+            tasks
+                .iter()
+                .filter(|task| task.state == State::Complete)
+                .count(),
+            crate::theme::success(dark),
+            crate::theme::success_soft(dark),
+        ),
+        (
+            "失败 / 已中断",
+            tasks
+                .iter()
+                .filter(|task| matches!(task.state, State::Failed | State::Interrupted))
+                .count(),
+            crate::theme::danger(dark),
+            crate::theme::danger_soft(dark),
+        ),
+    ];
+    let gap = 10.0;
+    let outer_width = ((ui.available_width() - gap * 3.0) / 4.0 - 2.0).max(120.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (label, value, fg, bg) in cards {
+            eframe::egui::Frame::new()
+                .fill(crate::theme::surface(dark))
+                .stroke(Stroke::new(1.0_f32, crate::theme::border(dark)))
+                .corner_radius(10.0)
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width((outer_width - 26.0).max(40.0));
+                    ui.horizontal(|ui| {
+                        let (icon, _) = ui.allocate_exact_size(
+                            eframe::egui::vec2(32.0, 32.0),
+                            eframe::egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(icon, 8.0, bg);
+                        ui.painter().circle_filled(icon.center(), 4.0, fg);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(
+                                RichText::new(value.to_string())
+                                    .size(17.0)
+                                    .strong()
+                                    .color(crate::theme::text(dark)),
+                            );
+                            ui.label(
+                                RichText::new(label)
+                                    .size(11.5)
+                                    .color(crate::theme::text3(dark)),
+                            );
+                        });
+                    });
+                });
+        }
+    });
 }
 
 fn centered_cell_label(
@@ -417,7 +518,12 @@ impl Downloads {
     }
 
     pub fn show(&mut self, ui: &mut eframe::egui::Ui) {
-        ui.label(format!("默认保存目录：{}", self.directory));
+        let dark = ui.visuals().dark_mode;
+        ui.label(
+            eframe::egui::RichText::new(format!("默认保存目录：{}", self.directory))
+                .size(12.0)
+                .color(crate::theme::text3(dark)),
+        );
         let conflict_view = self.conflicts.first().map(|conflict| {
             let (title, detail) = match conflict.kind {
                 ConflictKind::ExistingFile => (
@@ -497,12 +603,14 @@ impl Downloads {
         }
         if self.tasks.is_empty() {
             if let Some(message) = &self.message {
-                ui.colored_label(eframe::egui::Color32::DARK_RED, message);
+                ui.colored_label(crate::theme::danger(ui.visuals().dark_mode), message);
             }
             ui.add_space(16.0);
             empty_downloads(ui);
             return;
         }
+        download_stat_cards(ui, &self.tasks);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!self.deleting, eframe::egui::Button::new("全部暂停"))
@@ -543,9 +651,11 @@ impl Downloads {
             });
         }
         if let Some(message) = &self.message {
-            ui.colored_label(eframe::egui::Color32::DARK_RED, message);
+            ui.colored_label(crate::theme::danger(ui.visuals().dark_mode), message);
         }
-        ui.separator();
+        ui.add_space(8.0);
+        crate::hairline(ui);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.allocate_ui_with_layout(
                 eframe::egui::vec2(70.0, 36.0),
@@ -554,13 +664,46 @@ impl Downloads {
                     ui.label(eframe::egui::RichText::new("查找文件").strong());
                 },
             );
-            ui.add_sized(
-                [350.0, 36.0],
-                eframe::egui::TextEdit::singleline(&mut self.view.query)
-                    .hint_text("按文件名筛选")
-                    .vertical_align(eframe::egui::Align::Center),
-            )
-            .on_hover_text("按文件名搜索，忽略大小写");
+            eframe::egui::Frame::new()
+                .fill(crate::theme::input_bg(dark))
+                .stroke(eframe::egui::Stroke::new(
+                    1.0_f32,
+                    crate::theme::border_strong(dark),
+                ))
+                .corner_radius(8.0)
+                .inner_margin(eframe::egui::Margin::symmetric(10, 0))
+                .show(ui, |ui| {
+                    ui.set_height(36.0);
+                    ui.set_width(338.0);
+                    ui.horizontal_centered(|ui| {
+                        let (icon, _) = ui.allocate_exact_size(
+                            eframe::egui::vec2(16.0, 16.0),
+                            eframe::egui::Sense::hover(),
+                        );
+                        let icon_color = crate::theme::text3(dark);
+                        ui.painter().circle_stroke(
+                            icon.center() - eframe::egui::vec2(1.2, 1.2),
+                            4.8,
+                            eframe::egui::Stroke::new(1.5_f32, icon_color),
+                        );
+                        ui.painter().line_segment(
+                            [
+                                icon.center() + eframe::egui::vec2(2.2, 2.2),
+                                icon.center() + eframe::egui::vec2(6.0, 6.0),
+                            ],
+                            eframe::egui::Stroke::new(1.5_f32, icon_color),
+                        );
+                        ui.add_sized(
+                            [ui.available_width(), 36.0],
+                            eframe::egui::TextEdit::singleline(&mut self.view.query)
+                                .hint_text("按文件名筛选")
+                                .vertical_align(eframe::egui::Align::Center)
+                                .frame(false)
+                                .text_color(crate::theme::text(dark)),
+                        )
+                        .on_hover_text("按文件名搜索，忽略大小写");
+                    });
+                });
             if ui
                 .add_sized([64.0, 36.0], eframe::egui::Button::new("清空"))
                 .clicked()
@@ -635,6 +778,23 @@ impl Downloads {
                 self.confirm_selected_delete = true;
                 self.delete_local = false;
             }
+            ui.with_layout(
+                eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                |ui| {
+                    if ui
+                        .selectable_label(!self.columns.table_view, "卡片")
+                        .clicked()
+                    {
+                        self.columns.table_view = false;
+                    }
+                    if ui
+                        .selectable_label(self.columns.table_view, "表格")
+                        .clicked()
+                    {
+                        self.columns.table_view = true;
+                    }
+                },
+            );
         });
         if self
             .pending_delete
@@ -1095,7 +1255,7 @@ impl Downloads {
                         }
                     });
                     if let Some(error) = &task.error {
-                        ui.colored_label(eframe::egui::Color32::DARK_RED, error);
+                        ui.colored_label(crate::theme::danger(ui.visuals().dark_mode), error);
                     }
                     let (divider, _) = ui.allocate_exact_size(
                         eframe::egui::vec2(ui.available_width(), 1.5),
@@ -1721,24 +1881,41 @@ impl Downloads {
 }
 
 fn empty_downloads(ui: &mut eframe::egui::Ui) {
-    use eframe::egui::{self, Color32, RichText};
-    ui.group(|ui| {
-        ui.set_width(ui.available_width());
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-            crate::navigation_icon(
-                ui.painter(),
-                rect,
-                crate::Page::Downloads,
-                Color32::from_rgb(49, 145, 174),
-            );
-            ui.add_space(8.0);
-            ui.label(RichText::new("暂无下载任务").size(18.0).strong());
-            ui.label(RichText::new("在模型搜索中选择文件并加入下载队列").weak());
+    use eframe::egui::{self, Margin, RichText, Stroke};
+    let dark = ui.visuals().dark_mode;
+    egui::Frame::new()
+        .fill(crate::theme::surface(dark))
+        .stroke(Stroke::new(1.0_f32, crate::theme::border(dark)))
+        .corner_radius(12.0)
+        .inner_margin(Margin::symmetric(16, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                crate::navigation_icon(
+                    ui.painter(),
+                    rect,
+                    crate::Page::Downloads,
+                    crate::theme::accent_for(dark),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("暂无下载任务")
+                        .size(15.0)
+                        .strong()
+                        .color(crate::theme::text(dark)),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("在模型搜索中选择文件并加入下载队列")
+                        .size(12.0)
+                        .color(crate::theme::text3(dark)),
+                );
+            });
+            ui.add_space(30.0);
         });
-        ui.add_space(24.0);
-    });
 }
 
 fn hf_mirror_url(original: &str) -> String {
@@ -2862,9 +3039,24 @@ mod tests {
 
     #[test]
     fn state_colors_distinguish_outcomes() {
-        assert_ne!(state_color(State::Complete), state_color(State::Failed));
-        assert_ne!(state_color(State::Downloading), state_color(State::Paused));
-        assert_eq!(state_color(State::Failed), state_color(State::Interrupted));
+        for dark in [false, true] {
+            assert_ne!(
+                state_color(State::Complete, dark),
+                state_color(State::Failed, dark)
+            );
+            assert_ne!(
+                state_color(State::Downloading, dark),
+                state_color(State::Paused, dark)
+            );
+            assert_eq!(
+                state_color(State::Failed, dark),
+                state_color(State::Interrupted, dark)
+            );
+            assert_ne!(
+                state_background(State::Complete, dark),
+                state_background(State::Failed, dark)
+            );
+        }
     }
 
     #[test]

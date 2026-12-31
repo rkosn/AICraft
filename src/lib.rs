@@ -21,23 +21,21 @@ pub(crate) fn resizable_table_header(
     id: impl std::hash::Hash,
     height: f32,
 ) -> egui::Response {
-    use egui::{Align2, Color32, Sense, Stroke};
+    use egui::{Align2, Sense, Stroke};
+    let dark = ui.visuals().dark_mode;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(*width, height), Sense::click());
-    ui.painter().rect_filled(
-        rect,
-        0.0,
-        crate::theme::table_header(ui.visuals().dark_mode),
-    );
+    ui.painter()
+        .rect_filled(rect, 0.0, crate::theme::table_header(dark));
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         title,
-        egui::FontId::proportional(14.0),
-        Color32::WHITE,
+        egui::FontId::proportional(13.5),
+        crate::theme::table_header_text(dark),
     );
     ui.painter().line_segment(
         [rect.right_top(), rect.right_bottom()],
-        Stroke::new(1.0_f32, Color32::from_white_alpha(90)),
+        Stroke::new(1.0_f32, crate::theme::row_divider(dark)),
     );
     let grip = egui::Rect::from_min_max(
         egui::pos2(rect.right() - 6.0, rect.top()),
@@ -131,7 +129,7 @@ fn credential_input(
                     );
                 }
                 let color = if response.hovered() {
-                    crate::theme::accent()
+                    crate::theme::accent_for(ui.visuals().dark_mode)
                 } else {
                     ui.visuals().weak_text_color()
                 };
@@ -172,7 +170,6 @@ fn credential_input(
 
 const SETTINGS_CARD_MARGIN: f32 = 18.0;
 const SETTINGS_CARD_STROKE: f32 = 1.25;
-const SETTINGS_DESCRIPTION_GAP: f32 = 16.0;
 
 fn settings_card<R>(
     ui: &mut egui::Ui,
@@ -180,71 +177,42 @@ fn settings_card<R>(
     description: &str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    // Keep every card inside the current viewport width. The frame draws its
-    // stroke inside its margins, so content width must subtract both margins
-    // and both stroke widths to keep the outer card edge on the same line.
-    let row_width = ui.available_width();
-    let stacked = row_width < 760.0;
-    let description_width = (row_width * 0.22).clamp(156.0, 208.0);
-    let card_outer_width = if stacked {
-        row_width
-    } else {
-        (row_width - description_width - SETTINGS_DESCRIPTION_GAP).max(260.0)
-    };
+    // 单列卡片：标题、说明、分隔线都在卡片内部，宽度始终贴合内容区。
+    let dark = ui.visuals().dark_mode;
+    let card_outer_width = ui.available_width();
     let card_chrome = 2.0 * (SETTINGS_CARD_MARGIN + SETTINGS_CARD_STROKE);
-    let card_inner_width =
-        (card_outer_width - card_chrome).max(if stacked { 120.0 } else { 240.0 });
-    let surface = ui.visuals().window_fill;
-    let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let card_inner_width = (card_outer_width - card_chrome).max(120.0);
     let mut result = None;
-    if stacked {
-        ui.label(egui::RichText::new(title).size(18.0).strong());
-        ui.label(egui::RichText::new(description).color(ui.visuals().weak_text_color()));
-        ui.add_space(8.0);
-        egui::Frame::new()
-            .fill(surface)
-            .stroke(egui::Stroke::new(SETTINGS_CARD_STROKE, border))
-            .corner_radius(14.0)
-            .inner_margin(egui::Margin::same(SETTINGS_CARD_MARGIN as i8))
-            .show(ui, |ui| {
-                ui.set_min_width(card_inner_width);
-                ui.set_max_width(card_inner_width);
-                result = Some(
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
-                        .inner,
-                );
-            });
-    } else {
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(description_width, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(description_width);
-                    ui.label(egui::RichText::new(title).size(18.0).strong());
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(description).color(ui.visuals().weak_text_color()),
-                    );
-                },
+    egui::Frame::new()
+        .fill(theme::surface(dark))
+        .stroke(egui::Stroke::new(SETTINGS_CARD_STROKE, theme::border(dark)))
+        .corner_radius(12.0)
+        .inner_margin(egui::Margin::same(SETTINGS_CARD_MARGIN as i8))
+        .show(ui, |ui| {
+            ui.set_min_width(card_inner_width);
+            ui.set_max_width(card_inner_width);
+            ui.label(
+                egui::RichText::new(title)
+                    .size(14.5)
+                    .strong()
+                    .color(theme::text(dark)),
             );
-            let spacing = ui.spacing().item_spacing.x;
-            ui.add_space((SETTINGS_DESCRIPTION_GAP - spacing).max(0.0));
-            egui::Frame::new()
-                .fill(surface)
-                .stroke(egui::Stroke::new(SETTINGS_CARD_STROKE, border))
-                .corner_radius(14.0)
-                .inner_margin(egui::Margin::same(SETTINGS_CARD_MARGIN as i8))
-                .show(ui, |ui| {
-                    ui.set_min_width(card_inner_width);
-                    ui.set_max_width(card_inner_width);
-                    result = Some(
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
-                            .inner,
-                    );
-                });
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(description)
+                    .size(12.0)
+                    .color(theme::text3(dark)),
+            );
+            ui.add_space(8.0);
+            let (line, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().rect_filled(line, 0.0, theme::border(dark));
+            ui.add_space(10.0);
+            result = Some(
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
+                    .inner,
+            );
         });
-    }
     result.expect("settings content is rendered")
 }
 
@@ -471,13 +439,161 @@ fn settings_search_priority(ui: &mut egui::Ui, priority: &mut usize) {
     }
 }
 
-fn page_heading(ui: &mut egui::Ui, page: Page) {
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(page.title()).size(28.0).strong());
-    ui.label(egui::RichText::new(page.description()).size(15.0).weak());
+fn display_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return "未设置".to_owned();
+    }
+    let count = trimmed.chars().count();
+    if count <= 38 {
+        trimmed.to_owned()
+    } else {
+        let tail: String = trimmed.chars().skip(count - 37).collect();
+        format!("…{tail}")
+    }
+}
+
+fn hairline(ui: &mut egui::Ui) {
+    let dark = ui.visuals().dark_mode;
+    let (line, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(line, 0.0, theme::border(dark));
+}
+
+fn page_heading(ui: &mut egui::Ui, page: Page, settings: &settings::Settings) {
+    let dark = ui.visuals().dark_mode;
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(
+                egui::RichText::new(page.title())
+                    .size(20.0)
+                    .strong()
+                    .color(theme::text(dark)),
+            );
+            ui.label(
+                egui::RichText::new(page.description())
+                    .size(12.5)
+                    .color(theme::text3(dark)),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let hint = match page {
+                Page::Models | Page::Downloads => {
+                    format!("保存到 {}", display_path(&settings.directory))
+                }
+                Page::Plugins => format!("节点目录 {}", display_path(&settings.comfy_root)),
+                Page::Settings => "配置保存在本机".to_owned(),
+            };
+            egui::Frame::new()
+                .fill(theme::surface(dark))
+                .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(hint)
+                                .size(11.5)
+                                .color(theme::text2(dark)),
+                        )
+                        .truncate(),
+                    );
+                });
+        });
+    });
     ui.add_space(12.0);
-    ui.separator();
-    ui.add_space(16.0);
+    hairline(ui);
+    ui.add_space(14.0);
+}
+
+/// 下划线式标签页按钮（模式切换、插件页签共用）。
+fn underline_tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
+    let color = if selected {
+        theme::accent_for(dark)
+    } else {
+        theme::text2(dark)
+    };
+    let response = ui.add(
+        egui::Button::new(egui::RichText::new(label).size(13.0).strong().color(color))
+            .frame(false)
+            .min_size(egui::vec2(0.0, 32.0)),
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if selected {
+        let width = (response.rect.width() - 12.0).max(8.0);
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(
+                response.rect.center().x - width / 2.0,
+                response.rect.bottom() - 1.5,
+            ),
+            egui::vec2(width, 2.0),
+        );
+        ui.painter().rect_filled(rect, 1.0, theme::accent_for(dark));
+    }
+    response
+}
+
+/// 平台开关胶囊，替代普通复选框，保持模拟稿的筛选条外观。
+pub(crate) fn platform_chip(ui: &mut egui::Ui, label: &str, selected: &mut bool) {
+    let dark = ui.visuals().dark_mode;
+    let fill = if *selected {
+        theme::accent_soft(dark)
+    } else {
+        theme::surface(dark)
+    };
+    let stroke = if *selected {
+        theme::accent_border(dark)
+    } else {
+        theme::border(dark)
+    };
+    let text_color = if *selected {
+        theme::text(dark)
+    } else {
+        theme::text2(dark)
+    };
+    let response = egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0_f32, stroke))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(label).size(12.0).color(text_color));
+        })
+        .response
+        .interact(egui::Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+        *selected = !*selected;
+    }
+}
+
+fn status_sep(ui: &mut egui::Ui, dark: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 12.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 0.0, theme::border_strong(dark));
+}
+
+fn status_link(ui: &mut egui::Ui, label: &str, dark: bool) -> bool {
+    let response = ui.add(
+        egui::Button::new(
+            egui::RichText::new(label)
+                .size(11.5)
+                .color(theme::text2(dark)),
+        )
+        .frame(false)
+        .min_size(egui::vec2(0.0, 20.0)),
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
 }
 
 fn format_modified_time(time: std::time::SystemTime) -> String {
@@ -506,23 +622,35 @@ fn format_modified_time(time: std::time::SystemTime) -> String {
 }
 
 fn plugin_empty_state(ui: &mut egui::Ui) {
-    ui.group(|ui| {
-        ui.set_width(ui.available_width());
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-            navigation_icon(
-                ui.painter(),
-                rect,
-                Page::Plugins,
-                egui::Color32::from_rgb(49, 145, 174),
-            );
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("未发现已安装节点").size(18.0).strong());
-            ui.label(egui::RichText::new("搜索仓库以安装自定义节点").weak());
+    let dark = ui.visuals().dark_mode;
+    egui::Frame::new()
+        .fill(theme::surface(dark))
+        .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
+        .corner_radius(12.0)
+        .inner_margin(egui::Margin::symmetric(16, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add_space(28.0);
+            ui.vertical_centered(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                navigation_icon(ui.painter(), rect, Page::Plugins, theme::accent_for(dark));
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("未发现已安装节点")
+                        .size(15.0)
+                        .strong()
+                        .color(theme::text(dark)),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new("搜索仓库以安装自定义节点")
+                        .size(12.0)
+                        .color(theme::text3(dark)),
+                );
+            });
+            ui.add_space(28.0);
         });
-        ui.add_space(24.0);
-    });
 }
 
 /// 仓库行的操作结果：安装插件或在浏览器打开仓库链接。
@@ -546,16 +674,13 @@ fn plugin_repository_row(
     alternate: bool,
 ) -> PluginSearchAction {
     let mut action = PluginSearchAction::default();
+    let dark = ui.visuals().dark_mode;
     let fill = if alternate {
-        ui.visuals().faint_bg_color
+        theme::surface2(dark)
     } else {
-        ui.visuals().widgets.noninteractive.bg_fill
+        theme::surface(dark)
     };
-    let border = if ui.visuals().dark_mode {
-        egui::Color32::from_rgb(91, 112, 124)
-    } else {
-        egui::Color32::from_rgb(171, 190, 200)
-    };
+    let border = theme::border(dark);
     let host = if repo.url.contains("gitlab.com") {
         "GitLab"
     } else {
@@ -564,8 +689,8 @@ fn plugin_repository_row(
 
     egui::Frame::new()
         .fill(fill)
-        .stroke(egui::Stroke::new(1.5_f32, border))
-        .corner_radius(8.0)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .corner_radius(10.0)
         .inner_margin(egui::Margin::symmetric(14, 9))
         .show(ui, |ui| {
             let content_width = (ui.available_width() - 230.0).max(0.0);
@@ -578,20 +703,23 @@ fn plugin_repository_row(
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.horizontal(|ui| {
                             egui::Frame::new()
-                                .fill(crate::theme::accent())
-                                .corner_radius(4.0)
+                                .fill(theme::accent_for(dark))
+                                .corner_radius(5.0)
                                 .inner_margin(egui::Margin::symmetric(7, 2))
                                 .show(ui, |ui| {
                                     ui.label(
                                         egui::RichText::new(host)
-                                            .small()
+                                            .size(10.5)
                                             .strong()
                                             .color(egui::Color32::WHITE),
                                     );
                                 });
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(&repo.name).strong().size(16.0),
+                                    egui::RichText::new(&repo.name)
+                                        .strong()
+                                        .size(14.5)
+                                        .color(theme::text(dark)),
                                 )
                                 .truncate(),
                             );
@@ -599,7 +727,9 @@ fn plugin_repository_row(
                         if !repo.description.trim().is_empty() {
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(repo.description.trim()).size(13.0),
+                                    egui::RichText::new(repo.description.trim())
+                                        .size(12.5)
+                                        .color(theme::text2(dark)),
                                 )
                                 .truncate(),
                             );
@@ -607,8 +737,8 @@ fn plugin_repository_row(
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&repo.url)
-                                    .size(12.0)
-                                    .color(ui.visuals().weak_text_color()),
+                                    .size(11.5)
+                                    .color(theme::text3(dark)),
                             )
                             .truncate(),
                         );
@@ -624,7 +754,7 @@ fn plugin_repository_row(
                                 egui::Button::new(
                                     egui::RichText::new("安装插件").color(egui::Color32::WHITE),
                                 )
-                                .fill(crate::theme::accent())
+                                .fill(theme::accent_for(dark))
                                 .min_size(egui::vec2(96.0, 34.0)),
                             )
                             .clicked()
@@ -651,17 +781,19 @@ fn plugin_search_border() -> egui::Stroke {
 
 fn plugin_search_field(ui: &mut egui::Ui, query: &mut String) -> (egui::Response, egui::Rect) {
     let width = (ui.available_width() - 114.0).max(220.0);
+    let dark = ui.visuals().dark_mode;
     let field = egui::Frame::new()
-        .fill(ui.visuals().widgets.inactive.bg_fill)
+        .fill(theme::input_bg(dark))
         .stroke(plugin_search_border())
-        .corner_radius(7.0)
-        .inner_margin(egui::Margin::symmetric(10, 0))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(12, 0))
         .show(ui, |ui| {
             ui.add_sized(
                 [width - 22.0, 42.0],
                 egui::TextEdit::singleline(query)
                     .hint_text("关键词或 GitHub / GitLab 仓库地址")
                     .vertical_align(egui::Align::Center)
+                    .text_color(theme::text(dark))
                     .frame(false)
                     .margin(egui::Vec2::ZERO),
             )
@@ -670,17 +802,27 @@ fn plugin_search_field(ui: &mut egui::Ui, query: &mut String) -> (egui::Response
 }
 
 fn plugin_search_results_heading(ui: &mut egui::Ui, count: usize) -> egui::Rect {
+    let dark = ui.visuals().dark_mode;
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(2, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("搜索结果").strong().size(16.0));
+                ui.label(
+                    egui::RichText::new("搜索结果")
+                        .strong()
+                        .size(14.0)
+                        .color(theme::text(dark)),
+                );
                 egui::Frame::new()
-                    .fill(ui.visuals().faint_bg_color)
+                    .fill(theme::surface3(dark))
                     .corner_radius(8.0)
                     .inner_margin(egui::Margin::symmetric(8, 3))
                     .show(ui, |ui| {
-                        ui.label(format!("{count} 个仓库"));
+                        ui.label(
+                            egui::RichText::new(format!("{count} 个仓库"))
+                                .size(11.5)
+                                .color(theme::text2(dark)),
+                        );
                     });
             });
         })
@@ -740,7 +882,12 @@ fn plugin_activity_visible(manager: &plugins::Manager) -> bool {
 fn plugin_activity_panel(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
     let dark = ui.visuals().dark_mode;
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("插件任务日志").strong());
+        ui.label(
+            egui::RichText::new("插件任务日志")
+                .strong()
+                .size(13.5)
+                .color(theme::text(dark)),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if manager.busy && manager.can_cancel() && ui.button("取消操作").clicked() {
                 manager.cancel_git();
@@ -758,7 +905,11 @@ fn plugin_activity_panel(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
                 if let Some(progress) = &manager.progress {
                     ui.label(egui::RichText::new(progress).weak());
                     if let Some(percent) = plugins::progress_percent(progress) {
-                        ui.add(egui::ProgressBar::new(percent as f32 / 100.0).show_percentage());
+                        ui.add(
+                            egui::ProgressBar::new(percent as f32 / 100.0)
+                                .fill(theme::accent_for(dark))
+                                .show_percentage(),
+                        );
                     }
                 }
             });
@@ -795,7 +946,15 @@ fn plugin_activity_panel(ui: &mut egui::Ui, manager: &mut plugins::Manager) {
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         for line in &manager.output {
-                            ui.monospace(line);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(line)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(theme::plugin_log_text(dark)),
+                                )
+                                .wrap(),
+                            );
                         }
                     });
             });
@@ -1027,7 +1186,7 @@ impl Page {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Models => "模型搜索",
+            Self::Models => "模型解析",
             Self::Downloads => "下载任务",
             Self::Plugins => "ComfyUI 插件",
             Self::Settings => "设置",
@@ -1036,10 +1195,10 @@ impl Page {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Models => "从 Hugging Face、魔塔和 Civitai 查找模型权重文件",
-            Self::Downloads => "查看和管理下载任务",
-            Self::Plugins => "管理 ComfyUI 自定义节点",
-            Self::Settings => "配置保存目录和应用偏好",
+            Self::Models => "解析模型链接，或按关键词搜索多平台仓库",
+            Self::Downloads => "查看、筛选、排序、暂停或继续下载任务",
+            Self::Plugins => "搜索、安装、更新和卸载 ComfyUI 自定义节点",
+            Self::Settings => "保存目录、搜索平台、ComfyUI 环境、并发、访问凭据与界面外观",
         }
     }
 }
@@ -1083,6 +1242,7 @@ pub struct App {
     plugin_pending_action: Option<PendingPluginAction>,
     plugin_notice: Option<PluginNotice>,
     path_picker: Option<PathPicker>,
+    status_log_open: bool,
 }
 
 type PathPicker = (
@@ -1490,6 +1650,7 @@ impl Default for App {
             plugin_pending_action: None,
             plugin_notice: None,
             path_picker: None,
+            status_log_open: false,
         }
     }
 }
@@ -1553,94 +1714,313 @@ impl eframe::App for App {
             );
         }
         sync_theme(ctx, self.settings.dark, &mut self.initialized);
+        let dark = self.settings.dark;
+        if self.plugin_list.is_none() {
+            self.plugin_list = Some(plugins::installed(std::path::Path::new(
+                &self.settings.comfy_root,
+            )));
+        }
+        let active_downloads = self
+            .downloads
+            .tasks
+            .iter()
+            .filter(|t| t.state == download::State::Downloading)
+            .count();
+        let queued_downloads = self
+            .downloads
+            .tasks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.state,
+                    download::State::Queued | download::State::Retrying(_)
+                )
+            })
+            .count();
+        let installed_count = match &self.plugin_list {
+            Some(Ok(list)) => list.len(),
+            _ => 0,
+        };
         egui::SidePanel::left("navigation")
-            .exact_width(208.0)
+            .exact_width(212.0)
+            .show_separator_line(false)
             .frame(
-                egui::Frame::NONE
-                    .fill(theme::sidebar(self.settings.dark))
-                    .inner_margin(12),
+                egui::Frame::new()
+                    .fill(theme::sidebar(dark))
+                    .inner_margin(egui::Margin {
+                        left: 12,
+                        right: 12,
+                        top: 14,
+                        bottom: 12,
+                    }),
             )
             .show(ctx, |ui| {
-                ui.add_space(16.0);
-                ui.add(egui::Label::new(
-                    egui::RichText::new("AICraft").size(24.0).strong(),
-                ));
-                ui.label(egui::RichText::new("模型与插件工具箱").small().weak());
-                ui.add_space(16.0);
-                ui.separator();
-                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let (logo, _) =
+                        ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                    ui.painter().rect_filled(logo, 9.0, theme::accent_for(dark));
+                    ui.painter().text(
+                        logo.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "A",
+                        egui::FontId::proportional(18.0),
+                        egui::Color32::WHITE,
+                    );
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            egui::RichText::new("AICraft")
+                                .size(16.0)
+                                .strong()
+                                .color(theme::text(dark)),
+                        );
+                        ui.label(
+                            egui::RichText::new("本地模型工具箱")
+                                .size(11.5)
+                                .color(theme::text3(dark)),
+                        );
+                    });
+                });
+                ui.add_space(18.0);
+                ui.label(
+                    egui::RichText::new("工作台")
+                        .size(11.0)
+                        .color(theme::text3(dark)),
+                );
+                ui.add_space(6.0);
                 for page in Page::ALL {
                     let selected = self.page == page;
                     let (rect, response) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 40.0),
                         egui::Sense::click(),
                     );
-                    let color = if selected {
-                        if ui.visuals().dark_mode {
-                            egui::Color32::from_rgb(106, 195, 218)
-                        } else {
-                            egui::Color32::from_rgb(31, 105, 128)
-                        }
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    if selected || response.hovered() {
-                        ui.painter().rect_filled(
-                            rect,
-                            6,
-                            if selected {
-                                if self.settings.dark {
-                                    egui::Color32::from_rgb(42, 65, 75)
-                                } else {
-                                    egui::Color32::from_rgb(208, 226, 233)
-                                }
-                            } else {
-                                ui.visuals().widgets.hovered.bg_fill
-                            },
-                        );
-                    }
                     if selected {
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
-                            2,
-                            color,
+                        ui.painter()
+                            .rect_filled(rect, 8.0, theme::accent_soft(dark));
+                        let bar = egui::Rect::from_min_size(
+                            rect.min + egui::vec2(0.0, 9.0),
+                            egui::vec2(3.0, rect.height() - 18.0),
                         );
+                        ui.painter().rect_filled(bar, 2.0, theme::accent_for(dark));
+                    } else if response.hovered() {
+                        ui.painter().rect_filled(rect, 8.0, theme::surface(dark));
                     }
+                    let icon_color = if selected {
+                        theme::accent_for(dark)
+                    } else {
+                        theme::text2(dark)
+                    };
+                    let label_color = if selected {
+                        theme::text(dark)
+                    } else {
+                        theme::text2(dark)
+                    };
                     let icon_rect = egui::Rect::from_center_size(
                         egui::pos2(rect.left() + 22.0, rect.center().y),
-                        egui::vec2(20.0, 20.0),
+                        egui::vec2(18.0, 18.0),
                     );
-                    navigation_icon(ui.painter(), icon_rect, page, color);
+                    navigation_icon(ui.painter(), icon_rect, page, icon_color);
                     ui.painter().text(
                         egui::pos2(rect.left() + 40.0, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         page.title(),
-                        egui::TextStyle::Body.resolve(ui.style()),
-                        color,
+                        egui::FontId::proportional(13.5),
+                        label_color,
                     );
+                    let (badge_count, subtle) = match page {
+                        Page::Downloads => (active_downloads, false),
+                        Page::Plugins => (installed_count, true),
+                        _ => (0, false),
+                    };
+                    if badge_count > 0 {
+                        let text = badge_count.to_string();
+                        let font = egui::FontId::proportional(11.0);
+                        let text_width = ui
+                            .painter()
+                            .layout_no_wrap(text.clone(), font.clone(), label_color)
+                            .size()
+                            .x;
+                        let size = egui::vec2((text_width + 12.0).max(20.0), 18.0);
+                        let badge_rect = egui::Rect::from_center_size(
+                            egui::pos2(rect.right() - 10.0 - size.x / 2.0, rect.center().y),
+                            size,
+                        );
+                        let (fill, color) = if subtle {
+                            if selected {
+                                (theme::accent_border(dark), theme::text(dark))
+                            } else {
+                                (theme::surface3(dark), theme::text2(dark))
+                            }
+                        } else if selected {
+                            (theme::accent_for(dark), egui::Color32::WHITE)
+                        } else {
+                            (theme::surface3(dark), theme::text2(dark))
+                        };
+                        ui.painter().rect_filled(badge_rect, 9.0, fill);
+                        ui.painter().text(
+                            badge_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            text,
+                            font,
+                            color,
+                        );
+                    }
+                    if response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     if response.clicked() {
                         self.page = page;
                     }
                     ui.add_space(4.0);
                 }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(8.0, 16.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot.center(), 3.0, theme::success(dark));
+                        ui.label(
+                            egui::RichText::new("v0.1.0")
+                                .size(11.0)
+                                .color(theme::text3(dark)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            egui::Frame::new()
+                                .fill(theme::surface3(dark))
+                                .corner_radius(5.0)
+                                .inner_margin(egui::Margin::symmetric(6, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new("Windows")
+                                            .size(10.5)
+                                            .color(theme::text2(dark)),
+                                    );
+                                });
+                        });
+                    });
+                    ui.add_space(10.0);
+                    egui::Frame::new()
+                        .fill(theme::surface(dark))
+                        .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::symmetric(10, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (icon, _) = ui.allocate_exact_size(
+                                    egui::vec2(14.0, 14.0),
+                                    egui::Sense::hover(),
+                                );
+                                let c = icon.center();
+                                let stroke = egui::Stroke::new(1.3_f32, theme::success(dark));
+                                ui.painter().add(egui::Shape::line(
+                                    vec![
+                                        c + egui::vec2(0.0, -6.0),
+                                        c + egui::vec2(5.5, -3.5),
+                                        c + egui::vec2(5.0, 2.0),
+                                        c + egui::vec2(0.0, 6.0),
+                                        c + egui::vec2(-5.0, 2.0),
+                                        c + egui::vec2(-5.5, -3.5),
+                                        c + egui::vec2(0.0, -6.0),
+                                    ],
+                                    stroke,
+                                ));
+                                ui.label(
+                                    egui::RichText::new("本地数据")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(theme::text(dark)),
+                                );
+                            });
+                            ui.add_space(2.0);
+                            ui.label(
+                                egui::RichText::new("凭据经 Windows DPAPI 加密保存，仅存于本机。")
+                                    .size(11.0)
+                                    .color(theme::text3(dark)),
+                            );
+                        });
+                });
             });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            let active = self
-                .downloads
-                .tasks
-                .iter()
-                .filter(|t| t.state == download::State::Downloading)
-                .count();
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("AICraft").small().weak());
-                ui.separator();
-                ui.label(format!("下载中 {active}"));
+        egui::TopBottomPanel::bottom("status")
+            .exact_height(28.0)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::canvas_deep(dark))
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let plugin_busy = self.plugin_manager.busy;
+                    let busy = plugin_busy || active_downloads > 0;
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        3.0,
+                        if busy {
+                            theme::accent_for(dark)
+                        } else {
+                            theme::success(dark)
+                        },
+                    );
+                    let status_text = if plugin_busy {
+                        "插件任务进行中".to_owned()
+                    } else if active_downloads > 0 {
+                        format!("下载中 {active_downloads}")
+                    } else {
+                        "就绪".to_owned()
+                    };
+                    ui.label(
+                        egui::RichText::new(status_text)
+                            .size(11.5)
+                            .color(theme::text2(dark)),
+                    );
+                    status_sep(ui, dark);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "下载队列 {active_downloads} 进行中 · {queued_downloads} 等待中"
+                        ))
+                        .size(11.5)
+                        .color(theme::text2(dark)),
+                    );
+                    if plugin_busy && active_downloads > 0 {
+                        status_sep(ui, dark);
+                        ui.label(
+                            egui::RichText::new("插件任务进行中")
+                                .size(11.5)
+                                .color(theme::accent_for(dark)),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if status_link(ui, "日志", dark) {
+                            self.status_log_open = !self.status_log_open;
+                            if self.status_log_open {
+                                self.log_view = Some(settings::recent_log());
+                            }
+                        }
+                        status_sep(ui, dark);
+                        let network = if self.settings.git_proxy_enabled
+                            && !self.settings.git_proxy.trim().is_empty()
+                        {
+                            "网络：Git 代理"
+                        } else {
+                            "网络：直连"
+                        };
+                        ui.label(
+                            egui::RichText::new(network)
+                                .size(11.5)
+                                .color(theme::text3(dark)),
+                        );
+                    });
+                });
             });
-        });
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
-                page_heading(ui, self.page);
+                page_heading(ui, self.page, &self.settings);
                 if self.page == Page::Models {
                     let old_platforms = (
                         self.settings.search_huggingface,
@@ -1696,41 +2076,32 @@ impl eframe::App for App {
                         }
                     }
                 } else if self.page == Page::Plugins {
-                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        for (tab, label) in [
-                            (PluginTab::Search, "搜索插件"),
-                            (PluginTab::Installed, "已安装插件"),
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (tab, label, count) in [
+                            (PluginTab::Search, "搜索插件", None),
+                            (PluginTab::Installed, "已安装插件", Some(installed_count)),
                         ] {
                             let selected = self.plugin_tab == tab;
-                            let response = ui.add_sized(
-                                [132.0, 38.0],
-                                egui::Button::new(egui::RichText::new(label).strong().color(
-                                    if selected {
-                                        egui::Color32::WHITE
-                                    } else {
-                                        ui.visuals().text_color()
-                                    },
-                                ))
-                                .fill(if selected {
-                                    crate::theme::accent()
-                                } else {
-                                    ui.visuals().widgets.inactive.bg_fill
-                                }),
-                            );
-                            if response.clicked() {
+                            let text = match count {
+                                Some(n) => format!("{label}  {n}"),
+                                None => label.to_owned(),
+                            };
+                            if underline_tab(ui, &text, selected).clicked() {
                                 self.plugin_tab = tab;
                             }
                         }
                     });
-                    ui.add_space(12.0);
+                    hairline(ui);
+                    ui.add_space(10.0);
                     ui.label(
                         egui::RichText::new(if self.plugin_tab == PluginTab::Search {
                             "按名称查找仓库，或直接输入 GitHub / GitLab 地址。"
                         } else {
                             "管理已发现的自定义节点、依赖和更新。"
                         })
-                        .weak(),
+                        .size(12.0)
+                        .color(theme::text3(dark)),
                     );
                     ui.add_space(10.0);
                     if plugin_activity_visible(&self.plugin_manager) {
@@ -1753,22 +2124,38 @@ impl eframe::App for App {
                             });
                     }
                     if self.plugin_tab == PluginTab::Search {
-                        ui.horizontal(|ui| {
-                            plugin_search_field(ui, &mut self.plugin_manager.query);
-                            if ui
-                                .add_enabled(
-                                    !self.plugin_manager.busy,
-                                    egui::Button::new(
-                                        egui::RichText::new("搜索仓库").color(egui::Color32::WHITE),
+                        egui::Frame::new()
+                            .fill(theme::surface(dark))
+                            .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
+                            .corner_radius(10.0)
+                            .inner_margin(egui::Margin::symmetric(12, 12))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    plugin_search_field(ui, &mut self.plugin_manager.query);
+                                    if ui
+                                        .add_enabled(
+                                            !self.plugin_manager.busy,
+                                            egui::Button::new(
+                                                egui::RichText::new("搜索仓库")
+                                                    .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(theme::accent_for(dark))
+                                            .min_size(egui::vec2(104.0, 42.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.plugin_manager.search();
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "仅支持 https 的 GitHub / GitLab 仓库；安装依赖使用 python -m pip install -r requirements.txt。",
                                     )
-                                    .fill(crate::theme::accent())
-                                    .min_size(egui::vec2(104.0, 42.0)),
-                                )
-                                .clicked()
-                            {
-                                self.plugin_manager.search();
-                            }
-                        });
+                                    .size(11.5)
+                                    .color(theme::text3(dark)),
+                                );
+                            });
                         if self.plugin_manager.searching {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
@@ -1795,18 +2182,28 @@ impl eframe::App for App {
                                 .as_deref()
                                 .is_none_or(is_plugin_search_summary)
                         {
-                            ui.group(|ui| {
-                                ui.set_width(ui.available_width());
-                                ui.vertical_centered(|ui| {
-                                    ui.add_space(12.0);
-                                    ui.label(egui::RichText::new("没有找到插件仓库").strong());
-                                    ui.label(
-                                        egui::RichText::new("试试更短的关键词，或粘贴仓库地址。")
-                                            .weak(),
-                                    );
-                                    ui.add_space(12.0);
+                            egui::Frame::new()
+                                .fill(theme::surface(dark))
+                                .stroke(egui::Stroke::new(1.0_f32, theme::border(dark)))
+                                .corner_radius(10.0)
+                                .inner_margin(egui::Margin::symmetric(16, 12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("没有找到插件仓库")
+                                                .strong()
+                                                .color(theme::text(dark)),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "试试更短的关键词，或粘贴仓库地址。",
+                                            )
+                                            .size(12.0)
+                                            .color(theme::text3(dark)),
+                                        );
+                                    });
                                 });
-                            });
                         }
                         if let Some(url) = install {
                             self.plugin_manager.install(
@@ -1823,7 +2220,8 @@ impl eframe::App for App {
                             ui.label(
                                 egui::RichText::new("已安装的自定义节点")
                                     .strong()
-                                    .size(18.0),
+                                    .size(15.0)
+                                    .color(theme::text(dark)),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -2000,11 +2398,23 @@ impl eframe::App for App {
                                 "选择参与搜索的平台，并设置结果优先级。",
                                 |ui| {
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.checkbox(&mut self.settings.search_huggingface, "Hugging Face");
-                                        ui.checkbox(&mut self.settings.search_modelscope, "魔塔");
-                                        ui.checkbox(&mut self.settings.search_civitai, "Civitai");
+                                        platform_chip(
+                                            ui,
+                                            "Hugging Face",
+                                            &mut self.settings.search_huggingface,
+                                        );
+                                        platform_chip(
+                                            ui,
+                                            "魔塔",
+                                            &mut self.settings.search_modelscope,
+                                        );
+                                        platform_chip(
+                                            ui,
+                                            "Civitai",
+                                            &mut self.settings.search_civitai,
+                                        );
                                     });
-                                    ui.add_space(6.0);
+                                    ui.add_space(8.0);
                                     settings_search_priority(
                                         ui,
                                         &mut self.settings.search_priority,
@@ -2202,7 +2612,10 @@ impl eframe::App for App {
                                                     });
                                             }
                                             Err(error) => {
-                                                ui.colored_label(egui::Color32::DARK_RED, format!("读取日志失败：{error}"));
+                                                ui.colored_label(
+                                                    theme::danger(ui.visuals().dark_mode),
+                                                    format!("读取日志失败：{error}"),
+                                                );
                                             }
                                         }
                                         if ui.button("关闭日志预览").clicked() {
@@ -2222,7 +2635,7 @@ impl eframe::App for App {
                                 egui::Button::new(
                                     egui::RichText::new("应用并保存").color(egui::Color32::WHITE),
                                 )
-                                .fill(theme::accent())
+                                .fill(theme::accent_for(ui.visuals().dark_mode))
                                 .min_size(egui::vec2(132.0, 38.0)),
                             )
                             .clicked()
@@ -2275,6 +2688,85 @@ impl eframe::App for App {
         if let Some(notice) = self.plugin_notice.clone() {
             if plugin_notice_modal(ctx, &notice) {
                 self.plugin_notice = None;
+            }
+        }
+        if self.status_log_open {
+            let mut open = true;
+            egui::Window::new("日志")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(760.0)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    let dark = ui.visuals().dark_mode;
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(settings::log_file().display().to_string())
+                                    .size(11.5)
+                                    .color(theme::text3(dark)),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("关闭").clicked() {
+                                self.status_log_open = false;
+                            }
+                            if ui.button("刷新").clicked() {
+                                self.log_view = Some(settings::recent_log());
+                            }
+                            if ui.button("打开日志目录").clicked() {
+                                if let Err(error) = settings::open_log_directory() {
+                                    self.settings_message =
+                                        Some(format!("打开日志目录失败：{error}"));
+                                }
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    egui::Frame::new()
+                        .fill(theme::plugin_log_bg(dark))
+                        .stroke(egui::Stroke::new(1.0_f32, theme::plugin_log_border(dark)))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(700.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("status_log_modal")
+                                .auto_shrink([false, true])
+                                .max_height(420.0)
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| match &self.log_view {
+                                    Some(Ok(text)) if text.is_empty() => {
+                                        ui.label(
+                                            egui::RichText::new("暂无日志")
+                                                .color(theme::text3(dark)),
+                                        );
+                                    }
+                                    Some(Ok(text)) => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(text.as_str())
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(theme::plugin_log_text(dark)),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                    Some(Err(error)) => {
+                                        ui.colored_label(
+                                            theme::danger(dark),
+                                            format!("读取日志失败：{error}"),
+                                        );
+                                    }
+                                    None => {}
+                                });
+                        });
+                });
+            if !open {
+                self.status_log_open = false;
             }
         }
     }

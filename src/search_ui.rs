@@ -6,14 +6,45 @@ use eframe::egui::{self, Color32, Layout, RichText, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
-fn search_input(ui: &mut egui::Ui, query: &mut String) -> egui::Response {
-    ui.add_sized(
-        [ui.available_width(), 28.0],
-        egui::TextEdit::singleline(query)
-            .frame(false)
-            .vertical_align(egui::Align::Center)
-            .hint_text("搜索模型名称、仓库或文件名"),
-    )
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SearchMode {
+    Link,
+    #[default]
+    Keyword,
+    Browse,
+}
+
+impl SearchMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Link => "链接解析",
+            Self::Keyword => "关键词搜索",
+            Self::Browse => "仓库浏览",
+        }
+    }
+
+    fn action_label(self) -> &'static str {
+        match self {
+            Self::Link | Self::Browse => "解析",
+            Self::Keyword => "搜索",
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::Link => "粘贴模型直链或 Hugging Face / 魔塔文件链接",
+            Self::Keyword => "搜索模型名称、仓库或文件名",
+            Self::Browse => "输入 org/repo 或 GitHub / GitLab 仓库地址",
+        }
+    }
+
+    fn helper(self) -> &'static str {
+        match self {
+            Self::Link => "解析直链后列出可用权重文件，支持 Hugging Face、魔塔与 Civitai。",
+            Self::Keyword => "按关键词同时搜索已启用的平台，结果按匹配度排序。",
+            Self::Browse => "浏览仓库目录结构，可切换显示辅助文件并逐级进入子目录。",
+        }
+    }
 }
 
 fn source_enabled(source: Source, settings: &crate::settings::Settings) -> bool {
@@ -71,6 +102,7 @@ fn encode_path(path: &str) -> String {
 
 #[derive(Default)]
 pub struct SearchUi {
+    mode: SearchMode,
     query: String,
     submitted: String,
     handle: Option<SearchHandle>,
@@ -100,6 +132,13 @@ impl SearchUi {
         let is_repository = bare_repository(&query);
         let is_url = query.starts_with("https://") || query.starts_with("http://");
         self.browse_mode = is_repository || is_url;
+        self.mode = if is_repository {
+            SearchMode::Browse
+        } else if is_url {
+            SearchMode::Link
+        } else {
+            SearchMode::Keyword
+        };
         let repository_sources = enabled_repository_sources(settings);
         self.expected = if is_repository {
             repository_sources.len().max(1)
@@ -161,122 +200,221 @@ impl SearchUi {
         credentials: &crate::search::Credentials,
     ) -> Option<Vec<ModelFile>> {
         self.poll(ui.ctx());
-        let submit = ui
-            .horizontal(|ui| {
-                let width = (ui.available_width() - 104.0).clamp(360.0, 560.0);
-                let mut submit = false;
-                egui::Frame::group(ui.style())
-                    .inner_margin(egui::Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        ui.set_height(32.0);
-                        ui.set_width(width);
-                        ui.horizontal_centered(|ui| {
-                            let (icon, _) =
-                                ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-                            ui.painter().circle_stroke(
-                                icon.center() - Vec2::new(1.5, 1.5),
-                                6.0,
-                                egui::Stroke::new(1.6_f32, crate::theme::accent()),
-                            );
-                            ui.painter().line_segment(
-                                [
-                                    icon.center() + Vec2::new(3.0, 3.0),
-                                    icon.center() + Vec2::new(8.0, 8.0),
-                                ],
-                                egui::Stroke::new(1.6_f32, crate::theme::accent()),
-                            );
-                            let input = search_input(ui, &mut self.query);
-                            submit =
-                                input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let dark = ui.visuals().dark_mode;
+        let mut submit = false;
+        egui::Frame::new()
+            .fill(crate::theme::surface(dark))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let button_width = 104.0;
+                    let width = (ui.available_width() - button_width - 8.0).max(240.0);
+                    egui::Frame::new()
+                        .fill(crate::theme::input_bg(dark))
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            crate::theme::border_strong(dark),
+                        ))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::symmetric(10, 0))
+                        .show(ui, |ui| {
+                            ui.set_height(38.0);
+                            ui.set_width((width - 22.0).max(180.0));
+                            ui.horizontal_centered(|ui| {
+                                let (icon, _) =
+                                    ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                                let icon_color = crate::theme::text3(dark);
+                                ui.painter().circle_stroke(
+                                    icon.center() - Vec2::new(1.5, 1.5),
+                                    5.5,
+                                    egui::Stroke::new(1.6_f32, icon_color),
+                                );
+                                ui.painter().line_segment(
+                                    [
+                                        icon.center() + Vec2::new(2.5, 2.5),
+                                        icon.center() + Vec2::new(7.0, 7.0),
+                                    ],
+                                    egui::Stroke::new(1.6_f32, icon_color),
+                                );
+                                let input = ui.add_sized(
+                                    [ui.available_width(), 38.0],
+                                    egui::TextEdit::singleline(&mut self.query)
+                                        .frame(false)
+                                        .vertical_align(egui::Align::Center)
+                                        .hint_text(self.mode.placeholder())
+                                        .text_color(crate::theme::text(dark)),
+                                );
+                                submit = input.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            });
                         });
-                    });
-                submit
-                    || ui
+                    if ui
                         .add_sized(
-                            [80.0, 36.0],
-                            egui::Button::new(RichText::new("搜索").color(Color32::WHITE))
-                                .fill(crate::theme::accent()),
+                            [button_width, 38.0],
+                            egui::Button::new(
+                                RichText::new(self.mode.action_label())
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(crate::theme::accent_for(dark)),
                         )
                         .clicked()
-            })
-            .inner;
+                    {
+                        submit = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(self.mode.helper())
+                        .size(11.5)
+                        .color(crate::theme::text3(dark)),
+                );
+                ui.add_space(8.0);
+                crate::hairline(ui);
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("显示平台")
+                            .size(12.0)
+                            .color(crate::theme::text3(dark)),
+                    );
+                    crate::platform_chip(ui, "Hugging Face", &mut settings.search_huggingface);
+                    crate::platform_chip(ui, "魔塔", &mut settings.search_modelscope);
+                    crate::platform_chip(ui, "Civitai", &mut settings.search_civitai);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("优先平台")
+                            .size(12.0)
+                            .color(crate::theme::text3(dark)),
+                    );
+                    egui::ComboBox::from_id_salt("search_platform_priority")
+                        .width(118.0)
+                        .selected_text(Source::ALL[settings.search_priority.min(2)].label())
+                        .show_ui(ui, |ui| {
+                            for (index, source) in Source::ALL.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut settings.search_priority,
+                                    index,
+                                    source.label(),
+                                );
+                            }
+                        });
+                });
+            });
         if submit {
             self.submit(settings, credentials);
         }
-        ui.add_space(4.0);
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 32.0),
-            Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.label(RichText::new("显示平台").strong());
-                ui.checkbox(
-                    &mut settings.search_huggingface,
-                    RichText::new("Hugging Face"),
-                );
-                ui.checkbox(&mut settings.search_modelscope, RichText::new("魔塔"));
-                ui.checkbox(&mut settings.search_civitai, RichText::new("Civitai"));
-                ui.allocate_ui_with_layout(
-                    Vec2::new(148.0, 32.0),
-                    Layout::centered_and_justified(egui::Direction::LeftToRight),
-                    |ui| {
-                        egui::ComboBox::from_id_salt("search_platform_priority")
-                            .width(132.0)
-                            .selected_text(format!(
-                                "优先平台 · {}",
-                                Source::ALL[settings.search_priority.min(2)].label()
-                            ))
-                            .show_ui(ui, |ui| {
-                                for (index, source) in Source::ALL.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut settings.search_priority,
-                                        index,
-                                        source.label(),
-                                    );
-                                }
-                            });
-                    },
-                );
-            },
-        );
-        ui.add_space(16.0);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for mode in [SearchMode::Link, SearchMode::Keyword, SearchMode::Browse] {
+                if crate::underline_tab(ui, mode.label(), self.mode == mode).clicked() {
+                    self.mode = mode;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                let meta = if self.handle.is_some() {
+                    format!("已完成 {}/{} 个来源", self.completed, self.expected)
+                } else if !self.submitted.is_empty() {
+                    format!("{} 个文件", self.files.len())
+                } else {
+                    String::new()
+                };
+                if !meta.is_empty() {
+                    ui.label(
+                        RichText::new(meta)
+                            .size(12.0)
+                            .color(crate::theme::text3(dark)),
+                    );
+                }
+            });
+        });
+        crate::hairline(ui);
+        ui.add_space(10.0);
         let mut enqueue = false;
         let mut context_enqueue = None;
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), 36.0),
-            Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
+            Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.label(RichText::new("搜索结果").strong());
+                ui.label(
+                    RichText::new("搜索结果")
+                        .strong()
+                        .color(crate::theme::text(dark)),
+                );
                 if self.handle.is_some() {
                     ui.spinner();
-                    ui.label(format!(
-                        "已完成 {}/{} 个来源",
-                        self.completed, self.expected
-                    ));
+                    ui.label(
+                        RichText::new(format!(
+                            "已完成 {}/{} 个来源",
+                            self.completed, self.expected
+                        ))
+                        .size(12.5)
+                        .color(crate::theme::text3(dark)),
+                    );
                 } else if !self.submitted.is_empty() {
-                    ui.label(format!("{} 个文件", self.files.len()));
+                    ui.label(
+                        RichText::new(format!("{} 个文件", self.files.len()))
+                            .size(12.5)
+                            .color(crate::theme::text3(dark)),
+                    );
                 }
                 if !self.files.is_empty() {
-                    if ui.button("全选").clicked() {
-                        let indices: Vec<usize> = if self.browse_mode {
-                            self.directory_cache
-                                .get(&self.browse_directory)
-                                .map(|(indices, _)| indices.clone())
-                                .unwrap_or_default()
-                        } else {
-                            (0..self.files.len()).collect()
-                        };
-                        self.selected.extend(
-                            indices
-                                .into_iter()
-                                .filter(|&i| crate::search::is_weight(&self.files[i].path)),
-                        );
-                    }
-                    if ui.button("清除选择").clicked() {
-                        self.selected.clear();
-                    }
-                    enqueue = ui
-                        .add_enabled(!self.selected.is_empty(), egui::Button::new("加入下载队列"))
-                        .clicked();
+                    let selected_count = self.selected.len();
+                    let selected_bytes: u64 = self
+                        .selected
+                        .iter()
+                        .filter_map(|&i| self.files.get(i))
+                        .filter_map(|file| file.size)
+                        .sum();
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        enqueue = ui
+                            .add_enabled(
+                                selected_count > 0,
+                                egui::Button::new(
+                                    RichText::new(if selected_count > 0 {
+                                        format!("加入下载队列（{selected_count}）")
+                                    } else {
+                                        "加入下载队列".to_owned()
+                                    })
+                                    .strong()
+                                    .color(Color32::WHITE),
+                                )
+                                .fill(crate::theme::accent_for(dark))
+                                .min_size(Vec2::new(0.0, 32.0)),
+                            )
+                            .clicked();
+                        if selected_count > 0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "已选 {selected_count} 个 · {}",
+                                    format_size(Some(selected_bytes))
+                                ))
+                                .size(12.0)
+                                .color(crate::theme::text3(dark)),
+                            );
+                        }
+                        if ui.button("清除选择").clicked() {
+                            self.selected.clear();
+                        }
+                        if ui.button("全选").clicked() {
+                            let indices: Vec<usize> = if self.browse_mode {
+                                self.directory_cache
+                                    .get(&self.browse_directory)
+                                    .map(|(indices, _)| indices.clone())
+                                    .unwrap_or_default()
+                            } else {
+                                (0..self.files.len()).collect()
+                            };
+                            self.selected.extend(
+                                indices
+                                    .into_iter()
+                                    .filter(|&i| crate::search::is_weight(&self.files[i].path)),
+                            );
+                        }
+                    });
                 }
             },
         );
@@ -292,7 +430,7 @@ impl SearchUi {
         for warning in &self.warnings {
             ui.horizontal(|ui| {
                 ui.add_space(24.0);
-                ui.colored_label(Color32::from_rgb(157, 76, 36), warning);
+                ui.colored_label(crate::theme::warning(dark), warning);
             });
         }
         ui.add_space(8.0);
@@ -310,9 +448,13 @@ impl SearchUi {
         if self.browse_mode {
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), 36.0),
-                Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
+                Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.label(format!("目录：/{}", self.browse_directory));
+                    ui.label(
+                        RichText::new(format!("目录：/{}", self.browse_directory))
+                            .size(12.5)
+                            .color(crate::theme::text2(dark)),
+                    );
                     ui.checkbox(&mut self.show_auxiliary, "显示辅助文件");
                     if !self.browse_directory.is_empty() && ui.button("上一级").clicked() {
                         self.browse_directory = self
@@ -353,12 +495,9 @@ impl SearchUi {
                 ui.style_mut().interaction.selectable_labels = false;
                 ui.set_min_width(full_width);
                 let header =
-                    egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_width, 40.0));
-                ui.painter().rect_filled(
-                    header,
-                    4,
-                    crate::theme::table_header(ui.visuals().dark_mode),
-                );
+                    egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_width, 32.0));
+                ui.painter()
+                    .rect_filled(header, 4, crate::theme::table_header(dark));
                 ui.horizontal(|ui| {
                     for (index, title) in ["文件名", "模型 / 仓库", "来源", "大小", "匹配"]
                         .into_iter()
@@ -401,7 +540,7 @@ impl SearchUi {
                             );
                             let icon_left = folder_rect.left() + 12.0;
                             let icon_top = folder_rect.center().y - 5.0;
-                            let icon_color = Color32::from_rgb(73, 156, 227);
+                            let icon_color = crate::theme::info(dark);
                             ui.painter().rect_filled(
                                 egui::Rect::from_min_size(
                                     egui::pos2(icon_left, icon_top),
@@ -477,17 +616,26 @@ impl SearchUi {
                         cell(ui, widths[1], &model, false);
                         cell(ui, widths[2], file.source.label(), false);
                         cell(ui, widths[3], &format_size(file.size), false);
-                        cell(ui, widths[4], &format!("{}%", file.relevance), false);
+                        let relevance_color = if file.relevance >= 90 {
+                            crate::theme::success(dark)
+                        } else if file.relevance >= 50 {
+                            crate::theme::warning(dark)
+                        } else {
+                            crate::theme::text2(dark)
+                        };
+                        colored_cell(
+                            ui,
+                            widths[4],
+                            &format!("{}%", file.relevance),
+                            relevance_color,
+                        );
                     });
                     ui.painter().line_segment(
                         [
                             background.left_bottom(),
                             egui::pos2(background.right(), background.bottom() - 0.5),
                         ],
-                        egui::Stroke::new(
-                            1.5_f32,
-                            crate::theme::row_divider(ui.visuals().dark_mode),
-                        ),
+                        egui::Stroke::new(1.0_f32, crate::theme::row_divider(dark)),
                     );
                     row_response.context_menu(|ui| {
                         if ui
@@ -535,6 +683,7 @@ impl SearchUi {
 }
 
 fn empty_results(ui: &mut egui::Ui, message: &str, initial: bool) {
+    let dark = ui.visuals().dark_mode;
     if initial {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
@@ -543,16 +692,28 @@ fn empty_results(ui: &mut egui::Ui, message: &str, initial: bool) {
                 ui.painter(),
                 rect,
                 crate::Page::Models,
-                Color32::from_rgb(49, 145, 174),
+                crate::theme::accent_for(dark),
             );
-            ui.label(RichText::new(message).color(ui.visuals().weak_text_color()));
-            ui.label(RichText::new("支持 Hugging Face、魔塔和 Civitai").weak());
+            ui.label(
+                RichText::new(message)
+                    .size(12.5)
+                    .color(crate::theme::text2(dark)),
+            );
+            ui.label(
+                RichText::new("支持 Hugging Face、魔塔和 Civitai")
+                    .size(12.0)
+                    .color(crate::theme::text3(dark)),
+            );
         });
         return;
     }
     ui.vertical_centered(|ui| {
         ui.add_space(10.0);
-        ui.label(RichText::new(message).weak());
+        ui.label(
+            RichText::new(message)
+                .size(12.5)
+                .color(crate::theme::text2(dark)),
+        );
         ui.add_space(10.0);
     });
 }
@@ -619,6 +780,16 @@ fn cell(ui: &mut egui::Ui, width: f32, text: &str, heading: bool) {
     ui.add_sized(
         Vec2::new(width, 32.0),
         egui::Label::new(label_text).truncate().selectable(false),
+    )
+    .on_hover_text(text);
+}
+
+fn colored_cell(ui: &mut egui::Ui, width: f32, text: &str, color: Color32) {
+    ui.add_sized(
+        Vec2::new(width, 32.0),
+        egui::Label::new(RichText::new(text).color(color))
+            .truncate()
+            .selectable(false),
     )
     .on_hover_text(text);
 }
