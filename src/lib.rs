@@ -1058,9 +1058,13 @@ fn plugin_search_field(ui: &mut egui::Ui, query: &mut String, width: f32) -> egu
         pos2(rect.left() + 34.0, rect.top()),
         pos2(rect.right() - 10.0, rect.bottom()),
     );
-    let mut response = None;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
-        let field = ui.add_sized(
+    let field = {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(edit_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.add_sized(
             edit_rect.size(),
             egui::TextEdit::singleline(query)
                 .hint_text("关键词或 GitHub / GitLab 仓库地址")
@@ -1068,18 +1072,17 @@ fn plugin_search_field(ui: &mut egui::Ui, query: &mut String, width: f32) -> egu
                 .text_color(theme::text(dark))
                 .frame(false)
                 .margin(egui::Vec2::ZERO),
+        )
+    };
+    if field.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.5_f32, theme::accent_for(dark)),
+            StrokeKind::Inside,
         );
-        if field.has_focus() {
-            ui.painter().rect_stroke(
-                rect,
-                8.0,
-                Stroke::new(1.5_f32, theme::accent_for(dark)),
-                StrokeKind::Inside,
-            );
-        }
-        response = Some(field);
-    });
-    response.expect("搜索输入框已渲染")
+    }
+    field
 }
 
 fn is_plugin_search_summary(message: &str) -> bool {
@@ -3628,6 +3631,40 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle:?} in {text:?}");
         }
+        let input = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Rect(rect)
+                    if rect.stroke.color == crate::theme::border(false)
+                        && (rect.rect.height() - 38.0).abs() < 0.6
+                        && rect.rect.width() > 200.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            });
+        let button = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Rect(rect)
+                    if rect.fill == crate::theme::accent_for(false)
+                        && (rect.rect.height() - 38.0).abs() < 0.6
+                        && rect.rect.width() > 100.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            });
+        let (input, button) = (
+            input.expect("input rendered"),
+            button.expect("search button rendered"),
+        );
+        assert!(
+            button.left() - input.right() >= 7.0,
+            "search button should keep a visible gap from the input: input {input:?}, button {button:?}"
+        );
         let installed_tab = text_center(&output, "已安装插件").expect("installed tab rendered");
         for events in pointer_click_events(installed_tab) {
             let _ = run(events, &mut manager, &mut tab);

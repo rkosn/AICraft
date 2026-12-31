@@ -16,7 +16,7 @@ const DARK_TEXT_3: Color32 = Color32::from_rgb(108, 127, 153); // #6c7f99
 const DARK_ACCENT: Color32 = Color32::from_rgb(76, 141, 255); // #4c8dff
 const DARK_ACCENT_SOFT: Color32 = Color32::from_rgb(26, 43, 71);
 const DARK_ACCENT_BORDER: Color32 = Color32::from_rgb(40, 70, 122);
-const DARK_ROW_HOVER: Color32 = Color32::from_rgb(26, 35, 48);
+const DARK_ROW_HOVER: Color32 = Color32::from_rgb(31, 46, 68);
 const DARK_ROW_SELECTED: Color32 = Color32::from_rgb(26, 43, 71);
 const DARK_LOG_BG: Color32 = Color32::from_rgb(10, 17, 28); // #0a111c
 
@@ -36,7 +36,7 @@ const LIGHT_TEXT_3: Color32 = Color32::from_rgb(130, 146, 167); // #8292a7
 const LIGHT_ACCENT: Color32 = Color32::from_rgb(47, 111, 235); // #2f6feb
 const LIGHT_ACCENT_SOFT: Color32 = Color32::from_rgb(233, 240, 254);
 const LIGHT_ACCENT_BORDER: Color32 = Color32::from_rgb(173, 199, 248);
-const LIGHT_ROW_HOVER: Color32 = Color32::from_rgb(247, 247, 248);
+const LIGHT_ROW_HOVER: Color32 = Color32::from_rgb(232, 238, 247);
 const LIGHT_ROW_SELECTED: Color32 = Color32::from_rgb(236, 242, 253);
 const LIGHT_LOG_BG: Color32 = Color32::from_rgb(240, 244, 250); // #f0f4fa
 
