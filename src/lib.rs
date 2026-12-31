@@ -14,6 +14,39 @@ pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 /// 部分 CDN（如魔塔 LFS）会拒绝 reqwest 的默认 UA，统一使用常见浏览器标识。
 pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
+/// 在指定矩形内渲染单行输入框，整个矩形都是可点击区域。
+///
+/// egui 的 `TextEdit` 用 `pointer_pos - rect.min` 把点击位置映射到文字光标，
+/// 若控件矩形比文字行高（例如 38px 的输入框），`vertical_align(Center)` 只改变
+/// 绘制位置而不修正光标映射：点在文字下半部分时指针落到文字行之外，egui 会
+/// 直接把光标判到行首或行尾。这里把上下留白放进 `TextEdit` 的 margin，让内部
+/// 文字区域恰好等于一行文字的高度，命中区域仍是整个输入框。
+pub(crate) fn singleline_text_field(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    rect: egui::Rect,
+    horizontal_padding: i8,
+    edit: egui::TextEdit<'_>,
+) -> egui::Response {
+    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let row_height = ui.fonts(|fonts| fonts.row_height(&font_id));
+    let vertical_padding = ((rect.height() - row_height) * 0.5).max(0.0).round() as i8;
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id_salt)
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.add_sized(
+        rect.size(),
+        edit.margin(egui::Margin::symmetric(
+            horizontal_padding,
+            vertical_padding,
+        ))
+        .vertical_align(egui::Align::Center),
+    )
+}
+
 pub(crate) fn resizable_table_header(
     ui: &mut egui::Ui,
     title: &str,
@@ -109,16 +142,19 @@ fn credential_input(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let field_width = (ui.available_width() - 36.0).max(80.0);
-                let changed = ui
-                    .add_sized(
-                        [field_width, 34.0],
-                        egui::TextEdit::singleline(value)
-                            .password(!*revealed)
-                            .frame(false)
-                            .vertical_align(egui::Align::Center)
-                            .hint_text("粘贴访问凭据"),
-                    )
-                    .changed();
+                let (edit_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(field_width, 34.0), Sense::hover());
+                let changed = singleline_text_field(
+                    ui,
+                    "credential_input",
+                    edit_rect,
+                    4,
+                    egui::TextEdit::singleline(value)
+                        .password(!*revealed)
+                        .frame(false)
+                        .hint_text("粘贴访问凭据"),
+                )
+                .changed();
                 let (eye, response) =
                     ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::click());
                 if response.hovered() || response.has_focus() {
@@ -227,9 +263,14 @@ fn settings_path_input(
     let mut clicked = false;
     if narrow {
         ui.label(egui::RichText::new(label).strong());
-        ui.add_sized(
-            [ui.available_width(), 38.0],
-            egui::TextEdit::singleline(value).vertical_align(egui::Align::Center),
+        let (edit_rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::hover());
+        singleline_text_field(
+            ui,
+            "settings_path_input",
+            edit_rect,
+            4,
+            egui::TextEdit::singleline(value),
         );
         clicked = ui
             .add_enabled(
@@ -249,9 +290,14 @@ fn settings_path_input(
             );
             let button_width = 118.0;
             let input_width = (ui.available_width() - button_width - 8.0).max(120.0);
-            ui.add_sized(
-                [input_width, 38.0],
-                egui::TextEdit::singleline(value).vertical_align(egui::Align::Center),
+            let (edit_rect, _) =
+                ui.allocate_exact_size(egui::vec2(input_width, 38.0), egui::Sense::hover());
+            singleline_text_field(
+                ui,
+                "settings_path_input",
+                edit_rect,
+                4,
+                egui::TextEdit::singleline(value),
             );
             clicked = ui
                 .add_enabled(
@@ -325,12 +371,15 @@ fn settings_concurrency_combo(ui: &mut egui::Ui, value: &mut usize) -> bool {
     ui.scope_builder(
         egui::UiBuilder::new().max_rect(edit_rect.shrink2(egui::vec2(6.0, 5.0))),
         |ui| {
-            let response = ui.add_sized(
-                ui.available_size(),
+            let field_rect = ui.available_rect_before_wrap();
+            let response = singleline_text_field(
+                ui,
+                "settings_concurrency_input",
+                field_rect,
+                4,
                 egui::TextEdit::singleline(&mut text)
                     .frame(false)
                     .horizontal_align(egui::Align::Center)
-                    .vertical_align(egui::Align::Center)
                     .char_limit(1)
                     .text_color(text_color),
             );
@@ -1058,22 +1107,16 @@ fn plugin_search_field(ui: &mut egui::Ui, query: &mut String, width: f32) -> egu
         pos2(rect.left() + 34.0, rect.top()),
         pos2(rect.right() - 10.0, rect.bottom()),
     );
-    let field = {
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(edit_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        child.add_sized(
-            edit_rect.size(),
-            egui::TextEdit::singleline(query)
-                .hint_text("关键词或 GitHub / GitLab 仓库地址")
-                .vertical_align(egui::Align::Center)
-                .text_color(theme::text(dark))
-                .frame(false)
-                .margin(egui::Vec2::ZERO),
-        )
-    };
+    let field = singleline_text_field(
+        ui,
+        "plugin_search_field",
+        edit_rect,
+        0,
+        egui::TextEdit::singleline(query)
+            .hint_text("关键词或 GitHub / GitLab 仓库地址")
+            .text_color(theme::text(dark))
+            .frame(false),
+    );
     if field.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -3889,7 +3932,10 @@ mod tests {
             },
         );
         let field_rect = field_rect.expect("search field rendered");
-        assert_eq!(field_rect.height(), 38.0);
+        assert!(
+            field_rect.height() < 30.0 && field_rect.height() > 10.0,
+            "internal text area should be one line tall: {field_rect:?}"
+        );
         let outer = output
             .shapes
             .iter()
@@ -3916,6 +3962,103 @@ mod tests {
         assert!(
             outer_rect.contains_rect(field_rect),
             "text should stay inside the outer border: field {field_rect:?}, outer {outer_rect:?}"
+        );
+        assert!(
+            (field_rect.center().y - outer_rect.center().y).abs() < 1.0,
+            "text area should be vertically centered in the input: field {field_rect:?}, outer {outer_rect:?}"
+        );
+    }
+
+    #[test]
+    fn plugin_search_field_click_places_cursor_at_clicked_character() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut query = "abcdef".to_owned();
+        let render = |query: &mut String, events: Vec<egui::Event>| {
+            let mut field_id = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let field = plugin_search_field(ui, query, 420.0);
+                        field_id = Some(field.id);
+                    });
+                },
+            );
+            (field_id.expect("search field rendered"), output)
+        };
+        let (id, output) = render(&mut query, Vec::new());
+        let (pos, galley) = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(shape) if shape.galley.text() == "abcdef" => {
+                    Some((shape.pos, shape.galley.clone()))
+                }
+                _ => None,
+            })
+            .expect("query text rendered");
+        // 在文字行偏下处点击第 3 个字符（'c'）左侧，光标应落在索引 2，
+        // 而不是因为垂直偏移被 egui 判到行首或行尾。
+        let cursor_before = galley.pos_from_ccursor(egui::text::CCursor::new(2));
+        let click = egui::pos2(
+            pos.x + cursor_before.min.x + 1.0,
+            pos.y + galley.size().y - 1.0,
+        );
+        for events in pointer_click_events(click) {
+            let _ = render(&mut query, events);
+        }
+        let state = egui::text_edit::TextEditState::load(&ctx, id).expect("text edit state stored");
+        let range = state.cursor.char_range().expect("cursor range was set");
+        assert_eq!(
+            range.primary.index, 2,
+            "clicking near the third character should place the cursor at index 2: {range:?}"
+        );
+        assert_eq!(
+            range.secondary.index, 2,
+            "click should not create a selection"
+        );
+
+        // 从第 2 个字符拖到第 5 个字符，拖动期间同样应按文字行坐标映射。
+        let drag_y = pos.y + galley.size().y - 1.0;
+        let start = egui::pos2(
+            pos.x + galley.pos_from_ccursor(egui::text::CCursor::new(1)).min.x + 1.0,
+            drag_y,
+        );
+        let end = egui::pos2(
+            pos.x + galley.pos_from_ccursor(egui::text::CCursor::new(4)).min.x + 1.0,
+            drag_y,
+        );
+        let button_at = |pointer: egui::Pos2, pressed| egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(start)],
+            vec![button_at(start, true)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![button_at(end, false)],
+        ] {
+            let _ = render(&mut query, events);
+        }
+        let state = egui::text_edit::TextEditState::load(&ctx, id).expect("text edit state stored");
+        let range = state.cursor.char_range().expect("drag selection was set");
+        let selected = (
+            range.primary.index.min(range.secondary.index),
+            range.primary.index.max(range.secondary.index),
+        );
+        assert_eq!(
+            selected,
+            (1, 4),
+            "dragging across characters 1..4 should select that range: {range:?}"
         );
     }
 

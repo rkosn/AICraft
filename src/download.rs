@@ -2231,14 +2231,20 @@ impl Downloads {
                                     Icon::Search,
                                     crate::theme::text3(dark),
                                 );
-                                ui.add_sized(
-                                    [ui.available_width(), 32.0],
+                                let (edit_rect, _) = ui.allocate_exact_size(
+                                    eframe::egui::vec2(ui.available_width(), 32.0),
+                                    eframe::egui::Sense::hover(),
+                                );
+                                crate::singleline_text_field(
+                                    ui,
+                                    "download_search_input",
+                                    edit_rect,
+                                    4,
                                     eframe::egui::TextEdit::singleline(&mut self.view.query)
                                         .hint_text(
                                             eframe::egui::RichText::new("查找文件")
                                                 .color(crate::theme::text3(dark)),
                                         )
-                                        .vertical_align(eframe::egui::Align::Center)
                                         .frame(false)
                                         .text_color(crate::theme::text(dark)),
                                 )

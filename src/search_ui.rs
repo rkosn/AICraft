@@ -246,11 +246,17 @@ impl SearchUi {
                                     ],
                                     egui::Stroke::new(1.6_f32, icon_color),
                                 );
-                                let input = ui.add_sized(
-                                    [ui.available_width(), 38.0],
+                                let (edit_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 38.0),
+                                    egui::Sense::hover(),
+                                );
+                                let input = crate::singleline_text_field(
+                                    ui,
+                                    "model_search_input",
+                                    edit_rect,
+                                    4,
                                     egui::TextEdit::singleline(&mut self.query)
                                         .frame(false)
-                                        .vertical_align(egui::Align::Center)
                                         .hint_text(SEARCH_PLACEHOLDER)
                                         .text_color(crate::theme::text(dark)),
                                 );
@@ -1036,6 +1042,76 @@ mod tests {
         assert!(
             pos.y >= frame.top() + 4.0 && pos.y + size.y <= frame.bottom() - 4.0,
             "search text {pos:?} size {size:?} should sit inside field {frame:?} without clipping"
+        );
+    }
+
+    #[test]
+    fn search_input_click_places_cursor_at_clicked_character() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut settings = crate::settings::Settings::default();
+        let credentials = crate::search::Credentials::default();
+        let mut search = SearchUi {
+            query: "abcdef".into(),
+            ..Default::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 500.0));
+        let mut render = |search: &mut SearchUi, events: Vec<egui::Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        search.show(ui, &mut settings, &credentials);
+                    });
+                },
+            )
+        };
+        let output = render(&mut search, Vec::new());
+        let (pos, galley) = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(shape) if shape.galley.text() == "abcdef" => {
+                    Some((shape.pos, shape.galley.clone()))
+                }
+                _ => None,
+            })
+            .expect("search query text rendered");
+        // 在文字行偏下处点击第 3 个字符（'c'）左侧，光标应落在索引 2。
+        let cursor_before = galley.pos_from_ccursor(egui::text::CCursor::new(2));
+        let click = egui::pos2(
+            pos.x + cursor_before.min.x + 1.0,
+            pos.y + galley.size().y - 1.0,
+        );
+        let button = |pressed| egui::Event::PointerButton {
+            pos: click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(click)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            let _ = render(&mut search, events);
+        }
+        let id = ctx
+            .memory(|memory| memory.focused())
+            .expect("search input focused");
+        let state = egui::text_edit::TextEditState::load(&ctx, id).expect("text edit state stored");
+        let range = state.cursor.char_range().expect("cursor range was set");
+        assert_eq!(
+            range.primary.index, 2,
+            "clicking near the third character should place the cursor at index 2: {range:?}"
+        );
+        assert_eq!(
+            range.secondary.index, 2,
+            "click should not create a selection"
         );
     }
 
