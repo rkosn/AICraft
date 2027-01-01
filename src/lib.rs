@@ -3840,6 +3840,17 @@ impl eframe::App for App {
                                 self.plugin_manager.search();
                                 self.page = Page::Plugins;
                             }
+                            workflow::WorkflowAction::DownloadModel => {
+                                match search::model_file_from_url(&query) {
+                                    Ok(file) => {
+                                        self.downloads.credentials =
+                                            self.session_credentials.clone();
+                                        self.downloads.enqueue(vec![file]);
+                                        self.page = Page::Downloads;
+                                    }
+                                    Err(error) => self.workflow.notify(error),
+                                }
+                            }
                         }
                     }
                 } else if self.page == Page::Models {

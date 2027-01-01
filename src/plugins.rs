@@ -738,62 +738,113 @@ async fn search_repositories(query: &str) -> (Vec<Repository>, Vec<String>) {
         Ok(client) => client,
         Err(e) => return (vec![], vec![e.to_string()]),
     };
-    let query = format!("{query} ComfyUI");
-    let github = async {
-        client
-            .get("https://api.github.com/search/repositories")
-            .header("Accept", "application/vnd.github+json")
-            .query(&[("q", query.as_str()), ("per_page", "20")])
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<serde_json::Value>()
-            .await
-    };
-    let gitlab = async {
-        client
-            .get("https://gitlab.com/api/v4/projects")
-            .query(&[
-                ("search", query.as_str()),
-                ("simple", "true"),
-                ("per_page", "20"),
-            ])
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<serde_json::Value>()
-            .await
-    };
-    let (github, gitlab) = tokio::join!(github, gitlab);
+    let full_query = format!("{query} ComfyUI");
+    let (github, gitlab) = tokio::join!(
+        github_search(&client, &full_query),
+        gitlab_search(&client, &full_query)
+    );
     let mut results = Vec::new();
     let mut errors = Vec::new();
-    for (source, response, name_key, url_key) in [
-        ("GitHub", github, "full_name", "html_url"),
-        ("GitLab", gitlab, "path_with_namespace", "web_url"),
-    ] {
-        match response {
-            Ok(body) => {
-                let items = if source == "GitHub" {
-                    &body["items"]
-                } else {
-                    &body
-                };
-                for item in items.as_array().into_iter().flatten() {
-                    if let (Some(name), Some(url)) =
-                        (item[name_key].as_str(), item[url_key].as_str())
-                    {
-                        results.push(Repository {
-                            name: name.into(),
-                            url: url.into(),
-                            description: item["description"].as_str().unwrap_or("").into(),
-                        });
-                    }
+    let mut github_ok = false;
+    match github {
+        Ok(items) => {
+            github_ok = true;
+            results.extend(items);
+        }
+        Err(error) => errors.push(format!("GitHub 搜索失败：{error}")),
+    }
+    match gitlab {
+        Ok(items) => results.extend(items),
+        Err(error) => errors.push(format!("GitLab 搜索失败：{error}")),
+    }
+    if results.is_empty() && github_ok {
+        for fallback in fallback_search_queries(query) {
+            match github_search(&client, &fallback).await {
+                Ok(items) if !items.is_empty() => {
+                    results.extend(items);
+                    break;
                 }
+                _ => {}
             }
-            Err(error) => errors.push(format!("{source} 搜索失败：{error}")),
         }
     }
     (results, errors)
+}
+
+async fn github_search(client: &reqwest::Client, query: &str) -> Result<Vec<Repository>, String> {
+    let body = client
+        .get("https://api.github.com/search/repositories")
+        .header("Accept", "application/vnd.github+json")
+        .query(&[("q", query), ("per_page", "20")])
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(repositories_from(&body["items"], "full_name", "html_url"))
+}
+
+async fn gitlab_search(client: &reqwest::Client, query: &str) -> Result<Vec<Repository>, String> {
+    let body = client
+        .get("https://gitlab.com/api/v4/projects")
+        .query(&[("search", query), ("simple", "true"), ("per_page", "20")])
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(repositories_from(&body, "path_with_namespace", "web_url"))
+}
+
+fn repositories_from(items: &serde_json::Value, name_key: &str, url_key: &str) -> Vec<Repository> {
+    let mut results = Vec::new();
+    for item in items.as_array().into_iter().flatten() {
+        if let (Some(name), Some(url)) = (item[name_key].as_str(), item[url_key].as_str()) {
+            results.push(Repository {
+                name: name.into(),
+                url: url.into(),
+                description: item["description"].as_str().unwrap_or("").into(),
+            });
+        }
+    }
+    results
+}
+
+/// 插件搜索无结果时回退到 README 全文检索；中文节点名再尝试去掉后缀取前两个汉字。
+fn fallback_search_queries(query: &str) -> Vec<String> {
+    let query = query.trim();
+    let mut queries = Vec::new();
+    if query.is_empty() {
+        return queries;
+    }
+    queries.push(format!("{query} ComfyUI in:readme"));
+    if let Some(prefix) = cjk_prefix(query, 2) {
+        if prefix != query {
+            let candidate = format!("{prefix} ComfyUI in:readme");
+            if !queries.iter().any(|existing| existing == &candidate) {
+                queries.push(candidate);
+            }
+        }
+    }
+    queries
+}
+
+fn cjk_prefix(query: &str, count: usize) -> Option<String> {
+    let prefix: String = query.chars().filter(|c| is_cjk(*c)).take(count).collect();
+    (prefix.chars().count() == count).then_some(prefix)
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -1099,6 +1150,32 @@ mod tests {
         std::fs::remove_file(comfy.join("main.py")).unwrap();
         std::fs::remove_dir(comfy).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn fallback_queries_cover_chinese_node_names_via_readme_search() {
+        assert_eq!(
+            fallback_search_queries("孤海注释"),
+            vec![
+                "孤海注释 ComfyUI in:readme".to_owned(),
+                "孤海 ComfyUI in:readme".to_owned(),
+            ]
+        );
+        assert_eq!(
+            fallback_search_queries("impact pack"),
+            vec!["impact pack ComfyUI in:readme".to_owned()]
+        );
+        assert!(fallback_search_queries("  ").is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires access to public plugin services"]
+    async fn live_plugin_search_finds_chinese_node_name() {
+        let (repos, errors) = search_repositories("孤海注释").await;
+        println!("{} repos, errors: {:?}", repos.len(), errors);
+        assert!(repos
+            .iter()
+            .any(|repo| repo.url.contains("Goohaitools-comfyui")));
     }
 
     #[test]

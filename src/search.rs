@@ -1,3 +1,4 @@
+use percent_encoding::percent_decode_str;
 use reqwest::{Client, Url};
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -1275,6 +1276,67 @@ pub fn repository_query(query: &str) -> String {
     }
 }
 
+fn decode_url_segment(segment: &str) -> String {
+    percent_decode_str(segment).decode_utf8_lossy().into_owned()
+}
+
+/// 根据直链或 Hugging Face 文件链接构造下载条目（用于工作流节点标注的模型下载地址）。
+pub fn model_file_from_url(input: &str) -> Result<ModelFile, String> {
+    let url = Url::parse(input.trim()).map_err(|_| "链接格式无效")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("链接需使用 HTTP 或 HTTPS".into());
+    }
+    let source = source_for_host(url.host_str());
+    let segments: Vec<String> = url
+        .path_segments()
+        .map(|segments| {
+            segments
+                .filter(|segment| !segment.is_empty())
+                .map(decode_url_segment)
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(filename) = segments.last().cloned() else {
+        return Err("链接缺少文件名".into());
+    };
+    if filename.trim().is_empty() {
+        return Err("链接缺少文件名".into());
+    }
+    let (repository, path) = if source == Source::HuggingFace
+        && segments.len() >= 5
+        && matches!(segments[2].as_str(), "resolve" | "blob")
+    {
+        (
+            format!("{}/{}", segments[0], segments[1]),
+            segments[4..].join("/"),
+        )
+    } else if source == Source::HuggingFace && segments.len() >= 2 {
+        (format!("{}/{}", segments[0], segments[1]), filename.clone())
+    } else {
+        (
+            url.host_str().unwrap_or("直链").to_owned(),
+            filename.clone(),
+        )
+    };
+    let model = repository
+        .rsplit('/')
+        .next()
+        .unwrap_or(&repository)
+        .to_owned();
+    Ok(ModelFile {
+        source,
+        model,
+        repository,
+        path,
+        size: None,
+        sha256: None,
+        downloads: 0,
+        url: url.into(),
+        relevance: 100,
+        target_subdir: None,
+    })
+}
+
 /// 从 Hugging Face 链接中提取 `owner/repo`，忽略数据集、文档等非模型页面。
 pub fn parse_hf_repo_id(url: &str) -> Option<String> {
     const RESERVED_OWNERS: &[&str] = &[
@@ -1637,6 +1699,28 @@ mod tests {
         assert_eq!(weight_filename("flux lora"), None);
         assert_eq!(weight_filename("model.txt"), None);
         assert_eq!(weight_filename("https://example.com/a.gguf"), None);
+    }
+
+    #[test]
+    fn builds_model_files_from_direct_and_huggingface_urls() {
+        let hf = model_file_from_url(
+            "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/krea2_turbo_fp8_scaled.safetensors",
+        )
+        .unwrap();
+        assert_eq!(hf.source, Source::HuggingFace);
+        assert_eq!(hf.repository, "Comfy-Org/Krea-2");
+        assert_eq!(hf.model, "Krea-2");
+        assert_eq!(
+            hf.path,
+            "diffusion_models/krea2_turbo_fp8_scaled.safetensors"
+        );
+        let direct = model_file_from_url("https://example.com/files/a%20b.safetensors").unwrap();
+        assert_eq!(direct.source, Source::Direct);
+        assert_eq!(direct.repository, "example.com");
+        assert_eq!(direct.path, "a b.safetensors");
+        assert!(model_file_from_url("ftp://example.com/a.safetensors").is_err());
+        assert!(model_file_from_url("https://example.com/").is_err());
+        assert!(model_file_from_url("not a url").is_err());
     }
 
     #[test]

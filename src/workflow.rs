@@ -37,6 +37,8 @@ pub struct ModelDependency {
     pub kind: DependencyKind,
     pub name: String,
     pub node_type: String,
+    /// 节点 `properties.models` 中标注的官方下载地址。
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +115,7 @@ fn parse_ui_workflow(nodes: &[serde_json::Value]) -> WorkflowReport {
     let mut models = Vec::new();
     let mut custom_nodes = Vec::new();
     let mut warnings = Vec::new();
+    let mut annotation_nodes = Vec::new();
     let mut seen_models = HashSet::new();
     let mut seen_nodes = HashSet::new();
     for node in nodes {
@@ -123,9 +126,17 @@ fn parse_ui_workflow(nodes: &[serde_json::Value]) -> WorkflowReport {
         if node_type.is_empty() || frontend_only(node_type) {
             continue;
         }
-        if !core_node(node_type) && seen_nodes.insert(node_type.to_owned()) {
-            let repo = node
-                .get("properties")
+        let properties = node.get("properties");
+        if annotation_node(node_type, properties) {
+            if !annotation_nodes.iter().any(|name| name == node_type) {
+                annotation_nodes.push(node_type.to_owned());
+            }
+            continue;
+        }
+        if !core_node_with_properties(node_type, properties)
+            && seen_nodes.insert(node_type.to_owned())
+        {
+            let repo = properties
                 .and_then(|properties| properties.get("aux_id"))
                 .and_then(|value| value.as_str())
                 .map(str::trim)
@@ -162,6 +173,13 @@ fn parse_ui_workflow(nodes: &[serde_json::Value]) -> WorkflowReport {
             }
             _ => {}
         }
+    }
+    attach_model_urls(nodes, &mut models);
+    if !annotation_nodes.is_empty() {
+        warnings.push(format!(
+            "已忽略注释/前端节点：{}（无需安装插件）",
+            annotation_nodes.join("、")
+        ));
     }
     if models.is_empty() && custom_nodes.is_empty() && nodes.is_empty() {
         warnings.push("工作流中没有节点".into());
@@ -230,6 +248,7 @@ fn collect_model_strings(
                         kind,
                         name,
                         node_type: node_type.to_owned(),
+                        url: None,
                     });
                 }
             }
@@ -352,6 +371,78 @@ fn core_node(node_type: &str) -> bool {
     CORE_NODES.contains(&node_type)
 }
 
+fn core_node_with_properties(node_type: &str, properties: Option<&serde_json::Value>) -> bool {
+    core_node(node_type)
+        || properties
+            .and_then(|properties| properties.get("cnr_id"))
+            .and_then(|value| value.as_str())
+            .is_some_and(|id| id.eq_ignore_ascii_case("comfy-core"))
+}
+
+/// 识别工作流中的注释/说明节点（如第三方前端 JS 注释节点），无需安装后端插件。
+fn annotation_node(node_type: &str, properties: Option<&serde_json::Value>) -> bool {
+    if node_type.ends_with("注释") {
+        return true;
+    }
+    let Some(properties) = properties.and_then(|value| value.as_object()) else {
+        return false;
+    };
+    let has_text = properties
+        .get("text")
+        .and_then(|value| value.as_str())
+        .is_some();
+    let has_style = [
+        "backgroundColor",
+        "fontSize",
+        "fontColor",
+        "borderRadius",
+        "textAlign",
+        "lineHeight",
+        "padding",
+        "backgroundAlpha",
+    ]
+    .iter()
+    .any(|key| properties.contains_key(*key));
+    has_text && has_style
+}
+
+fn attach_model_urls(nodes: &[serde_json::Value], models: &mut [ModelDependency]) {
+    let mut urls = std::collections::HashMap::new();
+    for node in nodes {
+        let Some(entries) = node
+            .get("properties")
+            .and_then(|properties| properties.get("models"))
+            .and_then(|value| value.as_array())
+        else {
+            continue;
+        };
+        for entry in entries {
+            let Some(name) = entry.get("name").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let Some(url) = entry.get("url").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let url = url.trim();
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                continue;
+            }
+            let key = name.trim().replace('\\', "/").to_ascii_lowercase();
+            if !key.is_empty() {
+                urls.entry(key).or_insert_with(|| url.to_owned());
+            }
+        }
+    }
+    if urls.is_empty() {
+        return;
+    }
+    for model in models {
+        let key = model.name.trim().replace('\\', "/").to_ascii_lowercase();
+        let basename = key.rsplit('/').next().unwrap_or(&key).to_owned();
+        model.url = urls.get(&key).or_else(|| urls.get(&basename)).cloned();
+    }
+}
+
 /// ComfyUI 内置节点类型；未列出的类型按自定义节点提示（启发式，可能包含新增内置节点）。
 const CORE_NODES: &[&str] = &[
     "KSampler",
@@ -433,6 +524,7 @@ const CORE_NODES: &[&str] = &[
     "ConditioningToMask",
     "SaveLatent",
     "PreviewAny",
+    "ResolutionSelector",
 ];
 
 /// 配置了 ComfyUI 目录或额外模型目录时扫描本地依赖，用于标记缺失。
@@ -823,6 +915,7 @@ fn alnum_lower(value: &str) -> String {
 pub enum WorkflowAction {
     SearchModel,
     SearchNode,
+    DownloadModel,
 }
 
 #[derive(Default)]
@@ -839,6 +932,10 @@ pub struct WorkflowUi {
 }
 
 impl WorkflowUi {
+    pub fn notify(&mut self, message: impl Into<String>) {
+        self.message = Some(message.into());
+    }
+
     pub fn load_text(&mut self, text: String, source: Option<String>) {
         if text.len() > 4 * 1024 * 1024 {
             self.report = Some(Err("工作流文件过大（超过 4 MB）".into()));
@@ -1224,6 +1321,13 @@ fn workflow_report_ui(
                             if ui.button("搜索模型").clicked() {
                                 action = Some((WorkflowAction::SearchModel, model.name.clone()));
                             }
+                            if status != LocalStatus::Found {
+                                if let Some(url) = &model.url {
+                                    if ui.button("直接下载").clicked() {
+                                        action = Some((WorkflowAction::DownloadModel, url.clone()));
+                                    }
+                                }
+                            }
                             status_label(ui, status, dark);
                         });
                     });
@@ -1404,6 +1508,28 @@ mod tests {
             report.custom_nodes[0].repo.as_deref(),
             Some("ltdrdata/ComfyUI-Impact-Pack")
         );
+    }
+
+    #[test]
+    fn ignores_annotation_nodes_and_collects_model_download_urls() {
+        let json = r##"{
+            "nodes": [
+                {"id": 1, "type": "UNETLoader", "properties": {"cnr_id": "comfy-core", "models": [{"name": "model.safetensors", "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/model.safetensors"}]}, "widgets_values": ["model.safetensors"]},
+                {"id": 2, "type": "ResolutionSelector", "properties": {"cnr_id": "comfy-core"}, "widgets_values": ["3:4", 2, 8]},
+                {"id": 3, "type": "孤海注释", "properties": {"text": "hello", "backgroundColor": "#1B4669", "fontSize": 200, "borderRadius": 300}, "widgets_values": null}
+            ]
+        }"##;
+        let report = parse_workflow(json).unwrap();
+        assert!(report.custom_nodes.is_empty(), "{:?}", report.custom_nodes);
+        assert_eq!(report.models.len(), 1);
+        assert_eq!(
+            report.models[0].url.as_deref(),
+            Some("https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/model.safetensors")
+        );
+        assert!(report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("孤海注释")));
     }
 
     #[test]

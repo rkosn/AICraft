@@ -265,6 +265,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 搜索输入提示“关键词或 GitHub / GitLab 仓库地址”，右侧“搜索”按钮。
 - 输入 GitHub/GitLab HTTPS 仓库地址或 `git clone <url>` 时，不请求搜索接口，直接生成一条“手动输入的仓库”结果。
 - 关键词搜索：并发请求 GitHub `GET https://api.github.com/search/repositories?q=<q> ComfyUI&per_page=20` 与 GitLab `GET https://gitlab.com/api/v4/projects?search=<q>&simple=true&per_page=20`，合并结果，单个来源失败以“；”合并报错。
+- 搜索兜底：当 GitHub 与 GitLab 均无结果且 GitHub 请求成功时，依次用 `<q> ComfyUI in:readme`（README 全文检索）重试；若关键词含中文（CJK 字符）且去重后不同，再尝试取前两个汉字拼成 `<前2字> ComfyUI in:readme`，首个非空结果即采用（例如中文前端节点名“孤海注释”可搜到 `goohai/Goohaitools-comfyui`）。兜底请求失败或仍为空时静默保持空结果。
 - 模型文件名搜索增强：当关键词是单个权重文件名（`.safetensors`、`.ckpt`、`.pt`、`.pth`、`.bin`、`.gguf`、`.onnx`、`.sft`）时，各平台仓库搜索使用去掉扩展名的名称（如 `realism_engine_krea2_v2.safetensors` → `realism_engine_krea2_v2`）；Hugging Face 还会通过必应 RSS 搜索 `"<文件名>" site:huggingface.co` 发现包含该文件的仓库（最多 8 个，8 秒超时），再通过 HF API 读取这些仓库的权重文件。必应搜索失败或不可达时自动忽略，不影响按仓库名的搜索结果。
 - 结果表格列：仓库（含简介）、操作；每行提供“安装插件”与“打开链接”（浏览器打开仓库页）。
 - 搜索进行中隐藏底部“插件任务日志”面板，结果列表填满剩余高度；搜索结束显示“找到 N 个仓库”。
@@ -385,7 +386,8 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 支持两种 ComfyUI 工作流格式：
   - UI 格式：顶层包含 `nodes` 数组，读取每个节点的 `type`、`widgets_values`（数组、对象或字符串）与 `properties.aux_id`；
   - API 格式：顶层为节点对象映射，每个节点含 `class_type` 与 `inputs`。
-- 忽略前端专用节点（Note、MarkdownNote、Reroute、PrimitiveNode、GetNode、SetNode）；未列入内置节点表（`CORE_NODES`）的节点类型视为自定义节点依赖并去重，`properties.aux_id` 归一化为 `owner/repo` 仓库提示。
+- 忽略前端专用节点（Note、MarkdownNote、Reroute、PrimitiveNode、GetNode、SetNode）；同时忽略注释/说明节点（类型以“注释”结尾，或 `properties` 同时包含 `text` 与 `backgroundColor`/`fontSize` 等样式键，如第三方前端 JS 注释节点“孤海注释”），并在警告中提示“已忽略注释/前端节点：…（无需安装插件）”。
+- 未列入内置节点表（`CORE_NODES`）且 `properties.cnr_id` 不为 `comfy-core` 的节点类型视为自定义节点依赖并去重，`properties.aux_id` 归一化为 `owner/repo` 仓库提示；`ResolutionSelector` 等已加入内置节点表，`properties.cnr_id == "comfy-core"` 的节点也会被识别为核心节点。
 - 模型文件引用识别：文件名以 `.safetensors`、`.ckpt`、`.pt`、`.pth`、`.bin`、`.gguf`、`.onnx`、`.sft` 结尾，且不含 URL、空白或控制字符、长度不超过 260。
 - 依赖类型推断：优先按输入键名（`ckpt_name`→Checkpoint、`lora_name`→LoRA、`vae_name`→VAE、`clip_name*`/`clip_vision*`→CLIP、`unet_name`/`diffusion_model*`→UNET、`control_net_name*`→ControlNet、`upscale_model*`→Upscale），否则按节点类型关键词推断，默认“其他模型”；同一（类型，文件名）去重。
 - 嵌套数组/对象中的模型引用同样会被收集。
@@ -404,6 +406,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 #### 4.5.4 一键补齐
 
 - 每个模型依赖提供“搜索模型”按钮：切到“模型解析”页并以该模型文件名发起搜索；
+- 若工作流节点 `properties.models` 中带有模型下载链接，解析时按文件名（忽略大小写，匹配完整名称或路径末段）关联到模型依赖；本地未找到（状态不是“已找到”）时额外显示“直接下载”按钮，点击后解析链接（支持 Hugging Face `/resolve/`、`/blob/` 链接与通用 http(s) 直链）并加入下载队列，切换到“下载管理”页；链接无效时在页面提示错误；
 - 每个自定义节点依赖提供“搜索插件”按钮：切到“ComfyUI 插件”页并以仓库提示（无则节点类型）发起插件搜索；
 - 用户可在搜索结果中直接加入下载队列或安装插件完成补齐。
 
@@ -427,6 +430,8 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | 校验请求 | 超时 12 秒，见 4.4.3 |
 | 更新检查 | `https://api.github.com/repos/rkosn/AICraft/releases/latest`（超时 10 秒） |
 | 文件名搜索 | `https://www.bing.com/search?format=rss&q="<文件名>" site:huggingface.co`（超时 8 秒，仅 Hugging Face 文件名查询使用） |
+| 插件搜索 | GitHub `https://api.github.com/search/repositories` 与 GitLab `https://gitlab.com/api/v4/projects`；无结果时 GitHub 依次回退 `<q> ComfyUI in:readme` 与中文前 2 字 `<前缀> ComfyUI in:readme` |
+| 工作流模型直链 | 使用节点 `properties.models[].url`（Hugging Face 文件页或 http(s) 直链），下载沿用下载引擎与镜像设置 |
 | 下载 | 走系统代理；Git 代理仅作用于 git 子进程 |
 
 ### 5.2 路径与文件名安全
@@ -485,20 +490,20 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 ## 7. 测试与验收
 
-### 7.1 自动化测试分布（当前 194 项通过，3 项忽略）
+### 7.1 自动化测试分布（当前 197 项通过，4 项忽略）
 
 | 模块 | 测试数 | 覆盖重点 |
 | --- | --- | --- |
-| `search.rs` | 11（3 项联网测试忽略） | 链接识别、直链探测、仓库清单/分页、匹配率与排序、Civitai 链接、文件名仓库查询、必应 RSS 仓库链接解析、联网文件名搜索 |
+| `search.rs` | 12（3 项联网测试忽略） | 链接识别、直链探测、仓库清单/分页、匹配率与排序、Civitai 链接、文件名仓库查询、必应 RSS 仓库链接解析、工作流模型直链解析、联网文件名搜索 |
 | `search_ui.rs` | 17 | 平台过滤、选择/复制、浏览目录、结果展示、整仓库全选与保存子目录 |
 | `download.rs` | 66 | 状态/重试、单连接续传、分段与合并、HTML/JSON 校验、落盘回滚、冲突（含同来源）、历史恢复、自动恢复（含无效来源跳过）、限速、镜像回退、失败分类、队列导入导出、测试历史隔离、筛选/排序/框选、固定表头、空目录清理、URL 改写、UA |
-| `plugins.rs` | 13 | 仓库校验、搜索地址、安装/更新命令、取消、代理、输出与失败归纳、已安装扫描 |
+| `plugins.rs` | 15（1 项联网测试忽略） | 仓库校验、搜索地址、中文插件名 README 兜底查询、安装/更新命令、取消、代理、输出与失败归纳、已安装扫描、联网中文节点名搜索 |
 | `credentials.rs` | 8 | v2 往返与篡改检测、v1 升级、Git 代理迁移、清除文件、校验端点与状态标签、DPAPI 探测测试 |
 | `settings.rs` | 14 | 默认值、校验（含限速钳制）、列宽迁移、Git 代理校验、共享模型目录规范化、日志追加 |
 | `lib.rs` | 45 | 页面、凭据交互、插件页状态、设置卡片、日志查看、并发下拉框交互等 |
 | `window.rs` | 4 | 工作区居中与边界钳制 |
 | `theme.rs` | 2 | 亮暗主题表面区分 |
-| `workflow.rs` | 13 | UI/API 工作流解析、模型分类与去重、自定义节点与仓库提示、本地 models/custom_nodes 扫描、Python 标识符匹配、额外模型目录与 `extra_model_paths.yaml` 解析、后台扫描、依赖列表滚动、文件加载校验 |
+| `workflow.rs` | 14 | UI/API 工作流解析、模型分类与去重、自定义节点与仓库提示、注释/前端节点忽略、`cnr_id` 核心节点识别、`properties.models` 下载链接关联、本地 models/custom_nodes 扫描、Python 标识符匹配、额外模型目录与 `extra_model_paths.yaml` 解析、后台扫描、依赖列表滚动、文件加载校验 |
 | `update.rs` | 2 | 版本号比较、GitHub Releases 响应解析与回退 |
 | `tests/release_naming.rs` | 2 | 发布可执行文件、压缩包与版本文档命名一致性；GitHub Actions CI/Release 工作流配置 |
 
@@ -522,7 +527,9 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - Hugging Face 私有/受限仓库需有效令牌；下载走系统代理。
 - 开启“自动恢复未完成任务”时重启后会自动续传；若服务器 ETag 变化或分段清单不匹配，则回退从头下载。关闭该设置时需用户手动继续。
 - 插件依赖仅支持 `requirements.txt`，不识别其他依赖清单。
-- 工作流依赖识别基于节点类型、输入键名与文件扩展名启发式判断；新增内置节点或非标准加载器可能被误报为自定义节点或“其他模型”，需人工确认。
+- 工作流依赖识别基于节点类型、输入键名、文件扩展名与 `properties.cnr_id` 启发式判断；未带 `cnr_id` 的新增内置节点或非标准加载器仍可能被误报为自定义节点或“其他模型”，需人工确认。
+- 模型直链仅在 `properties.models` 的名称与节点控件文件名一致（忽略大小写/路径）时关联；名称不一致时仍可手动“搜索模型”。
+- 插件搜索兜底依赖 GitHub README 全文检索；未认证搜索接口有速率限制（约 10 次/分钟），频繁搜索时兜底可能被限流并静默返回空结果。
 - 自动更新检查仅提示新版本并打开发布页，不自动下载或安装更新。
 - 下载限速为平均速率节流，实际速度可能因分块并行与网络抖动略有偏差。
 - 文件名搜索依赖必应 RSS 发现“仓库名与文件名不同”的 Hugging Face 仓库；若必应不可达或被限流，仅能按去掉扩展名后的仓库名搜索。
@@ -542,3 +549,4 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - v0.1.1 更新：整仓库下载按仓库名与相对目录保存，支持辅助文件勾选并在删除/取消后清理空子目录；`.json` 辅助文件允许保存，HTML 始终拦截且权重伪装 JSON 仍拦截；下载列表表头固定；设置页改为两列卡片布局；可执行文件与压缩包统一命名为 `Aicraft`。
 - v0.2.0 更新：新增“工作流依赖”页（解析 ComfyUI UI/API 工作流、检查本地模型与自定义节点缺失、跳转搜索补齐）；下载可靠性增强（单任务限速、自动恢复未完成任务、Hugging Face 镜像自动回退、失败原因分类、同来源重复检测、队列导入导出）；新增 GitHub Actions CI/Release 自动构建与发布、启动时检查新版本；设置项新增 `speed_limit_kbps`、`auto_resume`、`mirror_fallback`、`check_updates`、`extra_model_paths`。
 - v0.2.0 修复：工作流依赖的本地扫描改为后台线程，打开页面不再卡顿；支持 `extra_model_paths.yaml`、共享模型目录设置与符号链接/联接点以识别共享模型目录；自动恢复仅处理带有效 http(s) 来源的任务；测试不再写入真实 `%LOCALAPPDATA%\AICraft\tasks.json`；模型文件名搜索按去掉扩展名的仓库名检索，并通过必应 RSS 发现包含同名文件的 Hugging Face 仓库。
+- v0.2.0 修复：工作流解析忽略第三方前端注释节点（如“孤海注释”）并在警告中说明无需安装插件；通过 `properties.cnr_id == "comfy-core"` 与补充 `ResolutionSelector` 内置节点识别核心节点；读取 `properties.models` 中的下载链接为缺失模型提供“直接下载”按钮；插件搜索无结果时通过 GitHub README 全文检索及中文前缀兜底，可搜到“孤海注释”所属插件 `goohai/Goohaitools-comfyui`。
