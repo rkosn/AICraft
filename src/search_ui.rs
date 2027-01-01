@@ -130,6 +130,21 @@ pub struct SearchUi {
 }
 
 impl SearchUi {
+    /// 由其他页面（例如工作流依赖页）带入关键词并立即发起搜索。
+    pub fn search_for(
+        &mut self,
+        query: &str,
+        settings: &crate::settings::Settings,
+        credentials: &crate::search::Credentials,
+    ) {
+        let query = query.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.query = query.clone();
+        self.submit_query(query, settings, credentials);
+    }
+
     fn submit(
         &mut self,
         settings: &crate::settings::Settings,

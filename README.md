@@ -5,9 +5,11 @@
 ## 功能
 
 - **模型解析与搜索**：支持 Hugging Face、魔塔（ModelScope）、Civitai 链接解析与关键词搜索，也支持 `owner/repo` 仓库浏览和整仓库勾选下载。
-- **下载管理**：队列并发、断点续传、分块并行、暂停/继续/取消、自动重试、SHA-256 校验、冲突处理与任务历史恢复。
+- **工作流依赖解析**：拖入或粘贴 ComfyUI 工作流 JSON，自动识别模型、VAE、LoRA、CLIP、UNET、ControlNet、放大模型与自定义节点；配置 ComfyUI 目录后可检查本地缺失，并一键跳转搜索模型或插件补齐。
+- **下载管理**：队列并发、断点续传、分块并行、暂停/继续/取消、自动重试、SHA-256 校验、冲突处理与任务历史恢复；支持单任务限速、启动自动恢复未完成任务、Hugging Face 镜像失败自动回退、失败原因分类、重复来源检测与队列 JSON 导入导出。
 - **ComfyUI 插件管理**：搜索、安装、更新、卸载自定义节点，并按需安装 `requirements.txt` 依赖。
-- **设置与凭据**：保存目录、搜索平台、并发数、代理与访问凭据；凭据通过 Windows DPAPI 加密保存在本机。
+- **设置与凭据**：保存目录、搜索平台、并发数、限速、自动恢复、镜像回退、更新检查、代理与访问凭据；凭据通过 Windows DPAPI 加密保存在本机。
+- **更新检查**：启动时检查 GitHub Releases 新版本并在侧栏提示，可点击打开发布页。
 
 ## 运行
 
@@ -26,10 +28,15 @@ cargo build --release
 生成 Windows 发布包：
 
 ```powershell
-.\scripts\package-windows.ps1 -Version 0.1.1
+.\scripts\package-windows.ps1 -Version 0.2.0
 ```
 
 产物输出到 `target\packages\Aicraft-<版本>-windows-x64.zip`。
+
+## 发布自动化
+
+- `.github/workflows/ci.yml`：推送与合并请求时在 `windows-latest` 上运行 `cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`。
+- `.github/workflows/release.yml`：推送与 `Cargo.toml` 版本一致的 `v*` 标签时校验版本、运行检查与测试、调用打包脚本，并创建 GitHub Release 上传 `Aicraft-<版本>-windows-x64.zip`。
 
 ## 本地数据
 
@@ -42,6 +49,7 @@ cargo build --release
 ## 目录结构
 
 - `src/`：应用源码
-- `tests/`：发布命名等集成测试
+- `tests/`：发布命名与工作流配置等集成测试
 - `scripts/`：Windows 打包脚本与使用说明
+- `.github/workflows/`：GitHub Actions CI 与 Release 工作流
 - `build.rs`、`aiji.png`：Windows 图标与应用图标

@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档用途 | 描述 AICraft 当前已实现的功能行为，作为维护、测试与验收依据 |
-| 功能基线 | AICraft v0.1.1（Windows x64） |
+| 功能基线 | AICraft v0.2.0（Windows x64） |
 | 技术栈 | Rust 2021、eframe/egui 0.31（glow）、Tokio、reqwest（rustls） |
 | 目标平台 | Windows 10/11 x64，中文界面 |
-| 文档状态 | v2.1 定稿（与当前代码实现一致，2027-01-01） |
+| 文档状态 | v2.2 定稿（与当前代码实现一致，2027-01-01） |
 
 ---
 
@@ -14,21 +14,25 @@
 
 ### 1.1 产品目标
 
-AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心解决三件事：
+AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心解决四件事：
 
 1. **模型获取**：从 Hugging Face、魔塔（ModelScope）、Civitai 或通用直链解析模型仓库/文件，浏览并下载模型文件。
 2. **模型发现**：按关键词同时搜索多个平台的模型仓库，自动定位仓库中最匹配的权重文件。
 3. **ComfyUI 扩展管理**：搜索、安装、更新、卸载 ComfyUI 自定义节点，并按需安装其 Python 依赖。
+4. **工作流依赖补齐**：解析 ComfyUI 工作流 JSON，找出缺失的模型、VAE、LoRA 与自定义节点，并跳转搜索/下载补齐。
 
 ### 1.2 核心能力
 
-- 四页面桌面应用：**模型解析、下载任务、ComfyUI 插件、设置**。
+- 五页面桌面应用：**模型解析、工作流依赖、下载任务、ComfyUI 插件、设置**。
 - 三平台链接解析 + 通用直链；关键词搜索与 `owner/repo` 仓库浏览（支持整仓库勾选并保留仓库内相对目录）。
+- ComfyUI 工作流依赖解析：支持拖入/粘贴 UI 与 API 格式工作流 JSON，识别 Checkpoint、LoRA、VAE、CLIP、UNET、ControlNet、放大模型与自定义节点；配置 ComfyUI 目录后扫描本地 `models` 与 `custom_nodes` 标记已找到/缺失，并可跳转模型搜索或插件搜索。
 - 下载队列（并发 1–8）、单连接断点续传与分块并行（最多 32 连接）、暂停/继续/取消/自动重试。
+- 下载可靠性增强：单任务限速（KB/s）、Hugging Face 官网/镜像失败自动回退、失败原因分类、同来源/同模型重复检测、下载队列 JSON 导入导出；启动时按设置自动恢复上次未完成任务（默认开启）。
 - 大小校验、HTML 错误页拦截与权重伪装 JSON 拦截（`.json` 辅助文件允许保存）、可选 SHA-256 校验、原子落盘与失败回滚。
-- 任务历史跨重启保存，重启后未完成任务标记为“已中断”，不自动恢复。
+- 任务历史跨重启保存；重启后未完成任务标记为“已中断”，开启“自动恢复未完成任务”时启动后自动重新入队续传。
 - ComfyUI 插件的 Git 安装/更新/卸载与 pip 依赖安装，操作可取消。
 - 访问凭据与 Git 代理以 Windows DPAPI（当前用户作用域）加密保存于本机；日志和任务历史不写入凭据。
+- 启动时检查 GitHub Releases 新版本并在侧栏提示，可点击打开发布页；可通过设置关闭。
 
 ### 1.3 非目标（明确不做）
 
@@ -59,10 +63,12 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | `src/theme.rs` | 亮/暗主题配色与语义色 |
 | `src/search.rs` | 输入识别、平台接口、仓库文件清单、权重筛选、匹配率与排序 |
 | `src/search_ui.rs` | 模型解析/搜索页交互、结果表格、浏览模式 |
-| `src/download.rs` | 下载队列、重试、单连接/分块传输、校验落盘、冲突处理、历史、任务页 UI |
+| `src/workflow.rs` | ComfyUI 工作流 JSON 解析、本地依赖扫描、工作流依赖页 UI |
+| `src/download.rs` | 下载队列、重试、单连接/分块传输、限速、镜像回退、校验落盘、冲突处理、队列导入导出、历史、任务页 UI |
 | `src/plugins.rs` | 插件搜索、Git 安装/更新/卸载、pip 依赖、取消、输出解析 |
 | `src/settings.rs` | 设置模型、默认值、校验、读写、日志读写 |
 | `src/credentials.rs` | DPAPI 凭据存储（v1/v2）、旧配置迁移、令牌有效性校验 |
+| `src/update.rs` | GitHub Releases 版本检查与版本号比较 |
 | `build.rs` | 生成应用图标与 Windows 资源 |
 
 ### 2.3 启动流程
@@ -71,8 +77,10 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 2. 加载设置 `settings.json`（缺失或字段缺失时使用默认值并归一化范围）。
 3. 读取 DPAPI 凭据文件；若存在旧版 `settings.json` 中的明文 Git 代理，迁移到加密凭据文件并清除明文。
 4. 读取任务历史 `tasks.json`，把上次退出时处于等待中/下载中/自动重试/已暂停的任务改为“已中断”。
-5. 对非空访问凭据在后台发起有效性校验。
-6. 进入主界面，窗口在显示器工作区内居中显示。
+5. 若设置 `auto_resume` 为真（默认），把“已中断”任务重新置为等待中并调度续传。
+6. 对非空访问凭据在后台发起有效性校验。
+7. 若设置 `check_updates` 为真（默认），在后台请求 GitHub Releases 最新版本。
+8. 进入主界面，窗口在显示器工作区内居中显示。
 
 ---
 
@@ -82,16 +90,17 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 - 标题：`AICraft · AI 工具箱`；默认尺寸 1160×760，最小 900×600；带应用图标。
 - 支持亮色/暗色主题（设置项 `dark`，默认亮色）。
-- 左侧导航固定为四个页面，底部状态栏显示 `AICraft | 下载中 N`（N 为活动任务数）。
+- 左侧导航固定为五个页面，底部状态栏显示 `AICraft | 下载中 N`（N 为活动任务数）；发现新版本时在侧栏底部显示“发现新版本 vX.Y.Z”链接。
 
 ### 3.2 页面导航
 
 | 页面 | 说明 |
 | --- | --- |
 | 模型解析（默认） | 解析链接/仓库标识/关键词，浏览并勾选模型文件加入下载队列 |
-| 下载任务 | 查看、筛选、排序、暂停/继续/取消/删除下载任务 |
+| 工作流依赖 | 粘贴或拖入 ComfyUI 工作流 JSON，列出模型/自定义节点依赖并检查本地缺失，跳转搜索补齐 |
+| 下载任务 | 查看、筛选、排序、暂停/继续/取消/删除下载任务，导入导出队列 |
 | ComfyUI 插件 | 搜索插件，管理已安装插件与依赖，查看任务日志 |
-| 设置 | 保存目录、搜索平台、ComfyUI 环境、并发、访问凭据、外观、日志 |
+| 设置 | 保存目录、搜索平台、ComfyUI 环境、并发、限速、自动恢复、镜像回退、更新检查、访问凭据、外观、日志 |
 
 ---
 
@@ -173,8 +182,9 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 同名或重复任务触发冲突处理弹窗：
   - 本地文件已存在（ExistingFile）；
   - 存在相同目标的活动任务（ActiveTask）；
-  - 存在 SHA-256 一致的相同模型任务（SameModel）。
-- 冲突处理选项：跳过（Skip）、覆盖（Overwrite）、重命名（自动在文件名后追加递增序号）。
+  - 存在 SHA-256 一致的相同模型任务（SameModel）；
+  - 存在相同下载地址的活动任务（SameSource）。
+- 冲突处理选项：跳过（Skip）、覆盖（Overwrite，仅本地文件已存在时提供）、重命名（自动在文件名后追加递增序号）。
 - 下载前检查保存目录可用空间，不足时报错。
 
 #### 4.2.2 并发与任务状态
@@ -189,9 +199,9 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | 下载中 | 正在传输 |
 | 等待自动重试 | 可重试错误后等待下一次重试（最多 3 次） |
 | 已暂停 | 用户暂停，保留临时文件 |
-| 已中断 | 上次退出时未完成，重启后标记，不自动恢复 |
+| 已中断 | 上次退出时未完成，重启后标记；开启自动恢复时自动重新入队 |
 | 已完成 | 下载并校验落盘成功 |
-| 失败 | 不可重试或重试耗尽，显示错误原因 |
+| 失败 | 不可重试或重试耗尽，显示失败分类与错误原因 |
 | 已取消 | 用户取消，已清理临时文件 |
 
 #### 4.2.3 传输引擎
@@ -201,6 +211,9 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 临时文件：`<目标>.part`，ETag/校验标签记录在 `<目标>.part.etag`。
 - 首次请求探测大小与 ETag；续传使用 `Range: bytes=<offset>-` 与 `If-Range: <etag>`；服务器不支持 Range 时从头下载。
 - 可重试错误（网络/超时等）自动重试最多 3 次，退避 `500ms × 重试次数`；HTTP 错误按状态码分类提示（含 HTTP 状态码）。
+- 限速：设置 `speed_limit_kbps` > 0 时，单连接按平均速率节流；分块并行时按线程数均分限速额度；等待期间可响应暂停/取消。
+- 镜像回退：设置 `mirror_fallback` 开启时，重试前在 `huggingface.co` 与 `hf-mirror.com` 之间切换下载地址（仅 HTTPS 且主机为这两者时生效），并写入日志。
+- 失败原因分类（`FailureKind`）：磁盘或写入错误、文件校验失败、内容校验失败、连接或传输超时、权限或凭据问题、资源不存在、触发服务器限流、服务器错误、网络连接错误、其他错误；失败任务行显示“分类：原始错误”。
 - 响应内容类型为 HTML 时一律拒绝；非 `.json` 权重文件遇到 JSON 响应或 JSON 内容时拒绝（提示“下载内容是网页或 JSON，无法作为模型保存”）；`.json` 辅助文件允许保存 JSON 响应与内容。
 
 **分块并行传输**
@@ -223,7 +236,8 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 #### 4.2.4 下载任务页 UI
 
-- 顶部工具栏：全部暂停、全部继续、取消全部（二次确认，提示“取消全部将清理未完成任务的临时文件。”）、清除已完成。
+- 顶部工具栏：全部暂停、全部继续、取消全部（二次确认，提示“取消全部将清理未完成任务的临时文件。”）、清除已完成、导出队列、导入队列。
+- 队列导入导出：导出把未完成（含暂停、中断、失败）任务写为 JSON（`{"version":1,"tasks":[...]}`，每项含 `name`、`url`、`target`、`total`、`sha256`、`chunk_threads`）；导入接受该格式或任务数组，校验 URL 为 http/https、目标为绝对路径、文件名为安全名，跳过与现有任务目标或地址重复的条目，新任务以等待中状态入队并开始调度，完成后提示导入/跳过重复/忽略无效数量。
 - 查找文件输入框；筛选下拉：全部任务、下载中、排队中、已暂停、已完成、失败 / 中断、已取消。
 - 选择与批量操作：全选可见、清除选择、暂停所选、继续所选、删除所选记录；支持表格空白区框选。
 - 任务表格可排序（文件名、已下载大小、总大小、状态、进度、速度等，点击表头切换方向）；表头固定在滚动区域上方，纵向滚动任务行时保持可见，横向滚动时与各列对齐；列宽可拖动并随设置保存（`task_columns`）；支持表格式/卡片式视图偏好（默认表格式）。
@@ -240,7 +254,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 - 历史文件：`%LOCALAPPDATA%\AICraft\tasks.json`，任务状态变化时保存。
 - 持久化字段：`id`、`name`、`url`、`target`、`state`、`received`、`total`、`sha256`、`overwrite`、`chunk_threads`、`error`（速度等运行时字段不保存）。
-- 启动时修正无效/重复任务 ID；未完成状态统一改为“已中断”，等待用户手动点击“继续/重试”。
+- 启动时修正无效/重复任务 ID；未完成状态统一改为“已中断”。设置 `auto_resume` 开启（默认）时，启动后自动把“已中断”任务重新入队续传并写入日志；关闭时等待用户手动点击“继续/重试”。
 - 应用退出时通知下载线程停止并保存历史。
 
 ### FR-03 ComfyUI 插件管理（P0）
@@ -302,6 +316,10 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | `concurrency` | 3 | 1–8；设置页为下拉框，逐项列出 1–8，也可直接输入数字 |
 | `chunk_threads` | 4 | 1–32；设置页下拉框提供 1、2、4、8、16、32 六档 |
 | `hf_mirror` | false | 开启后将 `https://huggingface.co` 下载地址改写为 `https://hf-mirror.com` |
+| `speed_limit_kbps` | 0 | 0–1048576（KB/s），单任务下载限速，0 为不限速 |
+| `auto_resume` | true | 启动时自动恢复“已中断”的下载任务 |
+| `mirror_fallback` | true | Hugging Face 官网/镜像重试时自动切换另一站点 |
+| `check_updates` | true | 启动时检查 GitHub Releases 新版本 |
 | `dark` | false | 亮/暗主题 |
 | `comfy_root` | 空 | 非空时必须存在 `main.py` 或 `ComfyUI/main.py` |
 | `comfy_python` | 空 | 非空时必须指向存在的文件 |
@@ -313,7 +331,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 - `task_columns` 默认：`sort=0`、`descending=false`、`table_view=true`、`size/speed/remaining=true`、`order=[0,1,2]`、`widths=[320,100,120]`、`main_widths=[280,110,260]`；主表列宽范围 48–900，其余列宽 60–600；兼容旧版含选择列的宽度数组与 `location` 别名。
 - 保存方式：校验并归一化后写入 `settings.tmp` 再原子重命名为 `settings.json`；读取时对越界值归一化，非法下载目录回退默认值。
-- “恢复默认设置”仅把表单恢复为默认值并提示“已恢复默认值，请应用并保存以生效”；“应用并保存”校验通过后保存设置，并把当前凭据与 Git 代理一并写入加密凭据文件（凭据写入失败时提示“设置已保存，但 Git 代理凭据保存失败”，设置本身仍已保存），随后同步下载并发、目录、镜像、列偏好等运行状态；校验失败时显示错误信息，不覆盖磁盘上的有效配置。
+- “恢复默认设置”仅把表单恢复为默认值并提示“已恢复默认值，请应用并保存以生效”；“应用并保存”校验通过后保存设置，并把当前凭据与 Git 代理一并写入加密凭据文件（凭据写入失败时提示“设置已保存，但 Git 代理凭据保存失败”，设置本身仍已保存），随后同步下载并发、目录、镜像、限速、镜像回退、列偏好等运行状态；校验失败时显示错误信息，不覆盖磁盘上的有效配置。
 - 输入框中的凭据和 Git 代理在点击“保存凭据”或“应用并保存”前只驻留内存。
 
 #### 4.4.2 访问凭据存储
@@ -345,6 +363,44 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 设置页显示日志路径，提供“打开日志目录”和“查看最近日志”（读取文件末尾最多 64 KiB）。
 - 日志记录关键动作（启动、插件安装/更新/下载等），不写入令牌、密码等敏感信息。
 
+#### 4.4.5 更新检查
+
+- 设置 `check_updates` 开启时，启动后在后台请求 `GET https://api.github.com/repos/rkosn/AICraft/releases/latest`（10 秒超时、浏览器 UA）。
+- 解析 `tag_name` 与 `html_url`，把版本号按 `major.minor.patch` 与当前 `CARGO_PKG_VERSION` 比较；远端更新时在侧栏底部显示“发现新版本 vX.Y.Z”，点击用系统浏览器打开发布页。
+- 检查失败只写入日志，不打断使用；`check_updates` 关闭时不发起请求。
+
+### FR-05 ComfyUI 工作流依赖解析（P0）
+
+#### 4.5.1 输入方式
+
+- “工作流依赖”页提供 JSON 多行输入框、“解析工作流”与“清空”按钮。
+- 支持把 `.json` 文件拖入窗口：自动读取并解析，成功时切换到“工作流依赖”页；仅支持 `.json`，文件超过 4 MB 时提示“工作流文件过大（超过 4 MB）”。
+- 解析结果顶部显示来源文件名、工作流格式（UI 工作流 / API 工作流）与依赖统计；解析失败显示具体原因。
+
+#### 4.5.2 解析规则
+
+- 支持两种 ComfyUI 工作流格式：
+  - UI 格式：顶层包含 `nodes` 数组，读取每个节点的 `type`、`widgets_values`（数组、对象或字符串）与 `properties.aux_id`；
+  - API 格式：顶层为节点对象映射，每个节点含 `class_type` 与 `inputs`。
+- 忽略前端专用节点（Note、MarkdownNote、Reroute、PrimitiveNode、GetNode、SetNode）；未列入内置节点表（`CORE_NODES`）的节点类型视为自定义节点依赖并去重，`properties.aux_id` 归一化为 `owner/repo` 仓库提示。
+- 模型文件引用识别：文件名以 `.safetensors`、`.ckpt`、`.pt`、`.pth`、`.bin`、`.gguf`、`.onnx`、`.sft` 结尾，且不含 URL、空白或控制字符、长度不超过 260。
+- 依赖类型推断：优先按输入键名（`ckpt_name`→Checkpoint、`lora_name`→LoRA、`vae_name`→VAE、`clip_name*`/`clip_vision*`→CLIP、`unet_name`/`diffusion_model*`→UNET、`control_net_name*`→ControlNet、`upscale_model*`→Upscale），否则按节点类型关键词推断，默认“其他模型”；同一（类型，文件名）去重。
+- 嵌套数组/对象中的模型引用同样会被收集。
+
+#### 4.5.3 本地依赖检查
+
+- 设置中配置了有效 ComfyUI 目录时，扫描 `<ComfyUI>/models`（最多 8 层、最多 50,000 个文件）与 `<ComfyUI>/custom_nodes`：
+  - 模型按相对路径或文件名（忽略大小写）匹配，标记“本地已找到 / 本地缺失”；
+  - 自定义节点优先匹配 `custom_nodes` 下 Python 源码中的标识符（最多 4 层、单文件 512 KB），并辅以目录名匹配；无 Python 源码时按节点类型关键词匹配目录名。
+- 未配置 ComfyUI 目录时状态显示“未检查”，并提示“未配置 ComfyUI 目录：仅列出依赖，不检查本地是否已有文件”；配置目录无效时给出警告。“重新检查”按钮可刷新本地扫描。
+- 汇总条显示本地缺失的模型与节点数量。
+
+#### 4.5.4 一键补齐
+
+- 每个模型依赖提供“搜索模型”按钮：切到“模型解析”页并以该模型文件名发起搜索；
+- 每个自定义节点依赖提供“搜索插件”按钮：切到“ComfyUI 插件”页并以仓库提示（无则节点类型）发起插件搜索；
+- 用户可在搜索结果中直接加入下载队列或安装插件完成补齐。
+
 ---
 
 ## 5. 关键规则与常量速查
@@ -361,8 +417,9 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | 魔塔文件清单 | `https://www.modelscope.cn/api/v1/models/{owner}/{repo}/repo/files?Revision=...&Recursive=true` |
 | 魔塔下载 | `https://modelscope.cn/api/v1/models/{owner}/{repo}/repo?Revision=...&FilePath=...` |
 | Civitai 下载 | 主机改写为 `civitai.red` / `www.civitai.red`，可附 `token` |
-| HF 镜像 | 开启 `hf_mirror` 时 `huggingface.co` → `hf-mirror.com` |
+| HF 镜像 | 开启 `hf_mirror` 时 `huggingface.co` → `hf-mirror.com`；开启 `mirror_fallback` 时重试自动在两站点间切换 |
 | 校验请求 | 超时 12 秒，见 4.4.3 |
+| 更新检查 | `https://api.github.com/repos/rkosn/AICraft/releases/latest`（超时 10 秒） |
 | 下载 | 走系统代理；Git 代理仅作用于 git 子进程 |
 
 ### 5.2 路径与文件名安全
@@ -397,7 +454,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 ### 5.5 持久化数据项
 
-- `Settings`：`search_huggingface`、`search_modelscope`、`search_civitai`、`search_priority`、`task_columns`、`installed_widths`、`directory`、`concurrency`、`chunk_threads`、`hf_mirror`、`dark`、`comfy_root`、`comfy_python`、`auto_install_comfy_dependencies`、`git_proxy_enabled`（`git_proxy` 解密后仅驻留内存，不写入 JSON）。
+- `Settings`：`search_huggingface`、`search_modelscope`、`search_civitai`、`search_priority`、`task_columns`、`installed_widths`、`directory`、`concurrency`、`chunk_threads`、`hf_mirror`、`speed_limit_kbps`、`auto_resume`、`mirror_fallback`、`check_updates`、`dark`、`comfy_root`、`comfy_python`、`auto_install_comfy_dependencies`、`git_proxy_enabled`（`git_proxy` 解密后仅驻留内存，不写入 JSON）。
 - `Task`：见 4.2.5。
 - `StoredSecrets`：`credentials`（三个平台令牌）与 `git_proxy`，整体 DPAPI 加密。
 - 缺失字段用默认值补齐；旧字段自动兼容迁移（如任务列宽、`location` 别名、旧版明文 Git 代理、v1 凭据）。
@@ -412,8 +469,8 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | 响应性 | 搜索、清单解析、下载、校验、哈希、子进程均在后台线程运行，不阻塞 UI；大文件分段合并使用多线程流式复制。 |
 | 性能 | 搜索清单 5 并发；大文件（≥16 MiB 且满足条件）分块并行最多 32 连接；任务页进度刷新有节流（egui 重绘按需）。 |
 | 资源 | 网络响应流式读写，不在内存中缓存整个模型；插件输出保留约 16 KiB；日志与凭据文件读写有界。 |
-| 可靠性 | 下载失败不产生“完成”假象；临时/分段文件可清理；覆盖失败回滚；崩溃/退出后任务历史可恢复为“已中断”；设置与凭据原子写入。 |
-| 安全 | 凭据与 Git 代理以当前用户 DPAPI 加密，绑定应用熵；日志/历史不写敏感信息；仅允许 HTTPS GitHub/GitLab 插件仓库；不执行插件脚本；仅 pip 安装 `requirements.txt`。 |
+| 可靠性 | 下载失败不产生“完成”假象；临时/分段文件可清理；覆盖失败回滚；崩溃/退出后任务历史可恢复为“已中断”，开启自动恢复时启动后自动续传；失败原因分类展示；镜像失败自动回退；队列可导入导出；设置与凭据原子写入。 |
+| 安全 | 凭据与 Git 代理以当前用户 DPAPI 加密，绑定应用熵；日志/历史不写敏感信息；仅允许 HTTPS GitHub/GitLab 插件仓库；不执行插件脚本；仅 pip 安装 `requirements.txt`；工作流文件仅本地解析、不执行其中内容；更新检查只读公开 Release 接口。 |
 | 可维护性 | 搜索、下载、插件、设置、凭据分层；关键规则为纯函数并配有自动化测试。 |
 | 测试 | `cargo test`、`cargo clippy --all-targets`、`cargo fmt -- --check` 通过；真实网络测试默认忽略，发布前人工验收。 |
 
@@ -421,29 +478,31 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 ## 7. 测试与验收
 
-### 7.1 自动化测试分布（当前 166 项通过，2 项忽略）
+### 7.1 自动化测试分布（当前 184 项通过，2 项忽略）
 
 | 模块 | 测试数 | 覆盖重点 |
 | --- | --- | --- |
 | `search.rs` | 8（2 项联网测试忽略） | 链接识别、直链探测、仓库清单/分页、匹配率与排序、Civitai 链接 |
 | `search_ui.rs` | 17 | 平台过滤、选择/复制、浏览目录、结果展示、整仓库全选与保存子目录 |
-| `download.rs` | 58 | 状态/重试、单连接续传、分段与合并、HTML/JSON 校验、落盘回滚、冲突、历史恢复、筛选/排序/框选、固定表头、空目录清理、URL 改写、UA |
+| `download.rs` | 64 | 状态/重试、单连接续传、分段与合并、HTML/JSON 校验、落盘回滚、冲突（含同来源）、历史恢复、自动恢复、限速、镜像回退、失败分类、队列导入导出、筛选/排序/框选、固定表头、空目录清理、URL 改写、UA |
 | `plugins.rs` | 13 | 仓库校验、搜索地址、安装/更新命令、取消、代理、输出与失败归纳、已安装扫描 |
 | `credentials.rs` | 8 | v2 往返与篡改检测、v1 升级、Git 代理迁移、清除文件、校验端点与状态标签、DPAPI 探测测试 |
-| `settings.rs` | 12 | 默认值、校验、列宽迁移、Git 代理校验、日志追加 |
+| `settings.rs` | 13 | 默认值、校验（含限速钳制）、列宽迁移、Git 代理校验、日志追加 |
 | `lib.rs` | 45 | 页面、凭据交互、插件页状态、设置卡片、日志查看、并发下拉框交互等 |
 | `window.rs` | 4 | 工作区居中与边界钳制 |
 | `theme.rs` | 2 | 亮暗主题表面区分 |
-| `tests/release_naming.rs` | 1 | 发布可执行文件、压缩包与版本文档命名一致性 |
+| `workflow.rs` | 8 | UI/API 工作流解析、模型分类与去重、自定义节点与仓库提示、本地 models/custom_nodes 扫描、Python 标识符匹配、文件加载校验 |
+| `update.rs` | 2 | 版本号比较、GitHub Releases 响应解析与回退 |
+| `tests/release_naming.rs` | 2 | 发布可执行文件、压缩包与版本文档命名一致性；GitHub Actions CI/Release 工作流配置 |
 
 ### 7.2 发布流程
 
-1. 运行 `cargo fmt -- --check`、`cargo test`、`cargo clippy --all-targets`，全部通过。
-2. 运行 `scripts/package-windows.ps1 -Version 0.1.1`（默认版本号与 `Cargo.toml` 保持一致）：
-   - 执行 `cargo build --release --locked --target x86_64-pc-windows-msvc`；
-   - 生成 `target\packages\Aicraft-0.1.1-windows-x64.zip`，包含 `Aicraft.exe` 与 `使用说明.txt`；
-   - 若目标 ZIP 已存在则脚本报错，要求更换版本号或清理旧包。
-3. 解压 ZIP 到独立临时目录，启动 `Aicraft.exe`，确认进程存活且响应正常后关闭。
+1. 运行 `cargo fmt -- --check`、`cargo test --locked`、`cargo clippy --all-targets -- -D warnings`，全部通过。
+2. 发布方式：
+   - **自动（推荐）**：推送与 `Cargo.toml` 版本一致的标签（如 `v0.2.0`）。`.github/workflows/release.yml` 在 `windows-latest` 上校验标签版本、运行格式/静态检查/测试，调用 `scripts/package-windows.ps1 -Version 0.2.0` 生成 `target\packages\Aicraft-0.2.0-windows-x64.zip`，并创建 GitHub Release 上传该压缩包；
+   - **手动**：运行 `scripts/package-windows.ps1 -Version 0.2.0`（默认版本号与 `Cargo.toml` 保持一致），脚本执行 `cargo build --release --locked --target x86_64-pc-windows-msvc`，生成包含 `Aicraft.exe` 与 `使用说明.txt` 的 `target\packages\Aicraft-0.2.0-windows-x64.zip`；若目标 ZIP 已存在则脚本报错，要求更换版本号或清理旧包。
+3. 推送与合并请求由 `.github/workflows/ci.yml` 在 `windows-latest` 上运行格式检查、`cargo clippy --all-targets -- -D warnings` 与 `cargo test --locked`。
+4. 解压 ZIP 到独立临时目录，启动 `Aicraft.exe`，确认进程存活且响应正常后关闭。
 
 ### 7.3 验收要求
 
@@ -454,8 +513,11 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 魔塔公开下载需使用浏览器 UA 与 SDK 接口（已在下载前自动改写）；若平台接口策略变化，需重新验证。
 - Civitai 部分模型需要 API Key（401/403 时按提示在设置中填写并保存后重试）。
 - Hugging Face 私有/受限仓库需有效令牌；下载走系统代理。
-- 重启后未完成任务不会自动续传，需用户手动继续。
+- 开启“自动恢复未完成任务”时重启后会自动续传；若服务器 ETag 变化或分段清单不匹配，则回退从头下载。关闭该设置时需用户手动继续。
 - 插件依赖仅支持 `requirements.txt`，不识别其他依赖清单。
+- 工作流依赖识别基于节点类型、输入键名与文件扩展名启发式判断；新增内置节点或非标准加载器可能被误报为自定义节点或“其他模型”，需人工确认。
+- 自动更新检查仅提示新版本并打开发布页，不自动下载或安装更新。
+- 下载限速为平均速率节流，实际速度可能因分块并行与网络抖动略有偏差。
 
 ---
 
@@ -470,3 +532,4 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 更新设置字段默认值/校验规则、本地文件布局与测试矩阵。
 - 记录“待办事项”两项（魔塔 403、Civitai 401）已解决并移除该文件。
 - v0.1.1 更新：整仓库下载按仓库名与相对目录保存，支持辅助文件勾选并在删除/取消后清理空子目录；`.json` 辅助文件允许保存，HTML 始终拦截且权重伪装 JSON 仍拦截；下载列表表头固定；设置页改为两列卡片布局；可执行文件与压缩包统一命名为 `Aicraft`。
+- v0.2.0 更新：新增“工作流依赖”页（解析 ComfyUI UI/API 工作流、检查本地模型与自定义节点缺失、跳转搜索补齐）；下载可靠性增强（单任务限速、自动恢复未完成任务、Hugging Face 镜像自动回退、失败原因分类、同来源重复检测、队列导入导出）；新增 GitHub Actions CI/Release 自动构建与发布、启动时检查新版本；设置项新增 `speed_limit_kbps`、`auto_resume`、`mirror_fallback`、`check_updates`。

@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 fn project_file(relative: &str) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    fs::read_to_string(root.join(relative)).expect("read project file")
+    fs::read_to_string(root.join(relative))
+        .expect("read project file")
+        .replace("\r\n", "\n")
 }
 
 fn manifest_version(manifest: &str) -> &str {
@@ -33,4 +35,21 @@ fn windows_release_uses_capitalized_aicraft_name() {
     assert!(!requirements.contains("`aicraft.exe`"));
     let readme = project_file("README.md");
     assert!(readme.contains("Aicraft.exe"));
+}
+
+#[test]
+fn github_workflows_cover_ci_and_windows_release() {
+    let ci = project_file(".github/workflows/ci.yml");
+    assert!(ci.contains("windows-latest"));
+    assert!(ci.contains("cargo fmt -- --check"));
+    assert!(ci.contains("cargo clippy --all-targets -- -D warnings"));
+    assert!(ci.contains("cargo test --locked"));
+    let release = project_file(".github/workflows/release.yml");
+    assert!(release.contains("tags:"));
+    assert!(release.contains("\"v*\""));
+    assert!(release.contains("contents: write"));
+    assert!(release.contains("package-windows.ps1"));
+    assert!(release.contains("Aicraft-${{ env.VERSION }}-windows-x64.zip"));
+    assert!(release.contains("softprops/action-gh-release"));
+    assert!(release.contains("cargo test --locked"));
 }

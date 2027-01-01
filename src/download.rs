@@ -58,6 +58,33 @@ pub struct Task {
     pub speed: f64,
 }
 
+/// 下载队列导出文件中的单个任务条目。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueueEntry {
+    pub name: String,
+    pub url: String,
+    pub target: PathBuf,
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default = "default_chunk_threads")]
+    pub chunk_threads: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct QueueFile {
+    version: u32,
+    tasks: Vec<QueueEntry>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QueueImportSummary {
+    pub added: usize,
+    pub duplicates: usize,
+    pub invalid: usize,
+}
+
 fn default_chunk_threads() -> usize {
     4
 }
@@ -82,6 +109,7 @@ enum ConflictKind {
     ExistingFile,
     ActiveTask,
     SameModel,
+    SameSource,
 }
 
 struct Conflict {
@@ -102,6 +130,8 @@ pub struct Downloads {
     pub concurrency: usize,
     pub chunk_threads: usize,
     pub hf_mirror: bool,
+    pub speed_limit_kbps: u64,
+    pub mirror_fallback: bool,
     pub credentials: crate::search::Credentials,
     pub columns: crate::settings::TaskColumns,
     history: PathBuf,
@@ -109,6 +139,8 @@ pub struct Downloads {
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     pub message: Option<String>,
+    pub notice: Option<String>,
+    queue_dialog: Option<(bool, QueueDialogReceiver)>,
     confirm_cancel_all: bool,
     pending_delete: Option<usize>,
     delete_local: bool,
@@ -790,7 +822,10 @@ fn progress_meta(task: &Task) -> String {
         State::Paused => format!("已保留临时文件 · 已下载 {}", format_size(task.received)),
         State::Queued => format!("等待调度 · 分块线程 {}", task.chunk_threads),
         State::Retrying(n) => format!("等待自动重试（{n}/3）"),
-        State::Failed => task.error.clone().unwrap_or_else(|| "下载失败".to_owned()),
+        State::Failed => match &task.error {
+            Some(error) => format!("{}：{error}", classify_failure(error).label()),
+            None => "下载失败".to_owned(),
+        },
         State::Interrupted => task
             .error
             .clone()
@@ -2013,6 +2048,8 @@ impl Default for Downloads {
             concurrency: 3,
             chunk_threads: 4,
             hf_mirror: false,
+            speed_limit_kbps: 0,
+            mirror_fallback: true,
             credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history,
@@ -2020,6 +2057,8 @@ impl Default for Downloads {
             tx,
             rx,
             message: None,
+            notice: None,
+            queue_dialog: None,
             confirm_cancel_all: false,
             pending_delete: None,
             delete_local: false,
@@ -2114,11 +2153,168 @@ impl Downloads {
         {
             self.pause_all();
         }
+        let has_exportable = self
+            .tasks
+            .iter()
+            .any(|task| !matches!(task.state, State::Complete | State::Cancelled));
+        if icon_text_button(
+            ui,
+            "导出队列",
+            Some(Icon::List),
+            BtnKind::Ghost,
+            false,
+            enabled && has_exportable,
+            false,
+        )
+        .clicked()
+        {
+            self.message = None;
+            self.queue_dialog = Some((true, choose_queue_file(true)));
+        }
+        if icon_text_button(
+            ui,
+            "导入队列",
+            Some(Icon::File),
+            BtnKind::Ghost,
+            false,
+            enabled,
+            false,
+        )
+        .clicked()
+        {
+            self.message = None;
+            self.queue_dialog = Some((false, choose_queue_file(false)));
+        }
     }
 
     pub fn set_concurrency(&mut self, count: usize) {
         self.concurrency = count.clamp(1, 8);
         self.schedule();
+    }
+
+    /// 启动时自动恢复上次未完成的任务；返回恢复的任务数量。
+    pub fn resume_interrupted(&mut self) -> usize {
+        let mut count = 0;
+        for task in &mut self.tasks {
+            if task.state == State::Interrupted {
+                task.state = State::Queued;
+                task.error = None;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            crate::settings::log(&format!("自动恢复 {count} 个未完成下载任务"));
+            self.save();
+            self.schedule();
+        }
+        count
+    }
+
+    /// 导出队列中未完成（含暂停、中断、失败）的任务为 JSON。
+    pub fn export_queue(&self) -> Result<String, String> {
+        let tasks: Vec<QueueEntry> = self
+            .tasks
+            .iter()
+            .filter(|task| !matches!(task.state, State::Complete | State::Cancelled))
+            .map(|task| QueueEntry {
+                name: task.name.clone(),
+                url: task.url.clone(),
+                target: task.target.clone(),
+                total: task.total,
+                sha256: task.sha256.clone(),
+                chunk_threads: task.chunk_threads,
+            })
+            .collect();
+        if tasks.is_empty() {
+            return Err("没有可导出的未完成任务".into());
+        }
+        serde_json::to_string_pretty(&QueueFile { version: 1, tasks })
+            .map_err(|error| format!("导出队列失败：{error}"))
+    }
+
+    pub fn export_queue_to(&self, path: &Path) -> Result<usize, String> {
+        let content = self.export_queue()?;
+        let count = serde_json::from_str::<QueueFile>(&content)
+            .map(|file| file.tasks.len())
+            .unwrap_or(0);
+        fs::write(path, content).map_err(|error| format!("写入队列文件失败：{error}"))?;
+        Ok(count)
+    }
+
+    /// 导入队列 JSON：跳过与现有任务重复的条目，并校验地址与目标路径。
+    pub fn import_queue(&mut self, content: &str) -> Result<QueueImportSummary, String> {
+        let trimmed = content.trim().trim_start_matches('\u{feff}');
+        if trimmed.is_empty() {
+            return Err("队列文件为空".into());
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|error| format!("队列文件解析失败：{error}"))?;
+        let entries: Vec<QueueEntry> = match value.get("tasks") {
+            Some(tasks) => serde_json::from_value(tasks.clone())
+                .map_err(|error| format!("队列文件格式无效：{error}"))?,
+            None => serde_json::from_value(value)
+                .map_err(|error| format!("队列文件格式无效：{error}"))?,
+        };
+        let mut summary = QueueImportSummary::default();
+        for entry in entries {
+            let Some(name) = entry
+                .target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(safe_name)
+            else {
+                summary.invalid += 1;
+                continue;
+            };
+            let url = entry.url.trim().to_owned();
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                summary.invalid += 1;
+                continue;
+            }
+            if !entry.target.is_absolute() {
+                summary.invalid += 1;
+                continue;
+            }
+            let duplicate = self.tasks.iter().any(|task| {
+                !matches!(task.state, State::Cancelled)
+                    && (same_target(&task.target, &entry.target)
+                        || (!task.url.is_empty() && task.url == url))
+            });
+            if duplicate {
+                summary.duplicates += 1;
+                continue;
+            }
+            let task = Task {
+                id: next_task_id(),
+                name,
+                url,
+                target: entry.target,
+                state: State::Queued,
+                received: 0,
+                total: entry.total,
+                sha256: entry
+                    .sha256
+                    .map(|hash| hash.trim().to_owned())
+                    .filter(|hash| !hash.is_empty()),
+                overwrite: false,
+                chunk_threads: entry.chunk_threads.clamp(1, MAX_SEGMENT_THREADS),
+                error: None,
+                speed: 0.0,
+            };
+            self.tasks.push(task);
+            summary.added += 1;
+        }
+        if summary.added > 0 {
+            self.save();
+            self.schedule();
+        }
+        Ok(summary)
+    }
+
+    pub fn import_queue_from(&mut self, path: &Path) -> Result<QueueImportSummary, String> {
+        let content =
+            fs::read_to_string(path).map_err(|error| format!("读取队列文件失败：{error}"))?;
+        self.import_queue(&content)
     }
 
     pub fn show(&mut self, ui: &mut eframe::egui::Ui) {
@@ -2145,6 +2341,13 @@ impl Downloads {
                     "已有相同模型的下载任务",
                     format!(
                         "已有一个相同模型（SHA-256 一致）的任务：{}。",
+                        conflict.existing
+                    ),
+                ),
+                ConflictKind::SameSource => (
+                    "已有相同来源的下载任务",
+                    format!(
+                        "已有一个相同下载地址的任务：{}。继续下载会重复下载同一文件。",
                         conflict.existing
                     ),
                 ),
@@ -2229,6 +2432,9 @@ impl Downloads {
         }
         if let Some(message) = &self.message {
             ui.colored_label(crate::theme::danger(ui.visuals().dark_mode), message);
+        }
+        if let Some(notice) = &self.notice {
+            ui.colored_label(crate::theme::accent_for(ui.visuals().dark_mode), notice);
         }
         ui.add_space(2.0);
         eframe::egui::Frame::new()
@@ -2914,7 +3120,7 @@ impl Downloads {
             .map(str::trim)
             .filter(|hash| !hash.is_empty())
         {
-            if let Some(existing) = active.find(|t| {
+            if let Some(existing) = active.clone().find(|t| {
                 unfinished(t)
                     && t.sha256
                         .as_deref()
@@ -2922,6 +3128,16 @@ impl Downloads {
             }) {
                 return Some((
                     ConflictKind::SameModel,
+                    format!("{}（{}）", existing.name, existing.state.label()),
+                ));
+            }
+        }
+        if !task.url.trim().is_empty() {
+            if let Some(existing) =
+                active.find(|t| unfinished(t) && !t.url.is_empty() && t.url == task.url)
+            {
+                return Some((
+                    ConflictKind::SameSource,
                     format!("{}（{}）", existing.name, existing.state.label()),
                 ));
             }
@@ -3019,6 +3235,8 @@ impl Downloads {
             self.tasks[index].state = State::Downloading;
             let task = self.tasks[index].clone();
             let credentials = self.credentials.clone();
+            let speed_limit_kbps = self.speed_limit_kbps;
+            let mirror_fallback = self.mirror_fallback;
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let result = tokio::runtime::Builder::new_current_thread()
@@ -3032,6 +3250,8 @@ impl Downloads {
                             &control,
                             &tx,
                             &credentials,
+                            speed_limit_kbps,
+                            mirror_fallback,
                         ))
                     });
                 let (state, error) = match result {
@@ -3045,6 +3265,48 @@ impl Downloads {
     }
 
     pub fn poll(&mut self, ctx: &eframe::egui::Context) {
+        if let Some((save, receiver)) = self.queue_dialog.take() {
+            match receiver.try_recv() {
+                Ok(result) => match result {
+                    Ok(Some(path)) => {
+                        let path = PathBuf::from(path);
+                        if save {
+                            match self.export_queue_to(&path) {
+                                Ok(count) => {
+                                    self.message = None;
+                                    self.notice =
+                                        Some(format!("已导出 {count} 个任务到 {}", path.display()));
+                                }
+                                Err(error) => self.message = Some(error),
+                            }
+                        } else {
+                            match self.import_queue_from(&path) {
+                                Ok(summary) => {
+                                    self.message = None;
+                                    let mut parts =
+                                        vec![format!("已导入 {} 个任务", summary.added)];
+                                    if summary.duplicates > 0 {
+                                        parts.push(format!(
+                                            "跳过 {} 个重复任务",
+                                            summary.duplicates
+                                        ));
+                                    }
+                                    if summary.invalid > 0 {
+                                        parts.push(format!("忽略 {} 个无效条目", summary.invalid));
+                                    }
+                                    self.notice = Some(parts.join("，"));
+                                }
+                                Err(error) => self.message = Some(error),
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.message = Some(format!("选择队列文件失败：{error}")),
+                },
+                Err(mpsc::TryRecvError::Disconnected) => {}
+                Err(mpsc::TryRecvError::Empty) => self.queue_dialog = Some((save, receiver)),
+            }
+        }
         let mut finished = false;
         let mut progressed = false;
         for event in self.rx.try_iter() {
@@ -3072,10 +3334,19 @@ impl Downloads {
                 Event::Finished(id, state, error) => {
                     self.controls.remove(&id);
                     if let Some(i) = self.index_of(id) {
+                        let failure = if state == State::Failed {
+                            error
+                                .as_deref()
+                                .map(|message| format!("（{}）", classify_failure(message).label()))
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                         crate::settings::log(&format!(
-                            "下载任务 {}：{}",
+                            "下载任务 {}：{}{}",
                             self.tasks[i].name,
-                            state.label()
+                            state.label(),
+                            failure
                         ));
                         self.tasks[i].state = state;
                         self.tasks[i].error = error;
@@ -3357,6 +3628,181 @@ fn hf_mirror_url(original: &str) -> String {
         let _ = url.set_host(Some("hf-mirror.com"));
     }
     url.into()
+}
+
+/// 在 Hugging Face 官方站点与 hf-mirror.com 之间切换；其他站点返回 None。
+fn alternate_mirror_url(original: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(original).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let host = match url.host_str()? {
+        "huggingface.co" => "hf-mirror.com",
+        "hf-mirror.com" => "huggingface.co",
+        _ => return None,
+    };
+    url.set_host(Some(host)).ok()?;
+    Some(url.into())
+}
+
+/// 弹出系统文件对话框选择队列 JSON 的保存或打开路径。
+type QueueDialogReceiver = mpsc::Receiver<Result<Option<String>, String>>;
+
+fn choose_queue_file(save: bool) -> QueueDialogReceiver {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let dialog = if save {
+            "$d = New-Object System.Windows.Forms.SaveFileDialog; $d.Title = '导出下载队列'; $d.Filter = 'JSON 文件 (*.json)|*.json'; $d.FileName = 'aicraft-queue.json'"
+        } else {
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '导入下载队列'; $d.Filter = 'JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*'"
+        };
+        let script = format!(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; {dialog}; if ($d.ShowDialog() -eq 'OK') {{ [Console]::Write($d.FileName) }}; $d.Dispose()"
+        );
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let result = command
+            .output()
+            .map_err(|error| error.to_string())
+            .and_then(|output| {
+                if !output.status.success() {
+                    return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+                }
+                let path = String::from_utf8_lossy(&output.stdout).into_owned();
+                Ok((!path.is_empty()).then_some(path))
+            });
+        let _ = tx.send(result);
+    });
+    rx
+}
+
+/// 限速器：按平均速率节流，支持在暂停/取消时及时退出等待。
+struct RateLimiter {
+    bytes_per_sec: f64,
+    sent: u64,
+    start: Instant,
+}
+
+impl RateLimiter {
+    fn new(limit_kbps: u64) -> Self {
+        Self {
+            bytes_per_sec: limit_kbps as f64 * 1024.0,
+            sent: 0,
+            start: Instant::now(),
+        }
+    }
+
+    fn delay_for(&self, bytes: u64) -> std::time::Duration {
+        if self.bytes_per_sec <= 0.0 {
+            return std::time::Duration::ZERO;
+        }
+        let expected =
+            std::time::Duration::from_secs_f64((self.sent + bytes) as f64 / self.bytes_per_sec);
+        expected.saturating_sub(self.start.elapsed())
+    }
+
+    async fn consume_with(&mut self, bytes: u64, control: Option<&AtomicU8>) {
+        self.sent += bytes;
+        if self.bytes_per_sec <= 0.0 {
+            return;
+        }
+        loop {
+            if control.is_some_and(|control| control.load(Ordering::Relaxed) != 0) {
+                break;
+            }
+            let wait = self.delay_for(0).min(std::time::Duration::from_millis(100));
+            if wait.is_zero() {
+                break;
+            }
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn consume(&mut self, bytes: u64, control: &AtomicU8) {
+        self.consume_with(bytes, Some(control)).await;
+    }
+
+    async fn consume_uninterruptible(&mut self, bytes: u64) {
+        self.consume_with(bytes, None).await;
+    }
+}
+
+/// 下载失败原因分类，用于界面与日志展示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    Disk,
+    Validation,
+    Content,
+    Timeout,
+    Auth,
+    NotFound,
+    RateLimited,
+    Server,
+    Network,
+    Other,
+}
+
+impl FailureKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disk => "磁盘或写入错误",
+            Self::Validation => "文件校验失败",
+            Self::Content => "内容校验失败",
+            Self::Timeout => "连接或传输超时",
+            Self::Auth => "权限或凭据问题",
+            Self::NotFound => "资源不存在",
+            Self::RateLimited => "触发服务器限流",
+            Self::Server => "服务器错误",
+            Self::Network => "网络连接错误",
+            Self::Other => "其他错误",
+        }
+    }
+}
+
+pub fn classify_failure(message: &str) -> FailureKind {
+    let text = message.to_ascii_lowercase();
+    if text.contains("磁盘空间不足") || text.contains("落盘失败") || text.contains("备份文件已存在")
+    {
+        FailureKind::Disk
+    } else if text.contains("sha-256")
+        || text.contains("大小校验")
+        || text.contains("续传位置")
+        || text.contains("版本已变化")
+    {
+        FailureKind::Validation
+    } else if text.contains("网页或 json") || text.contains("内容是网页") {
+        FailureKind::Content
+    } else if text.contains("超时") || text.contains("timed out") {
+        FailureKind::Timeout
+    } else if text.contains("http 401")
+        || text.contains("http 403")
+        || text.contains("登录")
+        || text.contains("令牌")
+        || text.contains("拒绝下载")
+    {
+        FailureKind::Auth
+    } else if text.contains("http 404") || text.contains("http 410") {
+        FailureKind::NotFound
+    } else if text.contains("http 429") || text.contains("限流") {
+        FailureKind::RateLimited
+    } else if text.contains("http 5") {
+        FailureKind::Server
+    } else if text.contains("连接")
+        || text.contains("connect")
+        || text.contains("dns")
+        || text.contains("network")
+        || text.contains("tls")
+        || text.contains("request")
+    {
+        FailureKind::Network
+    } else {
+        FailureKind::Other
+    }
 }
 
 fn marquee_selection(
@@ -3676,6 +4122,8 @@ async fn transfer_with_retries(
         control,
         tx,
         &crate::search::Credentials::default(),
+        0,
+        false,
     )
     .await
 }
@@ -3686,7 +4134,10 @@ async fn transfer_with_credentials(
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
     credentials: &crate::search::Credentials,
+    speed_limit_kbps: u64,
+    mirror_fallback: bool,
 ) -> Result<State, String> {
+    let mut active_url = task.url.clone();
     for attempt in 0..=3 {
         match control.load(Ordering::Relaxed) {
             1 => return Ok(State::Paused),
@@ -3699,11 +4150,26 @@ async fn transfer_with_credentials(
         if attempt > 0 {
             let _ = tx.send(Event::Started(index));
         }
-        match transfer_authenticated(index, task, control, tx, credentials).await {
+        let options = TransferOptions {
+            url: active_url.clone(),
+            speed_limit_kbps,
+        };
+        match transfer_authenticated(index, task, control, tx, credentials, &options).await {
             Ok(state) => return Ok(state),
             Err(error) if error.retryable && attempt < 3 => {
                 let retry = attempt + 1;
                 let _ = tx.send(Event::Retrying(index, retry));
+                if mirror_fallback {
+                    if let Some(alternate) = alternate_mirror_url(&active_url) {
+                        if alternate != active_url {
+                            crate::settings::log(&format!(
+                                "下载源失败，切换备用地址重试：{}",
+                                task.name
+                            ));
+                        }
+                        active_url = alternate;
+                    }
+                }
                 let delay = std::time::Duration::from_millis(500 * u64::from(retry));
                 let until = tokio::time::Instant::now() + delay;
                 while tokio::time::Instant::now() < until {
@@ -3731,14 +4197,24 @@ async fn transfer(
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
 ) -> Result<State, TransferError> {
+    let options = TransferOptions {
+        url: task.url.clone(),
+        speed_limit_kbps: 0,
+    };
     transfer_authenticated(
         index,
         task,
         control,
         tx,
         &crate::search::Credentials::default(),
+        &options,
     )
     .await
+}
+
+struct TransferOptions {
+    url: String,
+    speed_limit_kbps: u64,
 }
 
 async fn transfer_authenticated(
@@ -3747,6 +4223,7 @@ async fn transfer_authenticated(
     control: &AtomicU8,
     tx: &mpsc::Sender<Event>,
     credentials: &crate::search::Credentials,
+    options: &TransferOptions,
 ) -> Result<State, TransferError> {
     let run = || async {
         let directory = task.target.parent().ok_or("保存目录无效")?;
@@ -3764,19 +4241,31 @@ async fn transfer_authenticated(
         if let Some(total) = task.total {
             check_space(directory, required_space(total, offset))?;
         }
-        let source = task_source(&task.url);
+        let source = task_source(&options.url);
         let client = reqwest::Client::builder()
             .user_agent(crate::USER_AGENT)
             .build()
             .map_err(|e| e.to_string())?;
-        let mut url = download_url(&task.url);
+        let mut url = download_url(&options.url);
         if source == crate::search::Source::Civitai {
             if let Some(token) = credentials.token(source) {
                 url = add_civitai_token(&url, token)?;
             }
         }
         if offset == 0 {
-            match segmented(&client, &url, task, control, index, tx, source, credentials).await {
+            match segmented(
+                &client,
+                &url,
+                task,
+                control,
+                index,
+                tx,
+                source,
+                credentials,
+                options.speed_limit_kbps,
+            )
+            .await
+            {
                 SegmentResult::Complete => {
                     return finish_download(task, control).map_err(Into::into)
                 }
@@ -3862,6 +4351,7 @@ async fn transfer_authenticated(
         let mut received = start;
         let mut last = Instant::now();
         let mut sample = received;
+        let mut limiter = RateLimiter::new(options.speed_limit_kbps);
         loop {
             match control.load(Ordering::Relaxed) {
                 1 => return Ok(State::Paused),
@@ -3888,6 +4378,7 @@ async fn transfer_authenticated(
             let Some(chunk) = chunk else { break };
             file.write_all(&chunk).map_err(|e| e.to_string())?;
             received += chunk.len() as u64;
+            limiter.consume(chunk.len() as u64, control).await;
             if last.elapsed().as_millis() >= 200 {
                 let speed = (received - sample) as f64 / last.elapsed().as_secs_f64();
                 let _ = tx.send(Event::Progress(index, received, total, speed));
@@ -4137,6 +4628,7 @@ async fn segmented(
     tx: &mpsc::Sender<Event>,
     source: crate::search::Source,
     credentials: &crate::search::Credentials,
+    speed_limit_kbps: u64,
 ) -> SegmentResult {
     use std::sync::atomic::AtomicU64;
     use std::time::Duration;
@@ -4279,12 +4771,14 @@ async fn segmented(
                 .map_err(|_| ())?;
             let mut file = std::io::BufWriter::with_capacity(512 * 1024, file);
             let mut count = 0u64;
+            let mut limiter = RateLimiter::new(speed_limit_kbps / threads as u64);
             while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
                 count += chunk.len() as u64;
                 if count > end - start + 1 {
                     return Err(());
                 }
                 file.write_all(&chunk).map_err(|_| ())?;
+                limiter.consume_uninterruptible(chunk.len() as u64).await;
                 received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             }
             if count != end - start + 1 {
@@ -4879,6 +5373,8 @@ mod tests {
             concurrency: 1,
             chunk_threads: 4,
             hf_mirror: false,
+            speed_limit_kbps: 0,
+            mirror_fallback: true,
             credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
@@ -4886,6 +5382,8 @@ mod tests {
             tx,
             rx,
             message: None,
+            notice: None,
+            queue_dialog: None,
             confirm_cancel_all: false,
             pending_delete: None,
             delete_local: false,
@@ -5037,6 +5535,8 @@ mod tests {
             concurrency: 1,
             chunk_threads: 4,
             hf_mirror: false,
+            speed_limit_kbps: 0,
+            mirror_fallback: true,
             credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
@@ -5044,6 +5544,8 @@ mod tests {
             tx,
             rx,
             message: None,
+            notice: None,
+            queue_dialog: None,
             confirm_cancel_all: false,
             pending_delete: None,
             delete_local: false,
@@ -5108,6 +5610,8 @@ mod tests {
             concurrency: 1,
             chunk_threads: 4,
             hf_mirror: false,
+            speed_limit_kbps: 0,
+            mirror_fallback: true,
             credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
@@ -5115,6 +5619,8 @@ mod tests {
             tx,
             rx,
             message: None,
+            notice: None,
+            queue_dialog: None,
             confirm_cancel_all: false,
             pending_delete: None,
             delete_local: false,
@@ -5418,6 +5924,8 @@ mod tests {
             concurrency: 1,
             chunk_threads: 4,
             hf_mirror: false,
+            speed_limit_kbps: 0,
+            mirror_fallback: true,
             credentials: crate::search::Credentials::default(),
             columns: crate::settings::TaskColumns::default(),
             history: root.join("tasks.json"),
@@ -5425,6 +5933,8 @@ mod tests {
             tx,
             rx,
             message: None,
+            notice: None,
+            queue_dialog: None,
             confirm_cancel_all: false,
             pending_delete: None,
             delete_local: false,
@@ -5762,6 +6272,7 @@ mod tests {
             &tx,
             crate::search::Source::Direct,
             &crate::search::Credentials::default(),
+            0,
         )
         .await;
         assert!(matches!(result, SegmentResult::Complete));
@@ -6496,7 +7007,7 @@ mod tests {
         assert_eq!(progress_meta(&task), "等待自动重试（2/3）");
         task.state = State::Failed;
         task.error = Some("连接被重置".into());
-        assert_eq!(progress_meta(&task), "连接被重置");
+        assert_eq!(progress_meta(&task), "网络连接错误：连接被重置");
         task.state = State::Interrupted;
         task.error = None;
         assert_eq!(progress_meta(&task), "上次退出时未完成，点击继续可断点续传");
@@ -6937,5 +7448,246 @@ mod tests {
         );
         assert_eq!(row_rects.len(), 1);
         assert!(row_rects[0].1.right() <= header_rect.unwrap().right() + 0.5);
+    }
+
+    #[test]
+    fn resume_interrupted_requeues_only_interrupted_tasks() {
+        let root = temp_root("resume-interrupted");
+        let mut downloads = test_downloads(&root);
+        let mut interrupted = test_task(
+            "interrupted.safetensors",
+            root.join("interrupted.safetensors"),
+            State::Interrupted,
+            None,
+        );
+        interrupted.id = 1;
+        interrupted.error = Some("上次退出时未完成".into());
+        let mut paused = test_task(
+            "paused.safetensors",
+            root.join("paused.safetensors"),
+            State::Paused,
+            None,
+        );
+        paused.id = 2;
+        let mut complete = test_task(
+            "done.safetensors",
+            root.join("done.safetensors"),
+            State::Complete,
+            None,
+        );
+        complete.id = 3;
+        downloads.tasks.extend([interrupted, paused, complete]);
+        downloads.concurrency = 1;
+        assert_eq!(downloads.resume_interrupted(), 1);
+        assert!(downloads.tasks[0].error.is_none());
+        assert_ne!(downloads.tasks[0].state, State::Interrupted);
+        assert_eq!(downloads.tasks[1].state, State::Paused);
+        assert_eq!(downloads.tasks[2].state, State::Complete);
+        assert_eq!(downloads.resume_interrupted(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn same_source_url_prompts_even_with_different_target() {
+        let root = temp_root("conflict-source");
+        let mut downloads = test_downloads(&root);
+        let mut existing = test_task(
+            "anima.safetensors",
+            root.join("anima.safetensors"),
+            State::Paused,
+            None,
+        );
+        existing.id = 1;
+        existing.url = "https://example.com/renamed.safetensors".into();
+        downloads.tasks.push(existing);
+        downloads.enqueue(vec![test_model_file("renamed.safetensors", None)]);
+        assert_eq!(downloads.tasks.len(), 1);
+        assert_eq!(downloads.conflicts.len(), 1);
+        assert_eq!(downloads.conflicts[0].kind, ConflictKind::SameSource);
+        downloads.resolve_conflict(1);
+        assert_eq!(downloads.tasks.len(), 1, "覆盖选项不适用于重复来源任务");
+        assert_eq!(downloads.conflicts.len(), 1);
+        downloads.resolve_conflict(0);
+        assert!(downloads.conflicts.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn queue_export_and_import_roundtrip_skips_duplicates() {
+        let root = temp_root("queue-export");
+        let mut source = test_downloads(&root);
+        let mut queued = test_task(
+            "queued.safetensors",
+            root.join("queued.safetensors"),
+            State::Queued,
+            None,
+        );
+        queued.id = 1;
+        queued.url = "https://example.com/queued.safetensors".into();
+        queued.total = Some(1024);
+        let mut paused = test_task(
+            "paused.safetensors",
+            root.join("paused.safetensors"),
+            State::Paused,
+            None,
+        );
+        paused.id = 2;
+        paused.url = "https://example.com/paused.safetensors".into();
+        let mut complete = test_task(
+            "done.safetensors",
+            root.join("done.safetensors"),
+            State::Complete,
+            None,
+        );
+        complete.id = 3;
+        complete.url = "https://example.com/done.safetensors".into();
+        source.tasks.extend([queued, paused, complete]);
+        let exported = source.export_queue().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["tasks"].as_array().unwrap().len(), 2);
+        let file = root.join("queue.json");
+        assert_eq!(source.export_queue_to(&file).unwrap(), 2);
+
+        let mut all_complete = test_downloads(&root);
+        all_complete.tasks.push(test_task(
+            "done.safetensors",
+            root.join("done.safetensors"),
+            State::Complete,
+            None,
+        ));
+        assert!(all_complete.export_queue().is_err());
+
+        let target_root = temp_root("queue-import");
+        let mut target = test_downloads(&target_root);
+        target.deleting = true;
+        let mut existing = test_task(
+            "queued.safetensors",
+            target_root.join("queued.safetensors"),
+            State::Paused,
+            None,
+        );
+        existing.id = 1;
+        existing.url = "https://example.com/queued.safetensors".into();
+        target.tasks.push(existing);
+        let summary = target.import_queue_from(&file).unwrap();
+        assert_eq!(summary.added, 1);
+        assert_eq!(summary.duplicates, 1);
+        assert_eq!(summary.invalid, 0);
+        assert_eq!(target.tasks.len(), 2);
+        assert_eq!(target.tasks[1].name, "paused.safetensors");
+        assert_eq!(
+            target.tasks[1].url,
+            "https://example.com/paused.safetensors"
+        );
+        assert_eq!(target.tasks[1].state, State::Queued);
+
+        let content = serde_json::json!({
+            "version": 1,
+            "tasks": [
+                {
+                    "name": "fresh.safetensors",
+                    "url": "https://example.com/fresh.safetensors",
+                    "target": target_root.join("fresh.safetensors"),
+                    "total": 2048,
+                    "sha256": " abc "
+                },
+                {
+                    "name": "bad.safetensors",
+                    "url": "ftp://example.com/bad.safetensors",
+                    "target": target_root.join("bad.safetensors")
+                },
+                {
+                    "name": "rel.safetensors",
+                    "url": "https://example.com/rel.safetensors",
+                    "target": "rel.safetensors"
+                },
+                {
+                    "name": "dup.safetensors",
+                    "url": "https://example.com/queued.safetensors",
+                    "target": target_root.join("dup.safetensors")
+                },
+                {
+                    "name": "fresh-again.safetensors",
+                    "url": "https://example.com/fresh.safetensors",
+                    "target": target_root.join("fresh-again.safetensors")
+                }
+            ]
+        });
+        let summary = target.import_queue(&content.to_string()).unwrap();
+        assert_eq!(summary.added, 1);
+        assert_eq!(summary.duplicates, 2);
+        assert_eq!(summary.invalid, 2);
+        assert_eq!(target.tasks.len(), 3);
+        let fresh = &target.tasks[2];
+        assert_eq!(fresh.name, "fresh.safetensors");
+        assert_eq!(fresh.sha256.as_deref(), Some("abc"));
+        assert_eq!(fresh.total, Some(2048));
+        assert_eq!(fresh.chunk_threads, 4);
+        assert!(target.import_queue("   ").is_err());
+        assert!(target.import_queue("{bad json").is_err());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&target_root).unwrap();
+    }
+
+    #[test]
+    fn rate_limiter_computes_expected_delay() {
+        let limiter = RateLimiter::new(0);
+        assert_eq!(limiter.delay_for(1024), std::time::Duration::ZERO);
+        let limiter = RateLimiter::new(1024);
+        let delay = limiter.delay_for(1024 * 1024);
+        assert!(
+            delay >= std::time::Duration::from_millis(900),
+            "1 MB at 1024 KB/s should wait about 1s, got {delay:?}"
+        );
+    }
+
+    #[test]
+    fn alternate_mirror_switches_only_huggingface_hosts() {
+        assert_eq!(
+            alternate_mirror_url("https://huggingface.co/org/repo/resolve/main/model.safetensors"),
+            Some("https://hf-mirror.com/org/repo/resolve/main/model.safetensors".into())
+        );
+        assert_eq!(
+            alternate_mirror_url("https://hf-mirror.com/org/repo/resolve/main/model.safetensors"),
+            Some("https://huggingface.co/org/repo/resolve/main/model.safetensors".into())
+        );
+        assert_eq!(
+            alternate_mirror_url("https://example.com/model.safetensors"),
+            None
+        );
+        assert_eq!(
+            alternate_mirror_url("http://huggingface.co/org/repo/resolve/main/model.safetensors"),
+            None
+        );
+    }
+
+    #[test]
+    fn classify_failure_maps_messages_to_categories() {
+        assert_eq!(classify_failure("HTTP 401 Unauthorized"), FailureKind::Auth);
+        assert_eq!(
+            classify_failure("HTTP 404 Not Found"),
+            FailureKind::NotFound
+        );
+        assert_eq!(
+            classify_failure("HTTP 429 Too Many Requests"),
+            FailureKind::RateLimited
+        );
+        assert_eq!(
+            classify_failure("HTTP 503 Service Unavailable"),
+            FailureKind::Server
+        );
+        assert_eq!(classify_failure("请求超时"), FailureKind::Timeout);
+        assert_eq!(
+            classify_failure("SHA-256 校验失败"),
+            FailureKind::Validation
+        );
+        assert_eq!(classify_failure("磁盘空间不足"), FailureKind::Disk);
+        assert_eq!(
+            classify_failure("内容是网页而不是模型文件"),
+            FailureKind::Content
+        );
+        assert_eq!(classify_failure("连接被重置"), FailureKind::Network);
+        assert_eq!(classify_failure("未知错误"), FailureKind::Other);
     }
 }

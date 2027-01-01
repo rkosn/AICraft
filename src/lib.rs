@@ -7,7 +7,9 @@ pub mod search;
 mod search_ui;
 pub mod settings;
 mod theme;
+mod update;
 pub mod window;
+mod workflow;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../aiji.png");
 
@@ -1085,6 +1087,43 @@ fn settings_left_column(ui: &mut egui::Ui, state: &mut SettingsPanel<'_>) {
                     });
                 },
             );
+            ui.add_space(10.0);
+            settings_form_row(
+                ui,
+                "单任务下载限速（KB/s，0 为不限速）",
+                |ui| {
+                    let width = ui.available_width();
+                    ui.add_sized(
+                        [width, 34.0],
+                        egui::DragValue::new(&mut state.settings.speed_limit_kbps)
+                            .speed(128.0)
+                            .range(0..=settings::SPEED_LIMIT_MAX_KBPS)
+                            .suffix(" KB/s")
+                            .update_while_editing(false),
+                    );
+                },
+            );
+            ui.add_space(10.0);
+            settings_switch_row(
+                ui,
+                "自动恢复未完成任务",
+                "启动时自动继续上次退出时未完成的下载任务（断点续传）",
+                &mut state.settings.auto_resume,
+            );
+            ui.add_space(4.0);
+            settings_switch_row(
+                ui,
+                "镜像失败自动回退",
+                "Hugging Face 镜像或官网失败时自动切换另一站点重试",
+                &mut state.settings.mirror_fallback,
+            );
+            ui.add_space(4.0);
+            settings_switch_row(
+                ui,
+                "启动时检查更新",
+                "从 GitHub Releases 检查新版本，发现后显示在侧栏并可打开下载页",
+                &mut state.settings.check_updates,
+            );
         },
     );
 }
@@ -1356,6 +1395,13 @@ fn page_heading_with(
                 Page::Plugins => format!("节点目录 {}", display_path(&settings.comfy_root)),
                 Page::Settings => "配置保存在本机".to_owned(),
                 Page::Downloads => String::new(),
+                Page::Workflow => {
+                    if settings.comfy_root.trim().is_empty() {
+                        "未配置 ComfyUI 目录".to_owned()
+                    } else {
+                        format!("ComfyUI {}", display_path(&settings.comfy_root))
+                    }
+                }
             };
             egui::Frame::new()
                 .fill(theme::surface(dark))
@@ -2549,6 +2595,18 @@ fn navigation_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color:
             painter.circle_stroke(p(8.0, 8.0), 5.0, stroke);
             painter.line_segment([p(12.0, 12.0), p(17.0, 17.0)], stroke);
         }
+        Page::Workflow => {
+            for (x, y) in [(2.0, 3.0), (12.0, 12.0)] {
+                painter.rect_stroke(
+                    egui::Rect::from_min_size(p(x, y), egui::vec2(6.0, 5.0)),
+                    1.2,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            painter.line_segment([p(5.0, 8.0), p(5.0, 14.5)], stroke);
+            painter.line_segment([p(5.0, 14.5), p(12.0, 14.5)], stroke);
+        }
         Page::Downloads => {
             painter.line_segment([p(10.0, 3.0), p(10.0, 13.0)], stroke);
             painter.add(egui::Shape::line(
@@ -2589,17 +2647,25 @@ fn navigation_icon(painter: &egui::Painter, rect: egui::Rect, page: Page, color:
 pub enum Page {
     #[default]
     Models,
+    Workflow,
     Downloads,
     Plugins,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Self; 4] = [Self::Models, Self::Downloads, Self::Plugins, Self::Settings];
+    pub const ALL: [Self; 5] = [
+        Self::Models,
+        Self::Workflow,
+        Self::Downloads,
+        Self::Plugins,
+        Self::Settings,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Models => "模型解析",
+            Self::Workflow => "工作流依赖",
             Self::Downloads => "下载任务",
             Self::Plugins => "ComfyUI 插件",
             Self::Settings => "设置",
@@ -2609,6 +2675,7 @@ impl Page {
     pub fn description(self) -> &'static str {
         match self {
             Self::Models => "解析模型链接，或按关键词搜索多平台仓库",
+            Self::Workflow => "解析 ComfyUI 工作流 JSON，找出缺失的模型与自定义节点",
             Self::Downloads => "查看、筛选、排序、暂停或继续下载任务",
             Self::Plugins => "搜索、安装、更新和卸载 ComfyUI 自定义节点",
             Self::Settings => "保存目录、搜索平台、ComfyUI 环境、并发、访问凭据与界面外观",
@@ -2636,6 +2703,10 @@ fn sync_theme(ctx: &egui::Context, dark: bool, initialized: &mut bool) {
 pub struct App {
     page: Page,
     search: search_ui::SearchUi,
+    workflow: workflow::WorkflowUi,
+    update_check: Option<std::sync::mpsc::Receiver<Result<Option<update::UpdateInfo>, String>>>,
+    update_available: Option<update::UpdateInfo>,
+    auto_resume_pending: bool,
     downloads: download::Downloads,
     initialized: bool,
     settings: settings::Settings,
@@ -3168,6 +3239,8 @@ impl Default for App {
         downloads.concurrency = settings.concurrency;
         downloads.chunk_threads = settings.chunk_threads;
         downloads.hf_mirror = settings.hf_mirror;
+        downloads.speed_limit_kbps = settings.speed_limit_kbps;
+        downloads.mirror_fallback = settings.mirror_fallback;
         downloads.credentials = search::Credentials::default();
         downloads.columns = settings.task_columns.clone();
         downloads.restore_sort();
@@ -3221,9 +3294,15 @@ impl Default for App {
                 None
             };
         let installed_widths = settings.installed_widths.map(f32::from);
+        let update_check = settings.check_updates.then(update::start_check);
+        let auto_resume_pending = settings.auto_resume;
         Self {
             page: Page::default(),
             search: search_ui::SearchUi::default(),
+            workflow: workflow::WorkflowUi::default(),
+            update_check,
+            update_available: None,
+            auto_resume_pending,
             downloads,
             initialized: false,
             settings,
@@ -3258,7 +3337,47 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let dropped_json = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .find(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+                })
+        });
+        if let Some(path) = dropped_json {
+            if self.workflow.load_file(&path) {
+                self.page = Page::Workflow;
+            }
+        }
+        if let Some(receiver) = self.update_check.take() {
+            match receiver.try_recv() {
+                Ok(Ok(Some(info))) => {
+                    settings::log(&format!("发现新版本 v{}", info.version));
+                    self.update_available = Some(info);
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => settings::log(&error),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.update_check = Some(receiver);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                }
+            }
+        }
         self.downloads.credentials = self.session_credentials.clone();
+        if self.auto_resume_pending {
+            self.auto_resume_pending = false;
+            if self.settings.auto_resume {
+                let resumed = self.downloads.resume_interrupted();
+                if resumed > 0 {
+                    self.downloads.notice = Some(format!("已自动恢复 {resumed} 个未完成下载任务"));
+                }
+            }
+        }
         self.plugin_manager.git_proxy = self
             .settings
             .git_proxy_enabled
@@ -3479,7 +3598,7 @@ impl eframe::App for App {
                         ui.painter()
                             .circle_filled(dot.center(), 3.0, theme::success(dark));
                         ui.label(
-                            egui::RichText::new("v0.1.0")
+                            egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                                 .size(11.0)
                                 .color(theme::text3(dark)),
                         );
@@ -3497,6 +3616,26 @@ impl eframe::App for App {
                                 });
                         });
                     });
+                    if let Some(info) = self.update_available.clone() {
+                        ui.add_space(4.0);
+                        let label = format!("发现新版本 v{}", info.version);
+                        let response = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(label)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(theme::accent_for(dark)),
+                            )
+                            .frame(false)
+                            .min_size(egui::vec2(0.0, 20.0)),
+                        );
+                        if response.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if response.clicked() {
+                            open_external_url(ui.ctx(), &info.url);
+                        }
+                    }
                     ui.add_space(10.0);
                     egui::Frame::new()
                         .fill(theme::surface(dark))
@@ -3664,7 +3803,28 @@ impl eframe::App for App {
                 } else {
                     page_heading(ui, self.page, &self.settings);
                 }
-                if self.page == Page::Models {
+                if self.page == Page::Workflow {
+                    let comfy_root = self.settings.comfy_root.clone();
+                    let dark = ui.visuals().dark_mode;
+                    if let Some((action, query)) = self.workflow.show(ui, &comfy_root, dark) {
+                        match action {
+                            workflow::WorkflowAction::SearchModel => {
+                                self.search.search_for(
+                                    &query,
+                                    &self.settings,
+                                    &self.session_credentials,
+                                );
+                                self.page = Page::Models;
+                            }
+                            workflow::WorkflowAction::SearchNode => {
+                                self.plugin_manager.query = query;
+                                self.plugin_tab = PluginTab::Search;
+                                self.plugin_manager.search();
+                                self.page = Page::Plugins;
+                            }
+                        }
+                    }
+                } else if self.page == Page::Models {
                     let old_platforms = (
                         self.settings.search_huggingface,
                         self.settings.search_modelscope,
@@ -4038,6 +4198,9 @@ impl eframe::App for App {
                                     self.downloads.set_concurrency(self.settings.concurrency);
                                     self.downloads.chunk_threads = self.settings.chunk_threads;
                                     self.downloads.hf_mirror = self.settings.hf_mirror;
+                                    self.downloads.speed_limit_kbps =
+                                        self.settings.speed_limit_kbps;
+                                    self.downloads.mirror_fallback = self.settings.mirror_fallback;
                                     self.downloads.columns = self.settings.task_columns.clone();
                                     self.initialized = false;
                                     self.settings_message = Some(message);
@@ -4234,11 +4397,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn navigation_has_four_distinct_pages() {
+    fn navigation_has_five_distinct_pages() {
         assert_eq!(Page::default(), Page::Models);
         let titles: std::collections::HashSet<_> =
             Page::ALL.iter().map(|page| page.title()).collect();
-        assert_eq!(titles.len(), 4);
+        assert_eq!(titles.len(), 5);
+        assert!(Page::ALL.contains(&Page::Workflow));
         assert!(Page::ALL.iter().all(|page| !page.description().is_empty()));
     }
 

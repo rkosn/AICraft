@@ -1,4 +1,4 @@
-﻿param([string]$Version = "0.1.1")
+﻿param([string]$Version = "0.2.0")
 
 $ErrorActionPreference = "Stop"
 if ($Version -notmatch '^[0-9A-Za-z.-]+$') { throw "版本号格式无效" }

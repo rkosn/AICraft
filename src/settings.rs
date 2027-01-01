@@ -122,6 +122,14 @@ pub struct Settings {
     pub concurrency: usize,
     pub chunk_threads: usize,
     pub hf_mirror: bool,
+    #[serde(default = "default_auto_resume")]
+    pub auto_resume: bool,
+    #[serde(default)]
+    pub speed_limit_kbps: u64,
+    #[serde(default = "default_auto_resume")]
+    pub mirror_fallback: bool,
+    #[serde(default = "default_auto_resume")]
+    pub check_updates: bool,
     pub dark: bool,
     pub comfy_root: String,
     pub comfy_python: String,
@@ -158,6 +166,12 @@ pub struct TaskColumns {
     )]
     pub download_widths: [u16; 6],
 }
+
+fn default_auto_resume() -> bool {
+    true
+}
+
+pub const SPEED_LIMIT_MAX_KBPS: u64 = 1_048_576;
 
 pub const DOWNLOAD_WIDTHS_MIN: [u16; 6] = [140, 64, 64, 72, 120, 80];
 pub const DOWNLOAD_WIDTH_MAX: u16 = 900;
@@ -256,6 +270,10 @@ impl Default for Settings {
             concurrency: 3,
             chunk_threads: 4,
             hf_mirror: false,
+            auto_resume: true,
+            speed_limit_kbps: 0,
+            mirror_fallback: true,
+            check_updates: true,
             dark: false,
             comfy_root: String::new(),
             comfy_python: String::new(),
@@ -303,6 +321,7 @@ impl Settings {
             .chunk_threads
             .clamp(1, crate::download::MAX_SEGMENT_THREADS);
         settings.search_priority = settings.search_priority.min(2);
+        settings.speed_limit_kbps = settings.speed_limit_kbps.min(SPEED_LIMIT_MAX_KBPS);
         settings.task_columns.normalize();
         normalize_installed_widths(&mut settings.installed_widths);
         settings.git_proxy = settings.git_proxy.trim().into();
@@ -327,6 +346,7 @@ impl Settings {
             .chunk_threads
             .clamp(1, crate::download::MAX_SEGMENT_THREADS);
         settings.search_priority = settings.search_priority.min(2);
+        settings.speed_limit_kbps = settings.speed_limit_kbps.min(SPEED_LIMIT_MAX_KBPS);
         settings.task_columns.normalize();
         normalize_installed_widths(&mut settings.installed_widths);
         if !PathBuf::from(&settings.directory).is_absolute() {
@@ -400,6 +420,10 @@ mod tests {
         );
         assert!(!settings.dark);
         assert!(!settings.auto_install_comfy_dependencies);
+        assert!(settings.auto_resume);
+        assert!(settings.mirror_fallback);
+        assert!(settings.check_updates);
+        assert_eq!(settings.speed_limit_kbps, 0);
     }
 
     #[test]
@@ -504,6 +528,10 @@ mod tests {
             concurrency: 6,
             chunk_threads: 2,
             hf_mirror: true,
+            auto_resume: false,
+            speed_limit_kbps: 4096,
+            mirror_fallback: false,
+            check_updates: false,
             dark: true,
             comfy_root: "D:/ComfyUI".into(),
             comfy_python: "D:/Python/python.exe".into(),
@@ -515,6 +543,10 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(restored.directory, settings.directory);
         assert_eq!(restored.concurrency, 6);
+        assert!(!restored.auto_resume);
+        assert_eq!(restored.speed_limit_kbps, 4096);
+        assert!(!restored.mirror_fallback);
+        assert!(!restored.check_updates);
         assert!(restored.dark && restored.auto_install_comfy_dependencies);
         assert_eq!(restored.comfy_python, settings.comfy_python);
         assert!(restored.git_proxy_enabled);
@@ -536,6 +568,18 @@ mod tests {
         let rewritten = String::from_utf8(serde_json::to_vec(&legacy).unwrap()).unwrap();
         assert!(!rewritten.contains("\"git_proxy\":"));
         assert!(!rewritten.contains("pass@"));
+    }
+
+    #[test]
+    fn speed_limit_is_clamped_to_max() {
+        let settings = Settings {
+            speed_limit_kbps: u64::MAX,
+            ..Default::default()
+        };
+        assert_eq!(
+            settings.validated().unwrap().speed_limit_kbps,
+            SPEED_LIMIT_MAX_KBPS
+        );
     }
 
     #[test]
