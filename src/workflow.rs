@@ -780,6 +780,20 @@ fn collect_node_identifiers(directory: &Path, depth: usize, identifiers: &mut Ha
                     identifiers.insert(normalized);
                 }
             }
+        } else if path.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(ext.to_ascii_lowercase().as_str(), "pyd" | "dll" | "so")
+                })
+        {
+            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                let normalized = alnum_lower(stem);
+                if normalized.len() >= 4 {
+                    identifiers.insert(normalized);
+                }
+            }
         }
     }
 }
@@ -868,6 +882,9 @@ impl LocalInventory {
         let wanted = alnum_lower(node_type);
         if wanted.len() < 4 {
             return false;
+        }
+        if self.node_identifiers.contains(&wanted) {
+            return true;
         }
         if self.installed_nodes.iter().any(|directory| {
             let directory = alnum_lower(directory);
@@ -1660,6 +1677,22 @@ mod tests {
         .unwrap();
         let inventory = scan_local(&root.join("ComfyUI").display().to_string(), "");
         assert_eq!(inventory.node_status("孤海注释"), LocalStatus::Found);
+        assert_eq!(
+            inventory.node_status("TotallyUnknownNode"),
+            LocalStatus::Missing
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_inventory_matches_compiled_pyd_node_files() {
+        let root = temp_root("pyd-scan");
+        let pack = root.join("ComfyUI/custom_nodes/TE_MAN");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("TE_Text_Display.pyd"), b"binary").unwrap();
+        std::fs::write(pack.join("logger.py"), "def log():\n    pass\n").unwrap();
+        let inventory = scan_local(&root.join("ComfyUI").display().to_string(), "");
+        assert_eq!(inventory.node_status("TE_text_display"), LocalStatus::Found);
         assert_eq!(
             inventory.node_status("TotallyUnknownNode"),
             LocalStatus::Missing

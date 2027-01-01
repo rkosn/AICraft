@@ -768,7 +768,142 @@ async fn search_repositories(query: &str) -> (Vec<Repository>, Vec<String>) {
             }
         }
     }
+    if results.is_empty() {
+        results.extend(discover_repositories_by_bing(&client, query).await);
+    }
     (results, errors)
+}
+
+async fn discover_repositories_by_bing(client: &reqwest::Client, query: &str) -> Vec<Repository> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let search = format!("\"{query}\" site:github.com");
+    let response = client
+        .get("https://www.bing.com/search")
+        .query(&[("format", "rss"), ("q", search.as_str())])
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await;
+    let Ok(response) = response else {
+        return Vec::new();
+    };
+    let Ok(response) = response.error_for_status() else {
+        return Vec::new();
+    };
+    let Ok(text) = response.text().await else {
+        return Vec::new();
+    };
+    parse_bing_github_repositories(&text)
+}
+
+fn parse_bing_github_repositories(xml: &str) -> Vec<Repository> {
+    let mut repos = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<item>") {
+        let after = &rest[start + "<item>".len()..];
+        let Some(end) = after.find("</item>") else {
+            break;
+        };
+        let item = &after[..end];
+        rest = &after[end + "</item>".len()..];
+        let Some(link) = xml_tag(item, "link") else {
+            continue;
+        };
+        let Some((name, url)) = github_repo_from_link(&link) else {
+            continue;
+        };
+        if repos.iter().any(|repo: &Repository| repo.url == url) {
+            continue;
+        }
+        let description = xml_tag(item, "description")
+            .or_else(|| xml_tag(item, "title"))
+            .unwrap_or_default();
+        repos.push(Repository {
+            name,
+            url,
+            description,
+        });
+        if repos.len() >= 8 {
+            break;
+        }
+    }
+    repos
+}
+
+fn xml_tag(item: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = item.find(&open)? + open.len();
+    let end = item[start..].find(&close)? + start;
+    let value = item[start..end].trim();
+    let value = value
+        .strip_prefix("<![CDATA[")
+        .and_then(|value| value.strip_suffix("]]>"))
+        .unwrap_or(value);
+    Some(decode_xml_entities(value))
+}
+
+fn decode_xml_entities(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+
+fn github_repo_from_link(link: &str) -> Option<(String, String)> {
+    let url = reqwest::Url::parse(link.trim()).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "github.com" && host != "www.github.com" {
+        return None;
+    }
+    let segments: Vec<&str> = url
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    const RESERVED: &[&str] = &[
+        "about",
+        "apps",
+        "codespaces",
+        "collections",
+        "customer-stories",
+        "enterprise",
+        "explore",
+        "features",
+        "join",
+        "login",
+        "marketplace",
+        "new",
+        "notifications",
+        "organizations",
+        "pricing",
+        "readme",
+        "search",
+        "security",
+        "settings",
+        "site",
+        "sponsors",
+        "topics",
+        "trending",
+    ];
+    let owner = segments[0];
+    let repo = segments[1].trim_end_matches(".git");
+    if owner.is_empty()
+        || repo.is_empty()
+        || RESERVED.contains(&owner.to_ascii_lowercase().as_str())
+    {
+        return None;
+    }
+    Some((
+        format!("{owner}/{repo}"),
+        format!("https://github.com/{owner}/{repo}"),
+    ))
 }
 
 async fn github_search(client: &reqwest::Client, query: &str) -> Result<Vec<Repository>, String> {
@@ -1166,6 +1301,27 @@ mod tests {
             vec!["impact pack ComfyUI in:readme".to_owned()]
         );
         assert!(fallback_search_queries("  ").is_empty());
+    }
+
+    #[test]
+    fn parses_bing_rss_github_repositories() {
+        let xml = r#"<rss><channel><item><title>TE_MAN/TE_Text_Display.pyd at main · tl2012tl/TE_MAN · GitHub</title><link>https://github.com/tl2012tl/TE_MAN/blob/main/TE_Text_Display.pyd</link><description>Contribute to tl2012tl/TE_MAN development</description></item><item><title>Goohaitools</title><link>https://github.com/goohai/Goohaitools-comfyui</link><description>孤海工具 &amp; 节点</description></item><item><title>Search</title><link>https://github.com/search?q=TE_text_display</link><description>search</description></item><item><title>Other</title><link>https://example.com/owner/repo</link><description>not github</description></item></channel></rss>"#;
+        let repos = parse_bing_github_repositories(xml);
+        assert_eq!(repos.len(), 2);
+        assert_eq!(repos[0].name, "tl2012tl/TE_MAN");
+        assert_eq!(repos[0].url, "https://github.com/tl2012tl/TE_MAN");
+        assert_eq!(repos[1].name, "goohai/Goohaitools-comfyui");
+        assert_eq!(repos[1].description, "孤海工具 & 节点");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires access to public plugin services"]
+    async fn live_plugin_search_finds_pyd_node_name() {
+        let (repos, errors) = search_repositories("TE_text_display").await;
+        println!("{} repos, errors: {:?}", repos.len(), errors);
+        assert!(repos
+            .iter()
+            .any(|repo| repo.url.contains("tl2012tl/TE_MAN")));
     }
 
     #[tokio::test]
