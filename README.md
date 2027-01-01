@@ -35,8 +35,14 @@ cargo build --release
 
 ## 发布自动化
 
-- `.github/workflows/ci.yml`：推送与合并请求时在 `windows-latest` 上运行 `cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`。
-- `.github/workflows/release.yml`：推送与 `Cargo.toml` 版本一致的 `v*` 标签时校验版本、运行检查与测试、调用打包脚本，并创建 GitHub Release 上传 `Aicraft-<版本>-windows-x64.zip`。
+- `.github/workflows/ci.yml`：推送到 `main` 与合并请求时在 `windows-latest` 上运行 `cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`。
+- `.github/workflows/release.yml`：推送与 `Cargo.toml` 版本一致的 `v*` 标签时校验版本、运行检查与测试、调用打包脚本，并通过 `softprops/action-gh-release@v2` 创建 GitHub Release，上传 `Aicraft-<版本>-windows-x64.zip` 并自动生成 Release Notes。
+- 发布步骤：提交并推送 `main`，然后推送版本标签：
+
+```powershell
+git tag v0.2.0
+git push origin v0.2.0
+```
 
 ## 本地数据
 

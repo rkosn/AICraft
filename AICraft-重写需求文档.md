@@ -6,7 +6,7 @@
 | 功能基线 | AICraft v0.2.0（Windows x64） |
 | 技术栈 | Rust 2021、eframe/egui 0.31（glow）、Tokio、reqwest（rustls） |
 | 目标平台 | Windows 10/11 x64，中文界面 |
-| 文档状态 | v2.2 定稿（与当前代码实现一致，2027-01-01） |
+| 文档状态 | v2.3 定稿（与当前代码实现一致，2027-01-01） |
 
 ---
 
@@ -411,6 +411,27 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 每个自定义节点依赖提供“搜索插件”按钮：切到“ComfyUI 插件”页并以仓库提示（无则节点类型）发起插件搜索；
 - 用户可在搜索结果中直接加入下载队列或安装插件完成补齐。
 
+### FR-06 GitHub 发布自动化（P1）
+
+#### 4.6.1 持续集成（CI）
+
+- `.github/workflows/ci.yml` 在 `windows-latest` 上运行，触发条件为推送到 `main` 分支与所有拉取请求。
+- 步骤：检出代码、安装 Rust 稳定工具链（`rustfmt`、`clippy`）、缓存依赖、执行 `cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings` 与 `cargo test --locked`；任一步失败即视为检查失败。
+
+#### 4.6.2 自动发布（Release）
+
+- `.github/workflows/release.yml` 由推送 `v*` 标签触发，权限为 `contents: write`，运行在 `windows-latest`。
+- 版本校验：读取 `Cargo.toml` 的 `version`，去掉标签前缀 `v` 后与标签版本比较，不一致则失败退出，避免版本与标签错配。
+- 构建与校验：依次执行格式检查、Clippy 严格检查、`cargo test --locked`，再调用 `scripts/package-windows.ps1 -Version <版本>` 生成 `target/packages/Aicraft-<版本>-windows-x64.zip`（内含 `Aicraft.exe` 与 `使用说明.txt`）。
+- 发布：使用 `softprops/action-gh-release@v2` 创建 GitHub Release，上传该 ZIP 并自动生成 Release Notes（`generate_release_notes: true`）。
+- 失败处理：版本不一致、格式/静态检查/测试失败或打包失败都会中止发布，不会创建 Release。
+
+#### 4.6.3 本地打包与发布步骤
+
+- 本地等价命令：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Version 0.2.0`；脚本拒绝覆盖已存在的同名 ZIP。
+- 标准发布流程：确认 `Cargo.toml` 版本与待发布版本一致 → 运行本地格式/静态检查/测试 → 提交并推送 `main` → 创建并推送标签 `v<版本>`（如 `v0.2.0`）→ 等待 Release 工作流完成并确认 Release 资产为 `Aicraft-<版本>-windows-x64.zip`。
+- 本地开发也可先执行 `cargo build --release --locked` 更新默认目标目录的 `target\release\Aicraft.exe`，与打包脚本使用的 `target\x86_64-pc-windows-msvc\release\Aicraft.exe` 区分。
+
 ---
 
 ## 5. 关键规则与常量速查
@@ -512,7 +533,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 1. 运行 `cargo fmt -- --check`、`cargo test --locked`、`cargo clippy --all-targets -- -D warnings`，全部通过。
 2. 发布方式：
-   - **自动（推荐）**：推送与 `Cargo.toml` 版本一致的标签（如 `v0.2.0`）。`.github/workflows/release.yml` 在 `windows-latest` 上校验标签版本、运行格式/静态检查/测试，调用 `scripts/package-windows.ps1 -Version 0.2.0` 生成 `target\packages\Aicraft-0.2.0-windows-x64.zip`，并创建 GitHub Release 上传该压缩包；
+   - **自动（推荐）**：提交并推送 `main` 后，推送与 `Cargo.toml` 版本一致的标签（如 `v0.2.0`）。`.github/workflows/release.yml` 在 `windows-latest` 上校验标签版本、运行格式/静态检查/测试，调用 `scripts/package-windows.ps1 -Version 0.2.0` 生成 `target\packages\Aicraft-0.2.0-windows-x64.zip`，并创建 GitHub Release 上传该压缩包（自动生成 Release Notes）；
    - **手动**：运行 `scripts/package-windows.ps1 -Version 0.2.0`（默认版本号与 `Cargo.toml` 保持一致），脚本执行 `cargo build --release --locked --target x86_64-pc-windows-msvc`，生成包含 `Aicraft.exe` 与 `使用说明.txt` 的 `target\packages\Aicraft-0.2.0-windows-x64.zip`；若目标 ZIP 已存在则脚本报错，要求更换版本号或清理旧包。
 3. 推送与合并请求由 `.github/workflows/ci.yml` 在 `windows-latest` 上运行格式检查、`cargo clippy --all-targets -- -D warnings` 与 `cargo test --locked`。
 4. 解压 ZIP 到独立临时目录，启动 `Aicraft.exe`，确认进程存活且响应正常后关闭。
@@ -551,5 +572,6 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 记录“待办事项”两项（魔塔 403、Civitai 401）已解决并移除该文件。
 - v0.1.1 更新：整仓库下载按仓库名与相对目录保存，支持辅助文件勾选并在删除/取消后清理空子目录；`.json` 辅助文件允许保存，HTML 始终拦截且权重伪装 JSON 仍拦截；下载列表表头固定；设置页改为两列卡片布局；可执行文件与压缩包统一命名为 `Aicraft`。
 - v0.2.0 更新：新增“工作流依赖”页（解析 ComfyUI UI/API 工作流、检查本地模型与自定义节点缺失、跳转搜索补齐）；下载可靠性增强（单任务限速、自动恢复未完成任务、Hugging Face 镜像自动回退、失败原因分类、同来源重复检测、队列导入导出）；新增 GitHub Actions CI/Release 自动构建与发布、启动时检查新版本；设置项新增 `speed_limit_kbps`、`auto_resume`、`mirror_fallback`、`check_updates`、`extra_model_paths`。
+- v0.2.0 发布自动化：`ci.yml` 在推送到 `main` 与 PR 时执行格式、Clippy 与测试；`release.yml` 在推送 `v*` 标签时校验标签与 `Cargo.toml` 版本一致、执行检查、调用 `scripts/package-windows.ps1` 生成 `Aicraft-<版本>-windows-x64.zip`，并通过 `softprops/action-gh-release@v2` 创建 Release 与自动生成说明。
 - v0.2.0 修复：工作流依赖的本地扫描改为后台线程，打开页面不再卡顿；支持 `extra_model_paths.yaml`、共享模型目录设置与符号链接/联接点以识别共享模型目录；自动恢复仅处理带有效 http(s) 来源的任务；测试不再写入真实 `%LOCALAPPDATA%\AICraft\tasks.json`；模型文件名搜索按去掉扩展名的仓库名检索，并通过必应 RSS 发现包含同名文件的 Hugging Face 仓库。
 - v0.2.0 修复：第三方前端 JS 节点（如“孤海注释”）继续作为自定义节点依赖提示安装对应插件（如 `goohai/Goohaitools-comfyui`），本地扫描支持匹配 JS 源码中的节点类型字符串与 `.pyd` 编译节点文件名（如 `TE_Text_Display.pyd` → `TE_text_display`）；通过 `properties.cnr_id == "comfy-core"` 与补充 `ResolutionSelector` 内置节点识别核心节点；读取 `properties.models` 中的下载链接为缺失模型提供“直接下载”按钮；插件搜索无结果时通过 GitHub README 全文检索、中文前缀与必应 RSS 兜底，可搜到“孤海注释”所属插件 `goohai/Goohaitools-comfyui` 及 `TE_text_display` 所属插件 `tl2012tl/TE_MAN`。
