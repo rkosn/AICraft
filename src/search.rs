@@ -659,10 +659,13 @@ async fn search_source_authenticated(
     query: &str,
     credentials: &Credentials,
 ) -> SearchResult {
+    let repo_query = repository_query(query);
     let result = match source {
-        Source::HuggingFace => search_hf(client, query, credentials.token(source)).await,
-        Source::ModelScope => search_ms(client, query, credentials.token(source)).await,
-        Source::Civitai => search_civitai(client, query, credentials.token(source)).await,
+        Source::HuggingFace => {
+            search_hf(client, query, &repo_query, credentials.token(source)).await
+        }
+        Source::ModelScope => search_ms(client, &repo_query, credentials.token(source)).await,
+        Source::Civitai => search_civitai(client, &repo_query, credentials.token(source)).await,
         Source::Direct => unreachable!(),
     };
     match result {
@@ -774,10 +777,11 @@ fn ms_repositories(value: &Value) -> Vec<Repository> {
 async fn search_hf(
     client: &Client,
     query: &str,
+    repo_query: &str,
     token: Option<&str>,
 ) -> Result<(Vec<ModelFile>, usize), String> {
     let mut request = client.get("https://huggingface.co/api/models").query(&[
-        ("search", query),
+        ("search", repo_query),
         ("limit", "20"),
         ("sort", "downloads"),
         ("direction", "-1"),
@@ -789,8 +793,75 @@ async fn search_hf(
         .send()
         .await
         .map_err(|e| e.without_url().to_string())?;
-    let repos = hf_repositories(&json(response).await?);
+    let mut repos = hf_repositories(&json(response).await?);
+    if weight_filename(query).is_some() {
+        for repo in discover_hf_repos_by_filename(client, query, token).await {
+            if !repos
+                .iter()
+                .any(|existing| existing.id.eq_ignore_ascii_case(&repo.id))
+            {
+                repos.push(repo);
+            }
+        }
+    }
+    repos.truncate(20);
     list_repositories(client, Source::HuggingFace, repos, token).await
+}
+
+/// 通过必应 RSS 搜索精确文件名，发现包含该文件的 Hugging Face 仓库。
+async fn discover_hf_repos_by_filename(
+    client: &Client,
+    filename: &str,
+    token: Option<&str>,
+) -> Vec<Repository> {
+    let query = format!("\"{}\" site:huggingface.co", filename.trim());
+    let request = client
+        .get("https://www.bing.com/search")
+        .query(&[("format", "rss"), ("q", query.as_str()), ("setlang", "en")])
+        .timeout(Duration::from_secs(8));
+    let Ok(response) = request.send().await else {
+        return Vec::new();
+    };
+    if !response.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(body) = response.text().await else {
+        return Vec::new();
+    };
+    let ids = parse_bing_rss_hf_repos(&body);
+    let mut tasks = JoinSet::new();
+    for id in ids.into_iter().take(8) {
+        let client = client.clone();
+        let token = token.map(str::to_owned);
+        tasks.spawn(async move { fetch_hf_repository(&client, &id, token.as_deref()).await });
+    }
+    let mut repos = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        if let Ok(Some(repo)) = result {
+            repos.push(repo);
+        }
+    }
+    repos
+}
+
+async fn fetch_hf_repository(client: &Client, id: &str, token: Option<&str>) -> Option<Repository> {
+    let url = format!("https://huggingface.co/api/models/{id}");
+    let mut request = client.get(url);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let value: Value = response.json().await.ok()?;
+    let model_id = value.get("id").and_then(Value::as_str)?.to_owned();
+    Some(Repository {
+        name: model_id.rsplit('/').next().unwrap_or(&model_id).to_owned(),
+        id: model_id,
+        revision: "main".into(),
+        downloads: number(&value, &["downloads"]),
+    })
 }
 
 async fn search_ms(
@@ -1163,6 +1234,131 @@ pub fn is_weight(path: &str) -> bool {
     )
 }
 
+const WEIGHT_EXTENSIONS: &[&str] = &[
+    "safetensors",
+    "ckpt",
+    "pt",
+    "pth",
+    "bin",
+    "gguf",
+    "onnx",
+    "sft",
+];
+
+/// 判断查询是否形如单个模型文件名（含权重扩展名且不含空白）。
+pub fn weight_filename(query: &str) -> Option<&str> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) || trimmed.contains("://") {
+        return None;
+    }
+    let (stem, extension) = trimmed.rsplit_once('.')?;
+    if !stem.is_empty() && WEIGHT_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()) {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
+fn filename_stem(filename: &str) -> &str {
+    filename
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(filename)
+}
+
+/// 关键词搜索实际使用的查询：模型文件名去掉扩展名后更容易匹配到同名仓库。
+pub fn repository_query(query: &str) -> String {
+    match weight_filename(query) {
+        Some(filename) => filename_stem(filename).to_owned(),
+        None => query.trim().to_owned(),
+    }
+}
+
+/// 从 Hugging Face 链接中提取 `owner/repo`，忽略数据集、文档等非模型页面。
+pub fn parse_hf_repo_id(url: &str) -> Option<String> {
+    const RESERVED_OWNERS: &[&str] = &[
+        "datasets",
+        "spaces",
+        "models",
+        "papers",
+        "docs",
+        "blog",
+        "pricing",
+        "join",
+        "login",
+        "logout",
+        "new",
+        "settings",
+        "search",
+        "organizations",
+        "tasks",
+        "enterprise",
+        "support",
+        "terms",
+        "privacy",
+        "security",
+        "brand",
+        "changelog",
+        "mobile",
+        "posts",
+        "learn",
+        "audio",
+        "images",
+        "video",
+    ];
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    if !matches!(host, "huggingface.co" | "www.huggingface.co") {
+        return None;
+    }
+    let segments: Vec<&str> = parsed
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    let owner = segments[0];
+    let repo = segments[1];
+    if RESERVED_OWNERS.contains(&owner.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    if !valid(owner) || !valid(repo) {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+/// 解析必应 RSS 搜索结果中的 Hugging Face 仓库链接（去重并保持顺序）。
+pub fn parse_bing_rss_hf_repos(xml: &str) -> Vec<String> {
+    let mut repos = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<link>") {
+        let after = &rest[start + "<link>".len()..];
+        let Some(end) = after.find("</link>") else {
+            break;
+        };
+        let link = after[..end].trim();
+        if let Some(id) = parse_hf_repo_id(link) {
+            if !repos
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&id))
+            {
+                repos.push(id);
+            }
+        }
+        rest = &after[end + "</link>".len()..];
+    }
+    repos
+}
+
 fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -1397,5 +1593,76 @@ mod tests {
             Some("https://example.com/2".into())
         );
         assert_eq!(next_link("<https://example.com/3>; rel=\"last\""), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires access to public model services"]
+    async fn live_filename_search_finds_hf_repo() {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(25))
+            .build()
+            .unwrap();
+        let result = search_source(
+            &client,
+            Source::HuggingFace,
+            "realism_engine_krea2_v2.safetensors",
+        )
+        .await;
+        println!(
+            "{} files, warning: {:?}",
+            result.files.len(),
+            result.warning
+        );
+        assert!(result
+            .files
+            .iter()
+            .any(|file| file.path.ends_with("realism_engine_krea2_v2.safetensors")));
+        assert!(result
+            .files
+            .iter()
+            .any(|file| file.repository.to_ascii_lowercase().contains("kr3a")));
+    }
+
+    #[test]
+    fn filename_queries_search_repositories_by_stem() {
+        assert_eq!(
+            weight_filename("realism_engine_krea2_v2.safetensors"),
+            Some("realism_engine_krea2_v2.safetensors")
+        );
+        assert_eq!(
+            repository_query("realism_engine_krea2_v2.safetensors"),
+            "realism_engine_krea2_v2"
+        );
+        assert_eq!(repository_query("flux lora"), "flux lora");
+        assert_eq!(weight_filename("flux lora"), None);
+        assert_eq!(weight_filename("model.txt"), None);
+        assert_eq!(weight_filename("https://example.com/a.gguf"), None);
+    }
+
+    #[test]
+    fn parses_huggingface_repo_links_from_bing_rss() {
+        let rss = r#"<rss><channel>
+            <link>http://www.bing.com:80/search?q=test</link>
+            <item><link>https://huggingface.co/Kutches/Kr3a/blob/main/realism_engine_krea2_v2.safetensors</link></item>
+            <item><link>https://huggingface.co/Kutches/Kr3a/tree/main</link></item>
+            <item><link>https://huggingface.co/Buattensorart2/dari_civitai/blob/main/krea2/realism_engine_krea2_v2.safetensors</link></item>
+            <item><link>https://huggingface.co/datasets/foo/bar</link></item>
+            <item><link>https://huggingface.co/docs/transformers/index</link></item>
+            <item><link>https://civitai.red/models/1</link></item>
+            <item><link>https://huggingface.co/uzumix/realism_engine_krea2_v2</link></item>
+        </channel></rss>"#;
+        assert_eq!(
+            parse_bing_rss_hf_repos(rss),
+            vec![
+                "Kutches/Kr3a".to_owned(),
+                "Buattensorart2/dari_civitai".to_owned(),
+                "uzumix/realism_engine_krea2_v2".to_owned(),
+            ]
+        );
+        assert_eq!(
+            parse_hf_repo_id("https://huggingface.co/owner/repo/resolve/main/a.safetensors"),
+            Some("owner/repo".into())
+        );
+        assert_eq!(parse_hf_repo_id("https://example.com/owner/repo"), None);
     }
 }

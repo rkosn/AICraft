@@ -265,6 +265,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 搜索输入提示“关键词或 GitHub / GitLab 仓库地址”，右侧“搜索”按钮。
 - 输入 GitHub/GitLab HTTPS 仓库地址或 `git clone <url>` 时，不请求搜索接口，直接生成一条“手动输入的仓库”结果。
 - 关键词搜索：并发请求 GitHub `GET https://api.github.com/search/repositories?q=<q> ComfyUI&per_page=20` 与 GitLab `GET https://gitlab.com/api/v4/projects?search=<q>&simple=true&per_page=20`，合并结果，单个来源失败以“；”合并报错。
+- 模型文件名搜索增强：当关键词是单个权重文件名（`.safetensors`、`.ckpt`、`.pt`、`.pth`、`.bin`、`.gguf`、`.onnx`、`.sft`）时，各平台仓库搜索使用去掉扩展名的名称（如 `realism_engine_krea2_v2.safetensors` → `realism_engine_krea2_v2`）；Hugging Face 还会通过必应 RSS 搜索 `"<文件名>" site:huggingface.co` 发现包含该文件的仓库（最多 8 个，8 秒超时），再通过 HF API 读取这些仓库的权重文件。必应搜索失败或不可达时自动忽略，不影响按仓库名的搜索结果。
 - 结果表格列：仓库（含简介）、操作；每行提供“安装插件”与“打开链接”（浏览器打开仓库页）。
 - 搜索进行中隐藏底部“插件任务日志”面板，结果列表填满剩余高度；搜索结束显示“找到 N 个仓库”。
 
@@ -425,6 +426,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | HF 镜像 | 开启 `hf_mirror` 时 `huggingface.co` → `hf-mirror.com`；开启 `mirror_fallback` 时重试自动在两站点间切换 |
 | 校验请求 | 超时 12 秒，见 4.4.3 |
 | 更新检查 | `https://api.github.com/repos/rkosn/AICraft/releases/latest`（超时 10 秒） |
+| 文件名搜索 | `https://www.bing.com/search?format=rss&q="<文件名>" site:huggingface.co`（超时 8 秒，仅 Hugging Face 文件名查询使用） |
 | 下载 | 走系统代理；Git 代理仅作用于 git 子进程 |
 
 ### 5.2 路径与文件名安全
@@ -483,11 +485,11 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 ## 7. 测试与验收
 
-### 7.1 自动化测试分布（当前 192 项通过，2 项忽略）
+### 7.1 自动化测试分布（当前 194 项通过，3 项忽略）
 
 | 模块 | 测试数 | 覆盖重点 |
 | --- | --- | --- |
-| `search.rs` | 8（2 项联网测试忽略） | 链接识别、直链探测、仓库清单/分页、匹配率与排序、Civitai 链接 |
+| `search.rs` | 11（3 项联网测试忽略） | 链接识别、直链探测、仓库清单/分页、匹配率与排序、Civitai 链接、文件名仓库查询、必应 RSS 仓库链接解析、联网文件名搜索 |
 | `search_ui.rs` | 17 | 平台过滤、选择/复制、浏览目录、结果展示、整仓库全选与保存子目录 |
 | `download.rs` | 66 | 状态/重试、单连接续传、分段与合并、HTML/JSON 校验、落盘回滚、冲突（含同来源）、历史恢复、自动恢复（含无效来源跳过）、限速、镜像回退、失败分类、队列导入导出、测试历史隔离、筛选/排序/框选、固定表头、空目录清理、URL 改写、UA |
 | `plugins.rs` | 13 | 仓库校验、搜索地址、安装/更新命令、取消、代理、输出与失败归纳、已安装扫描 |
@@ -523,6 +525,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 工作流依赖识别基于节点类型、输入键名与文件扩展名启发式判断；新增内置节点或非标准加载器可能被误报为自定义节点或“其他模型”，需人工确认。
 - 自动更新检查仅提示新版本并打开发布页，不自动下载或安装更新。
 - 下载限速为平均速率节流，实际速度可能因分块并行与网络抖动略有偏差。
+- 文件名搜索依赖必应 RSS 发现“仓库名与文件名不同”的 Hugging Face 仓库；若必应不可达或被限流，仅能按去掉扩展名后的仓库名搜索。
 
 ---
 
@@ -538,4 +541,4 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 记录“待办事项”两项（魔塔 403、Civitai 401）已解决并移除该文件。
 - v0.1.1 更新：整仓库下载按仓库名与相对目录保存，支持辅助文件勾选并在删除/取消后清理空子目录；`.json` 辅助文件允许保存，HTML 始终拦截且权重伪装 JSON 仍拦截；下载列表表头固定；设置页改为两列卡片布局；可执行文件与压缩包统一命名为 `Aicraft`。
 - v0.2.0 更新：新增“工作流依赖”页（解析 ComfyUI UI/API 工作流、检查本地模型与自定义节点缺失、跳转搜索补齐）；下载可靠性增强（单任务限速、自动恢复未完成任务、Hugging Face 镜像自动回退、失败原因分类、同来源重复检测、队列导入导出）；新增 GitHub Actions CI/Release 自动构建与发布、启动时检查新版本；设置项新增 `speed_limit_kbps`、`auto_resume`、`mirror_fallback`、`check_updates`、`extra_model_paths`。
-- v0.2.0 修复：工作流依赖的本地扫描改为后台线程，打开页面不再卡顿；支持 `extra_model_paths.yaml`、额外模型目录设置与符号链接/联接点以识别共享模型目录；自动恢复仅处理带有效 http(s) 来源的任务；测试不再写入真实 `%LOCALAPPDATA%\AICraft\tasks.json`。
+- v0.2.0 修复：工作流依赖的本地扫描改为后台线程，打开页面不再卡顿；支持 `extra_model_paths.yaml`、共享模型目录设置与符号链接/联接点以识别共享模型目录；自动恢复仅处理带有效 http(s) 来源的任务；测试不再写入真实 `%LOCALAPPDATA%\AICraft\tasks.json`；模型文件名搜索按去掉扩展名的仓库名检索，并通过必应 RSS 发现包含同名文件的 Hugging Face 仓库。
