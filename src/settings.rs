@@ -6,6 +6,7 @@ pub enum PathField {
     Downloads,
     ComfyRoot,
     Python,
+    ExtraModels,
 }
 
 pub fn log_file() -> PathBuf {
@@ -175,24 +176,24 @@ fn default_auto_resume() -> bool {
 
 pub const SPEED_LIMIT_MAX_KBPS: u64 = 1_048_576;
 
-/// 规范化额外模型目录列表：每行一个，也支持用分号分隔，去掉空项、注释与重复项。
+/// 规范化共享模型目录：只保留第一个有效路径（兼容旧版多行或分号分隔配置）。
 pub fn normalize_extra_model_paths(value: &str) -> String {
-    let mut seen = std::collections::HashSet::new();
     value
         .lines()
         .flat_map(|line| line.split(';'))
         .map(|part| part.trim().trim_matches('"').trim_matches('\'').trim())
-        .filter(|part| !part.is_empty() && !part.starts_with('#'))
-        .filter(|part| seen.insert(part.to_ascii_lowercase()))
-        .collect::<Vec<_>>()
-        .join("\n")
+        .find(|part| !part.is_empty() && !part.starts_with('#'))
+        .unwrap_or("")
+        .to_owned()
 }
 
 pub fn split_extra_model_paths(value: &str) -> Vec<std::path::PathBuf> {
-    normalize_extra_model_paths(value)
-        .lines()
-        .map(std::path::PathBuf::from)
-        .collect()
+    let normalized = normalize_extra_model_paths(value);
+    if normalized.is_empty() {
+        Vec::new()
+    } else {
+        vec![std::path::PathBuf::from(normalized)]
+    }
 }
 
 pub const DOWNLOAD_WIDTHS_MIN: [u16; 6] = [140, 64, 64, 72, 120, 80];
@@ -610,13 +611,21 @@ mod tests {
     }
 
     #[test]
-    fn extra_model_paths_are_normalized_and_deduplicated() {
+    fn extra_model_path_is_normalized_to_single_directory() {
         assert_eq!(
-            normalize_extra_model_paths(
-                " D:/models ; D:/models\n\n# comment\nD:/loras\n\"E:/shared\""
-            ),
-            "D:/models\nD:/loras\nE:/shared"
+            normalize_extra_model_paths(" D:/models ; D:/other\n# comment\n"),
+            "D:/models"
         );
+        assert_eq!(
+            normalize_extra_model_paths("\n  \"E:/shared\"  \n"),
+            "E:/shared"
+        );
+        assert_eq!(normalize_extra_model_paths("  \n# only comment\n"), "");
+        assert_eq!(
+            split_extra_model_paths("D:/models; D:/other"),
+            vec![PathBuf::from("D:/models")]
+        );
+        assert!(split_extra_model_paths(" ").is_empty());
         let settings = Settings {
             extra_model_paths: " D:/shared \n".into(),
             ..Default::default()

@@ -1037,20 +1037,16 @@ fn settings_left_column(ui: &mut egui::Ui, state: &mut SettingsPanel<'_>) {
                 state.actions.choose_path = Some(settings::PathField::Python);
             }
             ui.add_space(10.0);
-            settings_form_row(
+            if settings_path_input(
                 ui,
-                "额外模型目录（每行一个，用于共享模型）",
-                |ui| {
-                    let width = ui.available_width();
-                    ui.add_sized(
-                        [width, 66.0],
-                        egui::TextEdit::multiline(&mut state.settings.extra_model_paths)
-                            .hint_text("例如 E:\\AIDraw\\AIModels\\ComfyUIModels")
-                            .desired_rows(3)
-                            .desired_width(width),
-                    );
-                },
-            );
+                "共享模型目录",
+                &mut state.settings.extra_model_paths,
+                "例如 E:\\AIDraw\\AIModels\\ComfyUIModels",
+                "选择目录…",
+                can_choose,
+            ) {
+                state.actions.choose_path = Some(settings::PathField::ExtraModels);
+            }
             ui.add_space(8.0);
             settings_switch_row(
                 ui,
@@ -3421,6 +3417,9 @@ impl eframe::App for App {
                             settings::PathField::Downloads => self.settings.directory = path,
                             settings::PathField::ComfyRoot => self.settings.comfy_root = path,
                             settings::PathField::Python => self.settings.comfy_python = path,
+                            settings::PathField::ExtraModels => {
+                                self.settings.extra_model_paths = path
+                            }
                         },
                         Ok(None) => {}
                         Err(error) => {

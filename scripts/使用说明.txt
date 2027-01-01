@@ -4,5 +4,5 @@ AICraft · AI 工具箱
 解压后运行 Aicraft.exe。
 在设置页选择下载目录。使用插件管理前，请配置 ComfyUI 目录及 Python 路径。
 插件安装需要系统可运行 Git。Python 依赖安装使用所配置的 Python。
-把 ComfyUI 工作流 JSON 拖入窗口或粘贴到“工作流依赖”页，可检查缺失的模型与自定义节点并跳转搜索补齐；模型放在共享目录时，可在设置页的“额外模型目录”中填写路径，或使用 ComfyUI 的 extra_model_paths.yaml。
+把 ComfyUI 工作流 JSON 拖入窗口或粘贴到“工作流依赖”页，可检查缺失的模型与自定义节点并跳转搜索补齐；模型放在共享目录时，可在设置页的“共享模型目录”中填写或点击“选择目录…”，或使用 ComfyUI 的 extra_model_paths.yaml。
 设置、下载历史和日志保存在当前用户的 LocalAppData\AICraft 目录。
