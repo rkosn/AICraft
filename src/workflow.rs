@@ -948,6 +948,19 @@ impl WorkflowUi {
     ) -> Option<(WorkflowAction, String)> {
         self.poll_inventory(ui.ctx());
         self.ensure_inventory(ui.ctx(), comfy_root, extra_model_paths);
+        egui::ScrollArea::vertical()
+            .id_salt("workflow_page_scroll")
+            .auto_shrink([false, false])
+            .max_height(ui.available_height())
+            .show(ui, |ui| {
+                let action = self.show_content(ui, dark);
+                ui.add_space(16.0);
+                action
+            })
+            .inner
+    }
+
+    fn show_content(&mut self, ui: &mut egui::Ui, dark: bool) -> Option<(WorkflowAction, String)> {
         let mut action = None;
         egui::Frame::new()
             .fill(theme::surface(dark))
@@ -1612,6 +1625,80 @@ mod tests {
                 base.join("shared").join("vae2"),
                 PathBuf::from("C:/custom"),
             ]
+        );
+    }
+
+    fn find_text_y(output: &egui::FullOutput, text: &str) -> Option<f32> {
+        fn visit(shape: &egui::epaint::Shape, text: &str) -> Option<f32> {
+            match shape {
+                egui::epaint::Shape::Text(shape) => {
+                    (shape.galley.text() == text).then_some(shape.pos.y)
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    shapes.iter().find_map(|shape| visit(shape, text))
+                }
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| visit(&clipped.shape, text))
+    }
+
+    #[test]
+    fn workflow_model_list_scrolls_to_later_dependencies() {
+        let ctx = egui::Context::default();
+        ctx.set_style(crate::theme::style(&ctx, false));
+        let mut workflow = WorkflowUi::default();
+        let nodes: Vec<String> = (0..20)
+            .map(|i| {
+                format!(
+                    r#"{{"type":"LoraLoader","widgets_values":["model-{i:02}.safetensors", 1.0, 1.0]}}"#
+                )
+            })
+            .collect();
+        workflow.load_text(
+            format!(r#"{{"nodes":[{}]}}"#, nodes.join(",")),
+            Some("long.json".into()),
+        );
+        workflow.inventory = Some(LocalInventory::default());
+        workflow.inventory_root = WorkflowUi::inventory_key("", "");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 520.0));
+        let run = |workflow: &mut WorkflowUi, events: Vec<egui::Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = workflow.show(ui, "", "", false);
+                    });
+                },
+            )
+        };
+        let mut output = run(&mut workflow, vec![]);
+        assert!(find_text_y(&output, "model-00.safetensors").is_some());
+        assert!(find_text_y(&output, "model-19.safetensors").is_none());
+        let pointer = egui::pos2(450.0, 300.0);
+        for _ in 0..12 {
+            output = run(
+                &mut workflow,
+                vec![
+                    egui::Event::PointerMoved(pointer),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -400.0),
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+            );
+        }
+        assert!(
+            find_text_y(&output, "model-19.safetensors").is_some(),
+            "scrolling should reveal later model dependencies"
         );
     }
 
