@@ -130,6 +130,8 @@ pub struct Settings {
     pub mirror_fallback: bool,
     #[serde(default = "default_auto_resume")]
     pub check_updates: bool,
+    #[serde(default)]
+    pub extra_model_paths: String,
     pub dark: bool,
     pub comfy_root: String,
     pub comfy_python: String,
@@ -172,6 +174,26 @@ fn default_auto_resume() -> bool {
 }
 
 pub const SPEED_LIMIT_MAX_KBPS: u64 = 1_048_576;
+
+/// 规范化额外模型目录列表：每行一个，也支持用分号分隔，去掉空项、注释与重复项。
+pub fn normalize_extra_model_paths(value: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    value
+        .lines()
+        .flat_map(|line| line.split(';'))
+        .map(|part| part.trim().trim_matches('"').trim_matches('\'').trim())
+        .filter(|part| !part.is_empty() && !part.starts_with('#'))
+        .filter(|part| seen.insert(part.to_ascii_lowercase()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn split_extra_model_paths(value: &str) -> Vec<std::path::PathBuf> {
+    normalize_extra_model_paths(value)
+        .lines()
+        .map(std::path::PathBuf::from)
+        .collect()
+}
 
 pub const DOWNLOAD_WIDTHS_MIN: [u16; 6] = [140, 64, 64, 72, 120, 80];
 pub const DOWNLOAD_WIDTH_MAX: u16 = 900;
@@ -274,6 +296,7 @@ impl Default for Settings {
             speed_limit_kbps: 0,
             mirror_fallback: true,
             check_updates: true,
+            extra_model_paths: String::new(),
             dark: false,
             comfy_root: String::new(),
             comfy_python: String::new(),
@@ -322,6 +345,7 @@ impl Settings {
             .clamp(1, crate::download::MAX_SEGMENT_THREADS);
         settings.search_priority = settings.search_priority.min(2);
         settings.speed_limit_kbps = settings.speed_limit_kbps.min(SPEED_LIMIT_MAX_KBPS);
+        settings.extra_model_paths = normalize_extra_model_paths(&settings.extra_model_paths);
         settings.task_columns.normalize();
         normalize_installed_widths(&mut settings.installed_widths);
         settings.git_proxy = settings.git_proxy.trim().into();
@@ -347,6 +371,7 @@ impl Settings {
             .clamp(1, crate::download::MAX_SEGMENT_THREADS);
         settings.search_priority = settings.search_priority.min(2);
         settings.speed_limit_kbps = settings.speed_limit_kbps.min(SPEED_LIMIT_MAX_KBPS);
+        settings.extra_model_paths = normalize_extra_model_paths(&settings.extra_model_paths);
         settings.task_columns.normalize();
         normalize_installed_widths(&mut settings.installed_widths);
         if !PathBuf::from(&settings.directory).is_absolute() {
@@ -532,6 +557,7 @@ mod tests {
             speed_limit_kbps: 4096,
             mirror_fallback: false,
             check_updates: false,
+            extra_model_paths: "D:/shared".into(),
             dark: true,
             comfy_root: "D:/ComfyUI".into(),
             comfy_python: "D:/Python/python.exe".into(),
@@ -547,6 +573,7 @@ mod tests {
         assert_eq!(restored.speed_limit_kbps, 4096);
         assert!(!restored.mirror_fallback);
         assert!(!restored.check_updates);
+        assert_eq!(restored.extra_model_paths, "D:/shared");
         assert!(restored.dark && restored.auto_install_comfy_dependencies);
         assert_eq!(restored.comfy_python, settings.comfy_python);
         assert!(restored.git_proxy_enabled);
@@ -580,6 +607,23 @@ mod tests {
             settings.validated().unwrap().speed_limit_kbps,
             SPEED_LIMIT_MAX_KBPS
         );
+    }
+
+    #[test]
+    fn extra_model_paths_are_normalized_and_deduplicated() {
+        assert_eq!(
+            normalize_extra_model_paths(
+                " D:/models ; D:/models\n\n# comment\nD:/loras\n\"E:/shared\""
+            ),
+            "D:/models\nD:/loras\nE:/shared"
+        );
+        let settings = Settings {
+            extra_model_paths: " D:/shared \n".into(),
+            ..Default::default()
+        };
+        assert_eq!(settings.validated().unwrap().extra_model_paths, "D:/shared");
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert!(missing.extra_model_paths.is_empty());
     }
 
     #[test]

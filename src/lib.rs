@@ -1036,6 +1036,21 @@ fn settings_left_column(ui: &mut egui::Ui, state: &mut SettingsPanel<'_>) {
             ) {
                 state.actions.choose_path = Some(settings::PathField::Python);
             }
+            ui.add_space(10.0);
+            settings_form_row(
+                ui,
+                "额外模型目录（每行一个，用于共享模型）",
+                |ui| {
+                    let width = ui.available_width();
+                    ui.add_sized(
+                        [width, 66.0],
+                        egui::TextEdit::multiline(&mut state.settings.extra_model_paths)
+                            .hint_text("例如 E:\\AIDraw\\AIModels\\ComfyUIModels")
+                            .desired_rows(3)
+                            .desired_width(width),
+                    );
+                },
+            );
             ui.add_space(8.0);
             settings_switch_row(
                 ui,
@@ -3805,8 +3820,12 @@ impl eframe::App for App {
                 }
                 if self.page == Page::Workflow {
                     let comfy_root = self.settings.comfy_root.clone();
+                    let extra_model_paths = self.settings.extra_model_paths.clone();
                     let dark = ui.visuals().dark_mode;
-                    if let Some((action, query)) = self.workflow.show(ui, &comfy_root, dark) {
+                    if let Some((action, query)) =
+                        self.workflow
+                            .show(ui, &comfy_root, &extra_model_paths, dark)
+                    {
                         match action {
                             workflow::WorkflowAction::SearchModel => {
                                 self.search.search_for(

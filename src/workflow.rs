@@ -2,6 +2,7 @@ use crate::theme;
 use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 /// 工作流中引用的模型文件类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -434,98 +435,243 @@ const CORE_NODES: &[&str] = &[
     "PreviewAny",
 ];
 
-/// 配置了 ComfyUI 目录时扫描本地 models 与 custom_nodes，用于标记缺失依赖。
+/// 配置了 ComfyUI 目录或额外模型目录时扫描本地依赖，用于标记缺失。
 #[derive(Clone, Debug, Default)]
 pub struct LocalInventory {
     pub configured: bool,
     pub comfy_dir: Option<PathBuf>,
+    pub model_dirs: Vec<PathBuf>,
     pub warnings: Vec<String>,
     model_files: HashSet<String>,
     model_paths: HashSet<String>,
+    models_scanned: bool,
     installed_nodes: Vec<String>,
     node_identifiers: HashSet<String>,
 }
 
 const MAX_SCAN_FILES: usize = 50_000;
 
-pub fn scan_local(comfy_root: &str) -> LocalInventory {
+pub fn scan_local(comfy_root: &str, extra_model_paths: &str) -> LocalInventory {
     let root = comfy_root.trim();
+    let extra_dirs = crate::settings::split_extra_model_paths(extra_model_paths);
     let mut inventory = LocalInventory::default();
-    if root.is_empty() {
+    if root.is_empty() && extra_dirs.is_empty() {
         return inventory;
     }
-    let Some(comfy_dir) = crate::plugins::comfy_directory(Path::new(root)) else {
-        inventory.configured = true;
-        inventory
-            .warnings
-            .push("已配置的 ComfyUI 目录无效，未检查本地文件".into());
-        return inventory;
-    };
     inventory.configured = true;
-    let models_dir = comfy_dir.join("models");
-    inventory.comfy_dir = Some(comfy_dir.clone());
-    if models_dir.is_dir() {
-        let mut seen = 0usize;
-        let mut stack = vec![(models_dir.clone(), String::new(), 0usize)];
-        while let Some((directory, relative, depth)) = stack.pop() {
-            if depth > 8 || seen >= MAX_SCAN_FILES {
-                continue;
-            }
-            let Ok(entries) = std::fs::read_dir(&directory) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
-                    continue;
+    let mut model_dirs: Vec<PathBuf> = Vec::new();
+    let mut seen_dirs: HashSet<String> = HashSet::new();
+    let push_dir = |dir: PathBuf, model_dirs: &mut Vec<PathBuf>, seen: &mut HashSet<String>| {
+        if !dir.is_dir() {
+            return;
+        }
+        let key = dir.to_string_lossy().to_ascii_lowercase();
+        if seen.insert(key) {
+            model_dirs.push(dir);
+        }
+    };
+    if !root.is_empty() {
+        match crate::plugins::comfy_directory(Path::new(root)) {
+            Some(comfy_dir) => {
+                inventory.comfy_dir = Some(comfy_dir.clone());
+                push_dir(comfy_dir.join("models"), &mut model_dirs, &mut seen_dirs);
+                for yaml in ["extra_model_paths.yaml", "extra_model_paths.yml"] {
+                    let path = comfy_dir.join(yaml);
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        for dir in parse_extra_model_paths_yaml(&text, &comfy_dir) {
+                            push_dir(dir, &mut model_dirs, &mut seen_dirs);
+                        }
+                    }
                 }
-                let Ok(file_type) = entry.file_type() else {
-                    continue;
-                };
-                if file_type.is_dir() {
-                    let child = if relative.is_empty() {
-                        name
-                    } else {
-                        format!("{relative}/{name}")
-                    };
-                    stack.push((path, child, depth + 1));
-                } else if file_type.is_file() {
-                    seen += 1;
-                    let lower = name.to_ascii_lowercase();
-                    inventory.model_files.insert(lower);
-                    let relative_path = if relative.is_empty() {
-                        name
-                    } else {
-                        format!("{relative}/{name}")
-                    };
-                    inventory
-                        .model_paths
-                        .insert(relative_path.to_ascii_lowercase());
-                }
+                scan_custom_nodes(&comfy_dir, &mut inventory);
             }
+            None => inventory
+                .warnings
+                .push("已配置的 ComfyUI 目录无效，未检查自定义节点".into()),
         }
     }
-    let nodes_dir = comfy_dir.join("custom_nodes");
-    if let Ok(entries) = std::fs::read_dir(&nodes_dir) {
-        for entry in entries.flatten() {
-            if entry.path().is_dir() {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if !name.starts_with('.') && !name.starts_with("__pycache__") {
-                    collect_node_identifiers(&entry.path(), 0, &mut inventory.node_identifiers);
-                    inventory.installed_nodes.push(name);
-                }
-            }
+    for dir in extra_dirs {
+        push_dir(dir, &mut model_dirs, &mut seen_dirs);
+    }
+    if !model_dirs.is_empty() {
+        inventory.models_scanned = true;
+        let mut scanned = 0usize;
+        let mut visited = HashSet::new();
+        for dir in &model_dirs {
+            scan_model_dir(dir, &mut inventory, &mut scanned, &mut visited);
         }
     }
+    inventory.model_dirs = model_dirs;
     inventory
+}
+
+fn scan_model_dir(
+    root: &Path,
+    inventory: &mut LocalInventory,
+    scanned: &mut usize,
+    visited: &mut HashSet<String>,
+) {
+    let mut stack = vec![(root.to_path_buf(), String::new(), 0usize)];
+    while let Some((directory, relative, depth)) = stack.pop() {
+        if depth > 8 || *scanned >= MAX_SCAN_FILES {
+            continue;
+        }
+        let visit_key = std::fs::canonicalize(&directory)
+            .map(|path| path.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|_| directory.to_string_lossy().to_ascii_lowercase());
+        if !visited.insert(visit_key) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if *scanned >= MAX_SCAN_FILES {
+                break;
+            }
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                let child = if relative.is_empty() {
+                    name
+                } else {
+                    format!("{relative}/{name}")
+                };
+                stack.push((path, child, depth + 1));
+            } else if path.is_file() {
+                *scanned += 1;
+                inventory.model_files.insert(name.to_ascii_lowercase());
+                let relative_path = if relative.is_empty() {
+                    name
+                } else {
+                    format!("{relative}/{name}")
+                };
+                inventory
+                    .model_paths
+                    .insert(relative_path.to_ascii_lowercase());
+            }
+        }
+    }
+}
+
+fn scan_custom_nodes(comfy_dir: &Path, inventory: &mut LocalInventory) {
+    let nodes_dir = comfy_dir.join("custom_nodes");
+    let Ok(entries) = std::fs::read_dir(&nodes_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with('.') || name.starts_with("__pycache__") {
+            continue;
+        }
+        collect_node_identifiers(&path, 0, &mut inventory.node_identifiers);
+        inventory.installed_nodes.push(name);
+    }
+}
+
+/// 解析 ComfyUI 的 extra_model_paths.yaml：收集各分组下 base_path 与模型目录条目。
+fn parse_extra_model_paths_yaml(text: &str, base_dir: &Path) -> Vec<PathBuf> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut dirs = Vec::new();
+    let mut section_base: Option<PathBuf> = None;
+    let mut index = 0usize;
+    let resolve = |value: &str, section_base: &Option<PathBuf>, dirs: &mut Vec<PathBuf>| {
+        let value = value.trim().trim_matches('"').trim_matches('\'').trim();
+        if value.is_empty() || matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+            return;
+        }
+        let candidate = PathBuf::from(value);
+        let resolved = if candidate.is_absolute() {
+            candidate
+        } else {
+            let base = section_base.as_deref().unwrap_or(base_dir);
+            base.join(candidate)
+        };
+        dirs.push(resolved);
+    };
+    while index < lines.len() {
+        let raw = strip_yaml_comment(lines[index]);
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            index += 1;
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        if indent == 0 {
+            section_base = None;
+            index += 1;
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once(':') else {
+            index += 1;
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        if matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+            index += 1;
+            while index < lines.len() {
+                let next_raw = strip_yaml_comment(lines[index]);
+                let next = next_raw.trim();
+                if next.is_empty() {
+                    index += 1;
+                    continue;
+                }
+                let next_indent = next_raw.len() - next_raw.trim_start().len();
+                if next_indent <= indent {
+                    break;
+                }
+                let item = next.trim_start_matches("- ").trim();
+                resolve(item, &section_base, &mut dirs);
+                index += 1;
+            }
+            continue;
+        }
+        if key == "base_path" {
+            let value = value.trim_matches('"').trim_matches('\'').trim();
+            let candidate = PathBuf::from(value);
+            let resolved = if candidate.is_absolute() {
+                candidate
+            } else {
+                base_dir.join(candidate)
+            };
+            section_base = Some(resolved);
+        } else if !value.is_empty() && !matches!(key, "is_default" | "download_model_base") {
+            resolve(value, &section_base, &mut dirs);
+        }
+        index += 1;
+    }
+    dirs
+}
+
+fn strip_yaml_comment(line: &str) -> &str {
+    match line.find('#') {
+        Some(index)
+            if index == 0
+                || line[..index]
+                    .chars()
+                    .last()
+                    .is_some_and(char::is_whitespace) =>
+        {
+            &line[..index]
+        }
+        _ => line,
+    }
 }
 
 /// 扫描自定义节点目录下的 Python 源码，收集可能注册的节点类名/映射键。
 fn collect_node_identifiers(directory: &Path, depth: usize, identifiers: &mut HashSet<String>) {
-    const MAX_DEPTH: usize = 4;
-    const MAX_FILES: usize = 600;
+    const MAX_DEPTH: usize = 3;
+    const MAX_FILES: usize = 300;
     const MAX_FILE_BYTES: u64 = 512 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024;
     if depth > MAX_DEPTH || identifiers.len() > 200_000 {
         return;
     }
@@ -533,8 +679,9 @@ fn collect_node_identifiers(directory: &Path, depth: usize, identifiers: &mut Ha
         return;
     };
     let mut files = 0usize;
+    let mut bytes = 0u64;
     for entry in entries.flatten() {
-        if files >= MAX_FILES {
+        if files >= MAX_FILES || bytes >= MAX_TOTAL_BYTES {
             break;
         }
         let path = entry.path();
@@ -546,12 +693,9 @@ fn collect_node_identifiers(directory: &Path, depth: usize, identifiers: &mut Ha
         {
             continue;
         }
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_dir() {
+        if path.is_dir() {
             collect_node_identifiers(&path, depth + 1, identifiers);
-        } else if file_type.is_file()
+        } else if path.is_file()
             && path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
@@ -563,6 +707,7 @@ fn collect_node_identifiers(directory: &Path, depth: usize, identifiers: &mut Ha
             if metadata.len() > MAX_FILE_BYTES {
                 continue;
             }
+            bytes = bytes.saturating_add(metadata.len());
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
@@ -646,7 +791,7 @@ impl LocalInventory {
     }
 
     pub fn model_status(&self, name: &str) -> LocalStatus {
-        if !self.configured || self.comfy_dir.is_none() {
+        if !self.configured || !self.models_scanned {
             LocalStatus::Unchecked
         } else if self.has_model(name) {
             LocalStatus::Found
@@ -656,7 +801,7 @@ impl LocalInventory {
     }
 
     pub fn node_status(&self, node_type: &str) -> LocalStatus {
-        if !self.configured || self.comfy_dir.is_none() {
+        if self.comfy_dir.is_none() {
             LocalStatus::Unchecked
         } else if self.has_node(node_type) {
             LocalStatus::Found
@@ -688,6 +833,8 @@ pub struct WorkflowUi {
     inventory: Option<LocalInventory>,
     inventory_root: String,
     inventory_dirty: bool,
+    inventory_pending: Option<mpsc::Receiver<LocalInventory>>,
+    pending_root: String,
     message: Option<String>,
 }
 
@@ -729,7 +876,6 @@ impl WorkflowUi {
     pub fn parse(&mut self) {
         self.message = None;
         self.report = Some(parse_workflow(&self.input));
-        self.inventory_dirty = true;
     }
 
     pub fn clear(&mut self) {
@@ -744,22 +890,64 @@ impl WorkflowUi {
         self.report.as_ref()
     }
 
-    fn refresh_inventory(&mut self, comfy_root: &str) {
-        let trimmed = comfy_root.trim();
-        if self.inventory.is_none() || self.inventory_root != trimmed || self.inventory_dirty {
-            self.inventory = Some(scan_local(trimmed));
-            self.inventory_root = trimmed.to_owned();
+    fn inventory_key(comfy_root: &str, extra_model_paths: &str) -> String {
+        format!(
+            "{}\n{}",
+            comfy_root.trim(),
+            crate::settings::normalize_extra_model_paths(extra_model_paths)
+        )
+    }
+
+    fn poll_inventory(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = self.inventory_pending.take() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(inventory) => self.inventory = Some(inventory),
+            Err(mpsc::TryRecvError::Empty) => {
+                self.inventory_pending = Some(receiver);
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
+    fn ensure_inventory(&mut self, ctx: &egui::Context, comfy_root: &str, extra_model_paths: &str) {
+        let key = Self::inventory_key(comfy_root, extra_model_paths);
+        if self.inventory_root != key {
+            self.inventory = None;
+            self.inventory_root = key.clone();
             self.inventory_dirty = false;
         }
+        if self.inventory_pending.is_some() {
+            if self.pending_root == key && !self.inventory_dirty {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+        } else if self.inventory.is_some() && !self.inventory_dirty {
+            return;
+        }
+        let root = comfy_root.trim().to_owned();
+        let extra = extra_model_paths.trim().to_owned();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(scan_local(&root, &extra));
+        });
+        self.inventory_pending = Some(receiver);
+        self.pending_root = key;
+        self.inventory_dirty = false;
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
 
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         comfy_root: &str,
+        extra_model_paths: &str,
         dark: bool,
     ) -> Option<(WorkflowAction, String)> {
-        self.refresh_inventory(comfy_root);
+        self.poll_inventory(ui.ctx());
+        self.ensure_inventory(ui.ctx(), comfy_root, extra_model_paths);
         let mut action = None;
         egui::Frame::new()
             .fill(theme::surface(dark))
@@ -827,24 +1015,42 @@ impl WorkflowUi {
                                 .text_color(theme::text(dark)),
                         );
                     });
+                ui.add_space(6.0);
+                if self.inventory_pending.is_some() {
+                    ui.label(
+                        egui::RichText::new("正在后台扫描本地 ComfyUI 与共享模型目录…")
+                            .size(11.5)
+                            .color(theme::text3(dark)),
+                    );
+                    ui.add_space(4.0);
+                }
                 if let Some(inventory) = &self.inventory {
-                    ui.add_space(6.0);
                     let (text, color) = if !inventory.configured {
                         (
-                            "未配置 ComfyUI 目录：仅列出依赖，不检查本地是否已有文件。".to_owned(),
+                            "未配置 ComfyUI 目录或额外模型目录：仅列出依赖，不检查本地是否已有文件。"
+                                .to_owned(),
                             theme::text3(dark),
                         )
                     } else if let Some(warning) = inventory.warnings.first() {
                         (warning.clone(), theme::warning(dark))
+                    } else if inventory.comfy_dir.is_none() {
+                        (
+                            format!(
+                                "已检查 {} 个额外模型目录（未配置有效 ComfyUI 目录，未检查自定义节点）",
+                                inventory.model_dirs.len()
+                            ),
+                            theme::success(dark),
+                        )
                     } else {
                         (
                             format!(
-                                "已检查本地 ComfyUI：{}",
+                                "已检查本地 ComfyUI：{}（{} 个模型目录）",
                                 inventory
                                     .comfy_dir
                                     .as_ref()
                                     .map(|path| path.display().to_string())
-                                    .unwrap_or_default()
+                                    .unwrap_or_default(),
+                                inventory.model_dirs.len()
                             ),
                             theme::success(dark),
                         )
@@ -1249,7 +1455,7 @@ mod tests {
     fn local_inventory_marks_found_and_missing_dependencies() {
         let root = temp_root("inventory");
         let comfy_root = root.join("ComfyUI/").display().to_string();
-        let inventory = scan_local(&comfy_root);
+        let inventory = scan_local(&comfy_root, "");
         assert!(inventory.configured && inventory.comfy_dir.is_some());
         assert!(inventory.has_model("sub/model.safetensors"));
         assert!(inventory.has_model("model.safetensors"));
@@ -1284,7 +1490,7 @@ mod tests {
             "NODE_CLASS_MAPPINGS = {\"FancyUpscaleNode\": FancyUpscaleNode}\n",
         )
         .unwrap();
-        let inventory = scan_local(&root.join("ComfyUI").display().to_string());
+        let inventory = scan_local(&root.join("ComfyUI").display().to_string(), "");
         assert_eq!(
             inventory.node_status("FancyUpscaleNode"),
             LocalStatus::Found
@@ -1298,7 +1504,7 @@ mod tests {
 
     #[test]
     fn unconfigured_local_inventory_reports_unchecked() {
-        let inventory = scan_local("");
+        let inventory = scan_local("", "");
         assert!(!inventory.configured);
         assert_eq!(
             inventory.model_status("model.safetensors"),
@@ -1313,6 +1519,7 @@ mod tests {
                 .join("aicraft-missing-comfy-dir")
                 .display()
                 .to_string(),
+            "",
         );
         assert!(invalid.configured);
         assert_eq!(
@@ -1320,6 +1527,120 @@ mod tests {
             LocalStatus::Unchecked
         );
         assert!(!invalid.warnings.is_empty());
+    }
+
+    #[test]
+    fn extra_model_paths_detect_shared_models_outside_comfyui() {
+        let root = temp_root("extra-paths");
+        let shared = root.join("SharedModels");
+        std::fs::create_dir_all(shared.join("checkpoints")).unwrap();
+        std::fs::write(shared.join("checkpoints/shared_model.safetensors"), b"x").unwrap();
+        let comfy_root = root.join("ComfyUI").display().to_string();
+        let inventory = scan_local(&comfy_root, &shared.display().to_string());
+        assert!(inventory.configured);
+        assert_eq!(inventory.model_dirs.len(), 2);
+        assert_eq!(
+            inventory.model_status("shared_model.safetensors"),
+            LocalStatus::Found
+        );
+        assert_eq!(
+            inventory.model_status("checkpoints/shared_model.safetensors"),
+            LocalStatus::Found
+        );
+        assert_eq!(
+            inventory.model_status("missing.safetensors"),
+            LocalStatus::Missing
+        );
+        assert_eq!(
+            inventory.node_status("UnknownCustomNode"),
+            LocalStatus::Missing
+        );
+
+        let extra_only = scan_local("", &shared.display().to_string());
+        assert!(extra_only.configured);
+        assert!(extra_only.comfy_dir.is_none());
+        assert_eq!(
+            extra_only.model_status("shared_model.safetensors"),
+            LocalStatus::Found
+        );
+        assert_eq!(
+            extra_only.node_status("UnknownCustomNode"),
+            LocalStatus::Unchecked
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn extra_model_paths_yaml_is_parsed_for_shared_directories() {
+        let root = temp_root("yaml");
+        let shared = root.join("SharedAIModels");
+        std::fs::create_dir_all(shared.join("loras")).unwrap();
+        std::fs::write(shared.join("loras/yaml_lora.safetensors"), b"x").unwrap();
+        let comfy_root = root.join("ComfyUI");
+        std::fs::write(
+            comfy_root.join("extra_model_paths.yaml"),
+            format!(
+                "shared:\n    base_path: {}\n    is_default: true\n    loras: loras/\n    # checkpoints: commented/\n    vae: |\n        vae/\n        more_vae/\n",
+                shared.display()
+            ),
+        )
+        .unwrap();
+        let inventory = scan_local(&comfy_root.display().to_string(), "");
+        assert_eq!(
+            inventory.model_status("yaml_lora.safetensors"),
+            LocalStatus::Found
+        );
+        assert!(inventory
+            .model_dirs
+            .iter()
+            .any(|dir| dir.ends_with("loras")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn yaml_parser_handles_comments_quotes_and_block_lists() {
+        let base = std::env::temp_dir();
+        let dirs = parse_extra_model_paths_yaml(
+            "a1111:\n  base_path: shared\n  checkpoints: ckpt\n  # loras: ignored\n  vae: |\n    vae1\n    vae2\n  custom: \"C:/custom\" # inline comment\n",
+            &base,
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                base.join("shared").join("ckpt"),
+                base.join("shared").join("vae1"),
+                base.join("shared").join("vae2"),
+                PathBuf::from("C:/custom"),
+            ]
+        );
+    }
+
+    #[test]
+    fn workflow_inventory_scan_runs_in_background() {
+        let root = temp_root("async-scan");
+        let comfy_root = root.join("ComfyUI").display().to_string();
+        let ctx = egui::Context::default();
+        let mut ui = WorkflowUi::default();
+        ui.load_text(
+            r#"{"nodes":[{"type":"CheckpointLoaderSimple","widgets_values":["model.safetensors"]}]}"#
+                .into(),
+            Some("wf.json".into()),
+        );
+        let started = std::time::Instant::now();
+        ui.ensure_inventory(&ctx, &comfy_root, "");
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
+        assert!(ui.inventory_pending.is_some() || ui.inventory.is_some());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ui.inventory.is_none() && std::time::Instant::now() < deadline {
+            ui.poll_inventory(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let inventory = ui.inventory.as_ref().expect("inventory scanned");
+        assert_eq!(
+            inventory.model_status("model.safetensors"),
+            LocalStatus::Found
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

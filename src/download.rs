@@ -2011,16 +2011,33 @@ impl Downloads {
     }
 }
 
+fn default_history_path(home: &Path) -> PathBuf {
+    #[cfg(test)]
+    {
+        let _ = home;
+        static TEST_HISTORY: AtomicU64 = AtomicU64::new(1);
+        std::env::temp_dir().join(format!(
+            "aicraft-test-history-{}-{}.json",
+            std::process::id(),
+            TEST_HISTORY.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.to_owned())
+            .join("AICraft")
+            .join("tasks.json")
+    }
+}
+
 impl Default for Downloads {
     fn default() -> Self {
         let home = std::env::var_os("USERPROFILE")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        let history = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.clone())
-            .join("AICraft")
-            .join("tasks.json");
+        let history = default_history_path(&home);
         let mut tasks: Vec<Task> = fs::read(&history)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -2196,7 +2213,10 @@ impl Downloads {
     pub fn resume_interrupted(&mut self) -> usize {
         let mut count = 0;
         for task in &mut self.tasks {
-            if task.state == State::Interrupted {
+            if task.state == State::Interrupted
+                && (task.url.starts_with("http://") || task.url.starts_with("https://"))
+                && task.target.is_absolute()
+            {
                 task.state = State::Queued;
                 task.error = None;
                 count += 1;
@@ -7461,6 +7481,7 @@ mod tests {
             None,
         );
         interrupted.id = 1;
+        interrupted.url = "https://example.com/interrupted.safetensors".into();
         interrupted.error = Some("上次退出时未完成".into());
         let mut paused = test_task(
             "paused.safetensors",
@@ -7478,13 +7499,42 @@ mod tests {
         complete.id = 3;
         downloads.tasks.extend([interrupted, paused, complete]);
         downloads.concurrency = 1;
+        downloads.deleting = true;
         assert_eq!(downloads.resume_interrupted(), 1);
         assert!(downloads.tasks[0].error.is_none());
-        assert_ne!(downloads.tasks[0].state, State::Interrupted);
+        assert_eq!(downloads.tasks[0].state, State::Queued);
         assert_eq!(downloads.tasks[1].state, State::Paused);
         assert_eq!(downloads.tasks[2].state, State::Complete);
         assert_eq!(downloads.resume_interrupted(), 0);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn resume_interrupted_skips_tasks_without_valid_source() {
+        let root = temp_root("resume-invalid");
+        let mut downloads = test_downloads(&root);
+        let mut invalid = test_task(
+            "invalid.safetensors",
+            root.join("invalid.safetensors"),
+            State::Interrupted,
+            None,
+        );
+        invalid.id = 1;
+        downloads.tasks.push(invalid);
+        downloads.deleting = true;
+        assert_eq!(downloads.resume_interrupted(), 0);
+        assert_eq!(downloads.tasks[0].state, State::Interrupted);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn default_downloads_in_tests_use_isolated_history() {
+        let downloads = Downloads::default();
+        let history = downloads.history.to_string_lossy().to_ascii_lowercase();
+        assert!(history.contains("aicraft-test-history"), "{history}");
+        let real = std::env::var_os("LOCALAPPDATA")
+            .map(|path| PathBuf::from(path).join("AICraft").join("tasks.json"));
+        assert_ne!(Some(downloads.history.clone()), real);
     }
 
     #[test]
