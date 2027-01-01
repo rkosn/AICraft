@@ -386,7 +386,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 支持两种 ComfyUI 工作流格式：
   - UI 格式：顶层包含 `nodes` 数组，读取每个节点的 `type`、`widgets_values`（数组、对象或字符串）与 `properties.aux_id`；
   - API 格式：顶层为节点对象映射，每个节点含 `class_type` 与 `inputs`。
-- 忽略前端专用节点（Note、MarkdownNote、Reroute、PrimitiveNode、GetNode、SetNode）；同时忽略注释/说明节点（类型以“注释”结尾，或 `properties` 同时包含 `text` 与 `backgroundColor`/`fontSize` 等样式键，如第三方前端 JS 注释节点“孤海注释”），并在警告中提示“已忽略注释/前端节点：…（无需安装插件）”。
+- 忽略 ComfyUI 内置前端专用节点（Note、MarkdownNote、Reroute、PrimitiveNode、GetNode、SetNode）；第三方插件提供的前端 JS 节点（如 Goohaitools 的“孤海注释”，由 `web/js/GoohaiNote.js` 注册、无 Python 后端）仍属于自定义节点依赖，需要安装对应插件，不自动忽略。
 - 未列入内置节点表（`CORE_NODES`）且 `properties.cnr_id` 不为 `comfy-core` 的节点类型视为自定义节点依赖并去重，`properties.aux_id` 归一化为 `owner/repo` 仓库提示；`ResolutionSelector` 等已加入内置节点表，`properties.cnr_id == "comfy-core"` 的节点也会被识别为核心节点。
 - 模型文件引用识别：文件名以 `.safetensors`、`.ckpt`、`.pt`、`.pth`、`.bin`、`.gguf`、`.onnx`、`.sft` 结尾，且不含 URL、空白或控制字符、长度不超过 260。
 - 依赖类型推断：优先按输入键名（`ckpt_name`→Checkpoint、`lora_name`→LoRA、`vae_name`→VAE、`clip_name*`/`clip_vision*`→CLIP、`unet_name`/`diffusion_model*`→UNET、`control_net_name*`→ControlNet、`upscale_model*`→Upscale），否则按节点类型关键词推断，默认“其他模型”；同一（类型，文件名）去重。
@@ -399,7 +399,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
   - `<ComfyUI>/models`；
   - `<ComfyUI>/extra_model_paths.yaml`（或 `.yml`）中各分组的 `base_path` 与模型目录条目（支持 `|` 多行块、引号与 `#` 注释）；
   - 设置项 `extra_model_paths` 指定的共享模型目录（单个路径，设置页可通过“选择目录…”选择），用于共享模型不在 ComfyUI 内的场景；旧版多行/分号配置只保留第一个有效路径。
-- 自定义节点扫描 `<ComfyUI>/custom_nodes`：优先匹配 Python 源码中的标识符（最多 3 层、单文件 512 KB、每节点目录 2 MB），并辅以目录名匹配；无 Python 源码时按节点类型关键词匹配目录名。
+- 自定义节点扫描 `<ComfyUI>/custom_nodes`：优先匹配 `.py` 与前端 `.js`/`.mjs`/`.cjs`/`.ts` 源码中的标识符与字符串字面量（最多 3 层、单文件 512 KB、每节点目录 2 MB），从而识别仅在 JS 中注册的中文前端节点（如“孤海注释”）；并辅以目录名匹配，无源码命中时按节点类型关键词匹配目录名。
 - 模型按相对路径或文件名（忽略大小写）匹配，标记“本地已找到 / 本地缺失”；未配置任何目录时状态显示“未检查”，并提示“未配置 ComfyUI 目录或额外模型目录：仅列出依赖，不检查本地是否已有文件”；仅配置额外模型目录时模型可检查、自定义节点显示“未检查”；配置目录无效时给出警告。“重新检查”按钮可在后台重新扫描。
 - 汇总条显示本地缺失的模型与节点数量。
 
@@ -490,7 +490,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 
 ## 7. 测试与验收
 
-### 7.1 自动化测试分布（当前 197 项通过，4 项忽略）
+### 7.1 自动化测试分布（当前 198 项通过，4 项忽略）
 
 | 模块 | 测试数 | 覆盖重点 |
 | --- | --- | --- |
@@ -503,7 +503,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 | `lib.rs` | 45 | 页面、凭据交互、插件页状态、设置卡片、日志查看、并发下拉框交互等 |
 | `window.rs` | 4 | 工作区居中与边界钳制 |
 | `theme.rs` | 2 | 亮暗主题表面区分 |
-| `workflow.rs` | 14 | UI/API 工作流解析、模型分类与去重、自定义节点与仓库提示、注释/前端节点忽略、`cnr_id` 核心节点识别、`properties.models` 下载链接关联、本地 models/custom_nodes 扫描、Python 标识符匹配、额外模型目录与 `extra_model_paths.yaml` 解析、后台扫描、依赖列表滚动、文件加载校验 |
+| `workflow.rs` | 15 | UI/API 工作流解析、模型分类与去重、自定义节点与仓库提示、前端 JS 节点依赖识别、`cnr_id` 核心节点识别、`properties.models` 下载链接关联、本地 models/custom_nodes 扫描、Python 标识符与 JS 字符串字面量匹配、额外模型目录与 `extra_model_paths.yaml` 解析、后台扫描、依赖列表滚动、文件加载校验 |
 | `update.rs` | 2 | 版本号比较、GitHub Releases 响应解析与回退 |
 | `tests/release_naming.rs` | 2 | 发布可执行文件、压缩包与版本文档命名一致性；GitHub Actions CI/Release 工作流配置 |
 
@@ -528,6 +528,7 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - 开启“自动恢复未完成任务”时重启后会自动续传；若服务器 ETag 变化或分段清单不匹配，则回退从头下载。关闭该设置时需用户手动继续。
 - 插件依赖仅支持 `requirements.txt`，不识别其他依赖清单。
 - 工作流依赖识别基于节点类型、输入键名、文件扩展名与 `properties.cnr_id` 启发式判断；未带 `cnr_id` 的新增内置节点或非标准加载器仍可能被误报为自定义节点或“其他模型”，需人工确认。
+- 第三方前端 JS 节点（如“孤海注释”）没有 `aux_id` 仓库提示时，自定义节点条目按节点类型名发起插件搜索；本地扫描通过匹配 JS 字符串字面量判断是否已安装，若插件源码经过压缩/混淆导致节点名被拆分，可能仍显示“本地缺失”。
 - 模型直链仅在 `properties.models` 的名称与节点控件文件名一致（忽略大小写/路径）时关联；名称不一致时仍可手动“搜索模型”。
 - 插件搜索兜底依赖 GitHub README 全文检索；未认证搜索接口有速率限制（约 10 次/分钟），频繁搜索时兜底可能被限流并静默返回空结果。
 - 自动更新检查仅提示新版本并打开发布页，不自动下载或安装更新。
@@ -549,4 +550,4 @@ AICraft 是面向本地 AI 工作流用户的 Windows 桌面工具箱，核心�
 - v0.1.1 更新：整仓库下载按仓库名与相对目录保存，支持辅助文件勾选并在删除/取消后清理空子目录；`.json` 辅助文件允许保存，HTML 始终拦截且权重伪装 JSON 仍拦截；下载列表表头固定；设置页改为两列卡片布局；可执行文件与压缩包统一命名为 `Aicraft`。
 - v0.2.0 更新：新增“工作流依赖”页（解析 ComfyUI UI/API 工作流、检查本地模型与自定义节点缺失、跳转搜索补齐）；下载可靠性增强（单任务限速、自动恢复未完成任务、Hugging Face 镜像自动回退、失败原因分类、同来源重复检测、队列导入导出）；新增 GitHub Actions CI/Release 自动构建与发布、启动时检查新版本；设置项新增 `speed_limit_kbps`、`auto_resume`、`mirror_fallback`、`check_updates`、`extra_model_paths`。
 - v0.2.0 修复：工作流依赖的本地扫描改为后台线程，打开页面不再卡顿；支持 `extra_model_paths.yaml`、共享模型目录设置与符号链接/联接点以识别共享模型目录；自动恢复仅处理带有效 http(s) 来源的任务；测试不再写入真实 `%LOCALAPPDATA%\AICraft\tasks.json`；模型文件名搜索按去掉扩展名的仓库名检索，并通过必应 RSS 发现包含同名文件的 Hugging Face 仓库。
-- v0.2.0 修复：工作流解析忽略第三方前端注释节点（如“孤海注释”）并在警告中说明无需安装插件；通过 `properties.cnr_id == "comfy-core"` 与补充 `ResolutionSelector` 内置节点识别核心节点；读取 `properties.models` 中的下载链接为缺失模型提供“直接下载”按钮；插件搜索无结果时通过 GitHub README 全文检索及中文前缀兜底，可搜到“孤海注释”所属插件 `goohai/Goohaitools-comfyui`。
+- v0.2.0 修复：第三方前端 JS 节点（如“孤海注释”）继续作为自定义节点依赖提示安装对应插件（如 `goohai/Goohaitools-comfyui`），本地扫描支持匹配 JS 源码中的节点类型字符串；通过 `properties.cnr_id == "comfy-core"` 与补充 `ResolutionSelector` 内置节点识别核心节点；读取 `properties.models` 中的下载链接为缺失模型提供“直接下载”按钮；插件搜索无结果时通过 GitHub README 全文检索及中文前缀兜底，可搜到“孤海注释”所属插件 `goohai/Goohaitools-comfyui`。

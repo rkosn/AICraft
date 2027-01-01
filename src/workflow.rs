@@ -115,7 +115,6 @@ fn parse_ui_workflow(nodes: &[serde_json::Value]) -> WorkflowReport {
     let mut models = Vec::new();
     let mut custom_nodes = Vec::new();
     let mut warnings = Vec::new();
-    let mut annotation_nodes = Vec::new();
     let mut seen_models = HashSet::new();
     let mut seen_nodes = HashSet::new();
     for node in nodes {
@@ -127,12 +126,6 @@ fn parse_ui_workflow(nodes: &[serde_json::Value]) -> WorkflowReport {
             continue;
         }
         let properties = node.get("properties");
-        if annotation_node(node_type, properties) {
-            if !annotation_nodes.iter().any(|name| name == node_type) {
-                annotation_nodes.push(node_type.to_owned());
-            }
-            continue;
-        }
         if !core_node_with_properties(node_type, properties)
             && seen_nodes.insert(node_type.to_owned())
         {
@@ -175,12 +168,6 @@ fn parse_ui_workflow(nodes: &[serde_json::Value]) -> WorkflowReport {
         }
     }
     attach_model_urls(nodes, &mut models);
-    if !annotation_nodes.is_empty() {
-        warnings.push(format!(
-            "已忽略注释/前端节点：{}（无需安装插件）",
-            annotation_nodes.join("、")
-        ));
-    }
     if models.is_empty() && custom_nodes.is_empty() && nodes.is_empty() {
         warnings.push("工作流中没有节点".into());
     }
@@ -377,33 +364,6 @@ fn core_node_with_properties(node_type: &str, properties: Option<&serde_json::Va
             .and_then(|properties| properties.get("cnr_id"))
             .and_then(|value| value.as_str())
             .is_some_and(|id| id.eq_ignore_ascii_case("comfy-core"))
-}
-
-/// 识别工作流中的注释/说明节点（如第三方前端 JS 注释节点），无需安装后端插件。
-fn annotation_node(node_type: &str, properties: Option<&serde_json::Value>) -> bool {
-    if node_type.ends_with("注释") {
-        return true;
-    }
-    let Some(properties) = properties.and_then(|value| value.as_object()) else {
-        return false;
-    };
-    let has_text = properties
-        .get("text")
-        .and_then(|value| value.as_str())
-        .is_some();
-    let has_style = [
-        "backgroundColor",
-        "fontSize",
-        "fontColor",
-        "borderRadius",
-        "textAlign",
-        "lineHeight",
-        "padding",
-        "backgroundAlpha",
-    ]
-    .iter()
-    .any(|key| properties.contains_key(*key));
-    has_text && has_style
 }
 
 fn attach_model_urls(nodes: &[serde_json::Value], models: &mut [ModelDependency]) {
@@ -790,7 +750,13 @@ fn collect_node_identifiers(directory: &Path, depth: usize, identifiers: &mut Ha
         } else if path.is_file()
             && path
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "py" | "js" | "mjs" | "cjs" | "ts"
+                    )
+                })
         {
             files += 1;
             let Ok(metadata) = entry.metadata() else {
@@ -808,8 +774,44 @@ fn collect_node_identifiers(directory: &Path, depth: usize, identifiers: &mut Ha
                     identifiers.insert(token.to_ascii_lowercase());
                 }
             }
+            for literal in quoted_strings(&text) {
+                let normalized = literal.trim().to_ascii_lowercase();
+                if normalized.chars().count() >= 2 && normalized.chars().count() <= 200 {
+                    identifiers.insert(normalized);
+                }
+            }
         }
     }
+}
+
+/// 提取源码中的字符串字面量，用于识别前端 JS 注册的中文节点类型名（如“孤海注释”）。
+fn quoted_strings(text: &str) -> Vec<String> {
+    let mut literals = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if !matches!(ch, '"' | '\'' | '`') {
+            continue;
+        }
+        let quote = ch;
+        let mut literal = String::new();
+        let mut escaped = false;
+        for next in chars.by_ref() {
+            if escaped {
+                literal.push(next);
+                escaped = false;
+            } else if next == '\\' {
+                escaped = true;
+            } else if next == quote || next == '\n' {
+                break;
+            } else {
+                literal.push(next);
+            }
+        }
+        if !literal.is_empty() && !literal.contains('\n') && !literal.contains('\r') {
+            literals.push(literal);
+        }
+    }
+    literals
 }
 
 fn node_type_tokens(node_type: &str) -> Vec<String> {
@@ -856,13 +858,16 @@ impl LocalInventory {
     }
 
     pub fn has_node(&self, node_type: &str) -> bool {
+        let lower = node_type.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        if self.node_identifiers.contains(&lower) {
+            return true;
+        }
         let wanted = alnum_lower(node_type);
         if wanted.len() < 4 {
             return false;
-        }
-        let lower = node_type.trim().to_ascii_lowercase();
-        if self.node_identifiers.contains(&lower) {
-            return true;
         }
         if self.installed_nodes.iter().any(|directory| {
             let directory = alnum_lower(directory);
@@ -1511,25 +1516,27 @@ mod tests {
     }
 
     #[test]
-    fn ignores_annotation_nodes_and_collects_model_download_urls() {
+    fn keeps_frontend_js_nodes_as_custom_dependencies_and_collects_model_urls() {
         let json = r##"{
             "nodes": [
                 {"id": 1, "type": "UNETLoader", "properties": {"cnr_id": "comfy-core", "models": [{"name": "model.safetensors", "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/model.safetensors"}]}, "widgets_values": ["model.safetensors"]},
                 {"id": 2, "type": "ResolutionSelector", "properties": {"cnr_id": "comfy-core"}, "widgets_values": ["3:4", 2, 8]},
-                {"id": 3, "type": "孤海注释", "properties": {"text": "hello", "backgroundColor": "#1B4669", "fontSize": 200, "borderRadius": 300}, "widgets_values": null}
+                {"id": 3, "type": "孤海注释", "properties": {"text": "hello", "backgroundColor": "#1B4669", "fontSize": 200, "borderRadius": 300}, "widgets_values": null},
+                {"id": 4, "type": "Note", "widgets_values": ["builtin note"]}
             ]
         }"##;
         let report = parse_workflow(json).unwrap();
-        assert!(report.custom_nodes.is_empty(), "{:?}", report.custom_nodes);
+        let nodes: Vec<_> = report
+            .custom_nodes
+            .iter()
+            .map(|node| node.node_type.as_str())
+            .collect();
+        assert_eq!(nodes, vec!["孤海注释"]);
         assert_eq!(report.models.len(), 1);
         assert_eq!(
             report.models[0].url.as_deref(),
             Some("https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/model.safetensors")
         );
-        assert!(report
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("孤海注释")));
     }
 
     #[test]
@@ -1634,6 +1641,25 @@ mod tests {
             inventory.node_status("FancyUpscaleNode"),
             LocalStatus::Found
         );
+        assert_eq!(
+            inventory.node_status("TotallyUnknownNode"),
+            LocalStatus::Missing
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_inventory_matches_frontend_js_nodes_by_quoted_type_name() {
+        let root = temp_root("js-scan");
+        let pack = root.join("ComfyUI/custom_nodes/Goohaitools-comfyui");
+        std::fs::create_dir_all(pack.join("web/js")).unwrap();
+        std::fs::write(
+            pack.join("web/js/GoohaiNote.js"),
+            "class TextEditorNode {}\nTextEditorNode.type = \"孤海注释\";\n",
+        )
+        .unwrap();
+        let inventory = scan_local(&root.join("ComfyUI").display().to_string(), "");
+        assert_eq!(inventory.node_status("孤海注释"), LocalStatus::Found);
         assert_eq!(
             inventory.node_status("TotallyUnknownNode"),
             LocalStatus::Missing
